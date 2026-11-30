@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/connect_accept.schema.json",
+  "title": "ConnectAccept",
+  "description": "The SECOND message in the connect handshake: B's accept of A's ConnectRequest, echoing B's own identity back. Mirrors ConnectAccept in Sources/DaywardKit/Identity/Envelope.swift. Wire shape/validation is ConnectRequest's PLUS request_hash and key_confirmation (a distinct type in Swift, not a type alias, since the two handshake steps are free to diverge later, and sign under DISTINCT JWS purposes); this message existing is not itself the end of the double gate -- a human ack on A's side is.",
+  "type": "object",
+  "required": ["display_name", "signing_did", "agreement_public_key", "sent_at", "session_id", "request_hash", "key_confirmation"],
+  "properties": {
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Shown to the recipient's human before they decide to accept. Non-empty after trimming, no ASCII control characters and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section), at most 256 Unicode scalars."
+    },
+    "signing_did": {
+      "type": "string",
+      "pattern": "^did:key:z",
+      "description": "The sender's signing did:key (PairIdentity.did)."
+    },
+    "agreement_public_key": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "Standard base64 of raw 32-byte X25519 agreement public key bytes -- not a did:key form. NON-CANONICAL encodings (little-endian value >= 2^255 - 19, which includes any value with bit 255 set) are REJECTED by the Swift initializer -- JSON Schema cannot express a decoded-integer bound. Setting bit 255 yields a different 32-byte string with an identical X25519 shared secret, so without that check a key-confirmation tag would prove possession for an equivalence class of encodings rather than for the exact advertised bytes."
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Whole-second UTC ISO-8601 on write."
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "TRANSCRIPT BINDING: MUST equal the sessionId of the ConnectRequest this accept answers -- checked by the application layer, not this schema."
+    },
+    "request_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "TRANSCRIPT BINDING: lowercase hex SHA-256 digest of the exact UTF-8 bytes of the SignedConnectRequest compact JWS this accept answers (SignedConnectRequest.requestHash)."
+    },
+    "key_confirmation": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "pattern": "^[A-Za-z0-9+/]{43}=$",
+      "description": "rdv-kc-v1: standard base64 of the responder's 32-byte HMAC-SHA256 key-confirmation tag, proving it holds the X25519 private half of the agreement_public_key it advertises. Keyed by HKDF-SHA256(X25519(b_priv, a_pub), salt 'rendezvous-connect-confirm-v1', info LP(['rdv-kc-v1', session_id])), computed over the length-prefixed transcript LP(['rdv-kc-accept-v1', session_id, request_hash, initiatorDID, initiatorAgreementPublicKey, responderDID, responderAgreementPublicKey]) -- transcript slots keyed by ROLE, never by sender/receiver. REQUIRED, never optional: an optional field with a fallback is a downgrade oracle, so a payload without this key is rejected at decode, before any signature check. See Identity/ConnectKeyConfirmation.swift."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "display_name": "Bob",
+      "signing_did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "agreement_public_key": "MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjI=",
+      "sent_at": "2026-08-02T12:34:56Z",
+      "session_id": "6c1f7e2a-8b3d-4e5f-9a1b-2c3d4e5f6a7b",
+      "request_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "key_confirmation": "lNX3CtiYkYCMHhijhtUpkjYMqyONuKHjHi/ZiDVDgJ8="
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/connect_request.schema.json",
+  "title": "ConnectRequest",
+  "description": "The FIRST message in the connect handshake: A announces itself to B. Mirrors ConnectRequest in Sources/DaywardKit/Identity/Envelope.swift. No cold outreach: a ConnectRequest is the only message type allowed to open a brand-new relationship. Every field here is unauthenticated peer input, validated accordingly, before a human ever sees it. session_id is REQUIRED (TRANSCRIPT BINDING) and this message signs under the distinct JWSPurpose.connectRequest (never .connectAccept) -- see ConnectProofOfPossession.swift's file doc.",
+  "type": "object",
+  "required": ["display_name", "signing_did", "agreement_public_key", "sent_at", "session_id"],
+  "properties": {
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Shown to the recipient's human before they decide to accept. Non-empty after trimming, no ASCII control characters and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section), at most 256 Unicode scalars."
+    },
+    "signing_did": {
+      "type": "string",
+      "pattern": "^did:key:z",
+      "description": "The sender's signing did:key (PairIdentity.did)."
+    },
+    "agreement_public_key": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "Standard base64 of raw 32-byte X25519 agreement public key bytes -- not a did:key form. NON-CANONICAL encodings (little-endian value >= 2^255 - 19, which includes any value with bit 255 set) are REJECTED by the Swift initializer -- JSON Schema cannot express a decoded-integer bound. Setting bit 255 yields a different 32-byte string with an identical X25519 shared secret, so without that check a key-confirmation tag would prove possession for an equivalence class of encodings rather than for the exact advertised bytes."
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Whole-second UTC ISO-8601 on write."
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "TRANSCRIPT BINDING: the caller-minted handshake session id, INSIDE the signed payload (the unsigned URL path also carries it). Non-empty, no ASCII control characters and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section), at most 256 Unicode scalars; no UUID-shape requirement at this layer."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "display_name": "Alice",
+      "signing_did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "agreement_public_key": "MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjI=",
+      "sent_at": "2026-08-02T12:34:56Z",
+      "session_id": "6c1f7e2a-8b3d-4e5f-9a1b-2c3d4e5f6a7b"
+    }
+  ]
+}

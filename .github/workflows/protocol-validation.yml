@@ -1,0 +1,181 @@
+name: Protocol validation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly, so that a new advisory or runner image shows up without a change.
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only a newer push to the same pull request replaces a run. Every other run has its own
+# group, so each commit on main keeps its result.
+concurrency:
+  group: protocol-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  swift:
+    name: Swift reference (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2
+        with:
+          swift-version: '6.2.1'
+      - run: swift --version
+      - name: Test committed vectors and protocol behavior
+        run: swift test -j 4
+      - name: Test SDK on an iOS simulator
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          device_id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in d["devices"].items() if "iOS" in k for v in vs if "iPhone" in v["name"]))')
+          result_path="$RUNNER_TEMP/ios-sdk.xcresult"
+          xcodebuild test -scheme DaywardKit-Package -destination "platform=iOS Simulator,id=$device_id" -parallel-testing-enabled NO -resultBundlePath "$result_path" -quiet
+          xcrun xcresulttool get test-results summary --path "$result_path" > "$RUNNER_TEMP/ios-sdk-summary.json"
+          xcrun xcresulttool get test-results tests --path "$result_path" > "$RUNNER_TEMP/ios-sdk-tests.json"
+          python3 - "$RUNNER_TEMP/ios-sdk-summary.json" "$RUNNER_TEMP/ios-sdk-tests.json" <<'PY'
+          import json, sys
+          summary = json.load(open(sys.argv[1]))
+          print(json.dumps(summary, indent=2))
+          # The inventory is PINNED: a test added or lost changes this number on purpose.
+          EXPECTED_TOTAL = 749
+          # No test may be skipped.
+          ALLOWED_SKIPS = set()
+          skipped = []
+          def walk(node):
+              if node.get('nodeType') == 'Test Case' and node.get('result') == 'Skipped':
+                  skipped.append(node.get('nodeIdentifier'))
+              for child in node.get('children', []):
+                  walk(child)
+          for node in json.load(open(sys.argv[2]))['testNodes']:
+              walk(node)
+          print('skipped:', skipped)
+          assert summary['totalTestCount'] == EXPECTED_TOTAL, 'iOS SDK test inventory changed'
+          assert summary['failedTests'] == 0, 'iOS SDK tests failed'
+          assert sorted(skipped) == sorted(ALLOWED_SKIPS), 'unexpected skipped iOS SDK tests'
+          assert summary['skippedTests'] == len(ALLOWED_SKIPS), 'iOS SDK skip count mismatch'
+          assert summary['passedTests'] == EXPECTED_TOTAL - len(ALLOWED_SKIPS), 'iOS SDK tests did not all pass'
+          PY
+      - name: Ensure tests did not regenerate vectors
+        run: git diff --exit-code -- Spec/vectors
+
+  rust:
+    name: Rust port (fmt, clippy, tests, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: ports/rust
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy && rustup default 1.99.1 && cargo --version
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Lint all features and targets, warnings denied
+        run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      - name: Tests, all features (vectors gate, adversarial state, local TLS)
+        run: cargo test --locked --all-features --all-targets
+      - name: Tests, transport-independent build and documentation example
+        run: cargo test --locked --no-default-features
+      - name: Locked build
+        run: cargo build --locked
+      - name: Dependency advisory audit
+        run: |
+          cargo install cargo-audit --version 0.22.2 --locked
+          cargo audit --file Cargo.lock
+      - name: Ensure tests did not regenerate vectors
+        run: git diff --exit-code -- ../../Spec/vectors
+
+  go-minimum:
+    name: Go port on the minimum Go version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: ports/go/go.sum
+      - run: go version && go build ./... && go test -count=1 ./...
+        working-directory: ports/go
+        env:
+          DAYWARD_REQUIRE_FULL: '1'
+          GOTOOLCHAIN: local
+      - name: Ensure tests did not regenerate vectors
+        run: git diff --exit-code -- Spec/vectors
+
+  all-clients:
+    name: Full SDK conformance and direct six-runtime matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2
+        with:
+          swift-version: '6.2.1'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.18.0'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: ports/go/go.sum
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: '8.12.1'
+      - name: Pinned Rust toolchain
+        run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1 && cargo --version
+      - run: python -m pip install -e 'ports/python[test]'
+      - name: Pinned vector manifest matches Spec/vectors
+        run: python tools/interop/pin_vectors.py --check
+      - run: python -m pytest -q ports/python/tests
+      - run: python -m dayward.conformance --profile full --json
+      - run: npm ci && npm test && npm run typecheck && npm run build
+        working-directory: ports/typescript
+      - run: go test -count=1 ./... && go vet ./... && go test -count=1 -race ./...
+        working-directory: ports/go
+        env:
+          DAYWARD_REQUIRE_FULL: '1'
+      - run: gradle --no-daemon installDist
+        working-directory: ports/kotlin
+      - run: java -cp 'ports/kotlin/build/install/dayward-kotlin/lib/*' dayward.conformance.MainKt Spec/vectors
+      - run: cargo build --locked --release --bins --manifest-path ports/rust/Cargo.toml
+      - name: Rust conformance gate
+        run: ports/rust/target/release/dayward-conformance Spec/vectors
+        env:
+          DAYWARD_REQUIRE_FULL: '1'
+      - run: swift build -j 4 --product DaywardInterop
+      - run: go build -o ../../.build/go-interop ./conformance/interop
+        working-directory: ports/go
+      - name: Require all fifteen runtime pairs in both pairing roles, and every port gate's regressions
+        run: python tools/interop/ci_matrix.py
+      - name: Ensure tests did not regenerate vectors
+        run: git diff --exit-code -- Spec/vectors

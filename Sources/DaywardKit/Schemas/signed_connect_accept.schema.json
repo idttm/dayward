@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/signed_connect_accept.schema.json",
+  "title": "SignedConnectAccept",
+  "description": "A ConnectAccept, signed under JWSPurpose.connectAccept by the SAME key it advertises (Proof of Possession). Mirrors SignedConnectAccept in Sources/DaywardKit/Identity/ConnectProofOfPossession.swift. Signs under a purpose DISTINCT from SignedConnectRequest's (rdv-connect-acc+jws, never rdv-connect-req+jws) -- see signed_connect_request's description for the full attack this closes.",
+  "type": "object",
+  "required": ["jws"],
+  "properties": {
+    "jws": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+      "description": "RFC 7515 compact serialization: three dot-separated base64url (no padding) segments -- protected header, payload, signature. The protected header is pinned to {\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-acc+jws\"} (JWSPurpose.connectAccept)."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1jb25uZWN0LWFjYytqd3MifQ.RXhhbXBsZQ.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+    }
+  ]
+}

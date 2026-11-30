@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/tell.schema.json",
+  "title": "Tell",
+  "description": "The answer half of a free-form thread exchange -- or an unsolicited offer of information nobody asked for. Mirrors Tell in Sources/DaywardKit/Lifecycle/ThreadMessage.swift. Carried as the body of a protocol_message whose body_type is tell and whose intent is thread.message.v1, the SAME intent ask rides (MESSAGES.md 9.8). WHETHER IT ANSWERS ANYTHING IS SAID BY THE HEADER, NOT BY THIS BODY: a tell replying to an ask sets header.causation_id to that ask's message_id; a tell volunteering information omits causation_id entirely. This body is byte-identical in the two cases, which is exactly why the fact lives in the header -- one statement, in the one place a receiver already reads it, rather than a body-level copy that could contradict it. Like ask, it carries no discriminator of its own, no thread_id and no id: routing is on body_type alone and the thread is header.context_id. It inherits the AAD/pair binding, the AEAD tag, the signature, PROTOCOL.md 6.1 rule 16's duplicate-key refusal, the size caps and the protocol_version pin from the machinery it rides inside, and re-states none of them.",
+  "type": "object",
+  "required": ["text"],
+  "properties": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000,
+      "description": "The answer, or the offered information, as free-form text. Validated identically to ask.text -- non-empty after trimming, no ASCII control character and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section) anywhere in the untrimmed value, control-character scan first -- against a cap of 4000 Unicode scalars rather than ask's 2000. The two are deliberately not symmetric: a question is a question, an answer can legitimately carry the information the question asked for. Same safe-direction schema-vs-code drift the README records for proposal.title and connect_request.display_name: the trimming and control-character rules are documented Swift-side hygiene, not a portable draft-2020-12 pattern; the length cap IS expressed here as maxLength."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "text": "Yes -- 96W USB-C, I will leave it by the door."
+    }
+  ]
+}

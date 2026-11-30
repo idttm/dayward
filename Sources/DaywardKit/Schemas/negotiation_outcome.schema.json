@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/negotiation_outcome.schema.json",
+  "title": "NegotiationOutcome",
+  "description": "How a negotiation ends. Mirrors NegotiationOutcome in Sources/DaywardKit/Negotiation/Negotiation.swift. Discriminated by outcome: finalized additionally carries slot and nonce; declined/expired/cancelled carry no extra fields. declined never carries a synthesized reason; expired is a distinct case, not a fallback into declined.",
+  "type": "object",
+  "required": ["outcome"],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": ["finalized", "declined", "expired", "cancelled"]
+    },
+    "slot": {
+      "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/time_slot.schema.json",
+      "description": "Present only when outcome is finalized: the TimeSlot both humans confirmed."
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{32}$",
+      "description": "Present only when outcome is finalized: the single-use FinalizeNonce for the two-phase Finalize commit. 32 lowercase hex characters on write; decode is case-insensitive."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "outcome": { "const": "finalized" } },
+        "required": ["outcome"]
+      },
+      "then": {
+        "required": ["slot", "nonce"]
+      }
+    }
+  ],
+  "additionalProperties": true,
+  "examples": [
+    {
+      "outcome": "finalized",
+      "slot": { "start": "2026-08-02T12:00:00Z", "end": "2026-08-02T13:00:00Z" },
+      "nonce": "000102030405060708090a0b0c0d0e0f"
+    },
+    { "outcome": "declined" }
+  ]
+}

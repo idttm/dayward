@@ -1,0 +1,414 @@
+{
+  "vector_set": "timestamps",
+  "spec_version": "0.1",
+  "generated_from": "DaywardKit 0.0.1 @ 7930d46",
+  "description": "A port proves it implements exactly the PROTOCOL.md §6.1 rule 7 receive grammar: YYYY-MM-DDTHH:MM:SS(.f{1,9})?(Z|[+-]HH:MM), ASCII digits only, fully anchored, uppercase T and Z, year 0001-9999, a day that exists in its month, hour 00-23, minute 00-59, second 00-59, offset hours 00-23 and minutes 00-59, the resulting instant within 0001-01-01T00:00:00Z..9999-12-31T23:59:59Z, and the fraction floored. Each accept case gives the whole-second Unix time it decodes to.",
+  "cases": [
+    {
+      "name": "accept_canonical_utc",
+      "note": "The only form a conformant writer emits (rule 5).",
+      "expected": "accept",
+      "input": "2026-08-02T12:34:56Z",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_fraction_one_digit",
+      "note": "Fractional seconds are accepted and floored (rule 6).",
+      "expected": "accept",
+      "input": "2026-08-02T12:34:56.7Z",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_fraction_nine_digits",
+      "note": "Nine fraction digits is the cap.",
+      "expected": "accept",
+      "input": "2026-08-02T12:34:56.123456789Z",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_fraction_floored_not_rounded",
+      "note": "Floor, never round: still :56.",
+      "expected": "accept",
+      "input": "2026-08-02T12:34:56.999999999Z",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_positive_offset",
+      "note": "A numeric ±HH:MM offset is accepted and applied.",
+      "expected": "accept",
+      "input": "2026-08-02T14:34:56+02:00",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_negative_offset",
+      "note": "Negative offsets too.",
+      "expected": "accept",
+      "input": "2026-08-02T10:34:56-02:00",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_negative_zero_offset",
+      "note": "-00:00 matches the grammar and means UTC here.",
+      "expected": "accept",
+      "input": "2026-08-02T12:34:56-00:00",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_offset_max",
+      "note": "+23:59 is the largest offset.",
+      "expected": "accept",
+      "input": "2026-08-03T12:33:56+23:59",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_offset_min",
+      "note": "-23:59 is the smallest offset.",
+      "expected": "accept",
+      "input": "2026-08-01T12:35:56-23:59",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_offset_crosses_midnight",
+      "note": "Applying the offset moves the instant to the previous day.",
+      "expected": "accept",
+      "input": "2026-08-03T00:30:00+01:00",
+      "epoch_seconds": 1785713400
+    },
+    {
+      "name": "accept_offset_with_fraction",
+      "note": "Fraction and offset together.",
+      "expected": "accept",
+      "input": "2026-08-02T14:34:56.5+02:00",
+      "epoch_seconds": 1785674096
+    },
+    {
+      "name": "accept_leap_day",
+      "note": "Divisible by 4, not by 100.",
+      "expected": "accept",
+      "input": "2028-02-29T00:00:00Z",
+      "epoch_seconds": 1835395200
+    },
+    {
+      "name": "accept_leap_day_divisible_by_400",
+      "note": "Divisible by 400, so a leap year.",
+      "expected": "accept",
+      "input": "2000-02-29T12:00:00Z",
+      "epoch_seconds": 951825600
+    },
+    {
+      "name": "accept_last_second_of_day",
+      "note": "23:59:59 is the last second; there is no :60.",
+      "expected": "accept",
+      "input": "2026-12-31T23:59:59Z",
+      "epoch_seconds": 1798761599
+    },
+    {
+      "name": "accept_unix_epoch",
+      "note": "Epoch zero.",
+      "expected": "accept",
+      "input": "1970-01-01T00:00:00Z",
+      "epoch_seconds": 0
+    },
+    {
+      "name": "accept_before_unix_epoch",
+      "note": "Negative Unix time is a valid instant.",
+      "expected": "accept",
+      "input": "1969-12-31T23:59:59Z",
+      "epoch_seconds": -1
+    },
+    {
+      "name": "accept_earliest_instant",
+      "note": "Year 0001 is the first representable year.",
+      "expected": "accept",
+      "input": "0001-01-01T00:00:00Z",
+      "epoch_seconds": -62135596800
+    },
+    {
+      "name": "accept_latest_instant",
+      "note": "Year 9999 is the last representable year.",
+      "expected": "accept",
+      "input": "9999-12-31T23:59:59Z",
+      "epoch_seconds": 253402300799
+    },
+    {
+      "name": "accept_latest_instant_with_fraction",
+      "note": "The fraction floors, so this is still in range.",
+      "expected": "accept",
+      "input": "9999-12-31T23:59:59.999999999Z",
+      "epoch_seconds": 253402300799
+    },
+    {
+      "name": "reject_no_zone",
+      "note": "No zone designator.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_lowercase_z",
+      "note": "Only an uppercase Z.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_lowercase_t",
+      "note": "Only an uppercase T.",
+      "expected": "reject",
+      "input": "2026-08-02t12:34:56Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_space_separator",
+      "note": "The separator is T.",
+      "expected": "reject",
+      "input": "2026-08-02 12:34:56Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_offset_hours_only",
+      "note": "An offset is ±HH:MM, never ±HH.",
+      "expected": "reject",
+      "input": "2026-08-02T14:34:56+02",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_offset_without_colon",
+      "note": "An offset is ±HH:MM, never ±HHMM.",
+      "expected": "reject",
+      "input": "2026-08-02T14:34:56+0200",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_offset_hour_24",
+      "note": "Offset hours are 00–23.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56+24:00",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_offset_hour_99",
+      "note": "Offset hours are 00–23.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56+99:00",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_offset_minute_60",
+      "note": "Offset minutes are 00–59.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56+02:60",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_unicode_minus_offset",
+      "note": "U+2212 MINUS SIGN is not '-'.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56−02:00",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_hour_24",
+      "note": "Hours are 00–23; 24:00 is not rolled to the next day.",
+      "expected": "reject",
+      "input": "2026-08-02T24:00:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_hour_25",
+      "note": "Hours are 00–23.",
+      "expected": "reject",
+      "input": "2026-08-02T25:00:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_minute_60",
+      "note": "Minutes are 00–59.",
+      "expected": "reject",
+      "input": "2026-08-02T12:60:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_minute_61",
+      "note": "Minutes are 00–59.",
+      "expected": "reject",
+      "input": "2026-08-02T12:61:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_leap_second",
+      "note": "Seconds are 00–59: the specification names no leap second, so none is accepted or rolled.",
+      "expected": "reject",
+      "input": "2026-12-31T23:59:60Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_second_61",
+      "note": "Seconds are 00–59.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:61Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_month_00",
+      "note": "Months are 01–12.",
+      "expected": "reject",
+      "input": "2026-00-01T12:00:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_month_13",
+      "note": "Months are 01–12.",
+      "expected": "reject",
+      "input": "2026-13-01T12:00:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_day_00",
+      "note": "Days start at 01.",
+      "expected": "reject",
+      "input": "2026-08-00T12:00:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_april_31",
+      "note": "A day that does not exist in its month is refused, never rolled.",
+      "expected": "reject",
+      "input": "2026-04-31T12:00:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_february_29_non_leap_year",
+      "note": "2027 is not a leap year.",
+      "expected": "reject",
+      "input": "2027-02-29T12:00:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_february_29_1900",
+      "note": "1900 is divisible by 100 and not by 400.",
+      "expected": "reject",
+      "input": "1900-02-29T12:00:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_year_0000",
+      "note": "Years are 0001–9999.",
+      "expected": "reject",
+      "input": "0000-01-01T00:00:00Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_two_digit_year",
+      "note": "The year is exactly four digits.",
+      "expected": "reject",
+      "input": "26-08-02T12:34:56Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_five_digit_year",
+      "note": "The year is exactly four digits.",
+      "expected": "reject",
+      "input": "12026-08-02T12:34:56Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_signed_year",
+      "note": "No sign before the year.",
+      "expected": "reject",
+      "input": "+2026-08-02T12:34:56Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_single_digit_month",
+      "note": "Every field is zero-padded.",
+      "expected": "reject",
+      "input": "2026-8-02T12:34:56Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_missing_seconds",
+      "note": "Seconds are required.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_empty_fraction",
+      "note": "A decimal point needs at least one digit.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56.Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_fraction_ten_digits",
+      "note": "At most nine fraction digits.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56.1234567890Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_comma_fraction",
+      "note": "The decimal mark is '.'.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56,5Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_trailing_newline",
+      "note": "Fully anchored: not even a final newline.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56Z\n",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_leading_space",
+      "note": "Fully anchored at the start.",
+      "expected": "reject",
+      "input": " 2026-08-02T12:34:56Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_trailing_text",
+      "note": "Fully anchored at the end.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:56Ztrailing",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_arabic_indic_digits",
+      "note": "ASCII digits only.",
+      "expected": "reject",
+      "input": "٢٠٢٦-08-02T12:34:56Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_fullwidth_digit",
+      "note": "ASCII digits only.",
+      "expected": "reject",
+      "input": "2026-08-02T12:34:5６Z",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_empty",
+      "note": "Empty string.",
+      "expected": "reject",
+      "input": "",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_before_earliest_instant",
+      "note": "The instant after the offset is before 0001-01-01T00:00:00Z.",
+      "expected": "reject",
+      "input": "0001-01-01T00:00:00+00:01",
+      "reason": "invalid_timestamp"
+    },
+    {
+      "name": "reject_after_latest_instant",
+      "note": "The instant after the offset is after 9999-12-31T23:59:59Z.",
+      "expected": "reject",
+      "input": "9999-12-31T23:59:59-00:01",
+      "reason": "invalid_timestamp"
+    }
+  ]
+}

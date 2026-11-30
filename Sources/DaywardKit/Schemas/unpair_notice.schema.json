@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/unpair_notice.schema.json",
+  "title": "UnpairNotice",
+  "description": "The pair-lifecycle body: one device telling its peer that a human unpaired locally, so the peer stops treating the relationship as live. Mirrors UnpairNotice in Sources/DaywardKit/Lifecycle/UnpairNotice.swift. Carried as the body of a protocol_message whose body_type is unpair_notice and whose intent is pair.unpair.v1 -- it therefore inherits the AAD/pair binding and AEAD tag of sealed_envelope, the signature of signed_envelope, the duplicate-key refusal of PROTOCOL.md 6.1 rule 16, and the protocol_version pin, none of which this body re-states. It carries no cryptographic material of its own: nothing in this document proves who sent it, and a receiver MUST NOT act on one that did not arrive through that machinery.",
+  "type": "object",
+  "required": ["kind", "pair_id", "sent_at", "reason"],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "const": "rdv-unpair-v1",
+      "description": "The body's OWN discriminator, distinct from the enclosing message's body_type and pinned to exactly this value. It exists so that a body reaching an unpair decoder because something routed it there must still say it is an unpair notice: UnpairNotice.init(from:) rejects any other value AT DECODE (UnpairNoticeDecodingError.kindMismatch), before the routing arm in DaywardProtocolMessage.init(from:) can produce a value. A conformant implementation MUST refuse a body whose kind disagrees with a body_type of unpair_notice -- see the wire_encoding.json case reject_unpair_notice_kind_disagrees_with_body_type."
+    },
+    "pair_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The pair this notice is about: 64 lowercase hex characters, the PairID.derive output shape. STRICTNESS NOTE, deliberately recorded: the WRITE side enforces this (UnpairNotice.init(pairId:sentAt:reason:) calls RelayPreflight.validate(pairId:) and throws RelayPreflightError.badPairId), so no conformant sender can emit a value this pattern rejects -- but the DECODE side does not re-check it, on purpose. A malformed pair_id on the wire can never equal a caller's independently-known expectedPairId, so it is refused by UnpairNoticeVerification.validate as pairIdMismatch rather than at parse time. The schema documents the sender's contract; a validator run over hostile bytes is stricter than the reference decoder here, which is the SAFE direction (Schemas/README.md's own rule)."
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the SENDER produced the notice. An ISO-8601 string like every other timestamp in the canonical format (PROTOCOL.md 6.1 rule 5), never a bare integer -- this key is spelled identically in message_header.schema.json on purpose, so a port needs one sent_at decoder and not two. Checked against a fixed absolute sanity range (2026-01-01Z through 2100-01-01Z, UnpairNoticeVerification.saneSentAtRange), NOT against the receiver's clock: an unpair notice that sat in a mailbox for a month is late, not invalid, and what to do about that is the application's call."
+    },
+    "reason": {
+      "type": "string",
+      "enum": ["user_unpaired"],
+      "description": "Why the sender unpaired, as a closed vocabulary with exactly one value today. A receiver MUST reject an unrecognised value rather than mapping it to user_unpaired -- UnpairReason has no fallback case and its synthesized Decodable throws. A future second reason is additive and is a protocol-version event like any other closed-set change."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "kind": "rdv-unpair-v1",
+      "pair_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sent_at": "2026-08-29T08:00:00Z",
+      "reason": "user_unpaired"
+    }
+  ]
+}

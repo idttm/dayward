@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/signed_connect_ack.schema.json",
+  "title": "SignedConnectAck",
+  "description": "A ConnectAck, signed under JWSPurpose.connectAck by the SAME key it advertises (Proof of Possession). Mirrors SignedConnectAck in Sources/DaywardKit/Identity/ConnectProofOfPossession.swift. Signs under its OWN, third, distinct purpose (rdv-connect-ack+jws, never rdv-connect-req+jws or rdv-connect-acc+jws), so a SignedConnectAck can never verify as a request or an accept, or vice versa -- all six pairwise directions among the three message kinds are closed the same way.",
+  "type": "object",
+  "required": ["jws"],
+  "properties": {
+    "jws": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+      "description": "RFC 7515 compact serialization: three dot-separated base64url (no padding) segments -- protected header, payload, signature. The protected header is pinned to {\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-ack+jws\"} (JWSPurpose.connectAck). The payload is a connect_ack object, which carries a REQUIRED key_confirmation tag INSIDE this signed payload -- never as a sibling of jws, where an attacker could strip it while the signature still verified."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1jb25uZWN0LWFjaytqd3MifQ.RXhhbXBsZQ.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+    }
+  ]
+}

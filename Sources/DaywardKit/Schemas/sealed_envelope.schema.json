@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/sealed_envelope.schema.json",
+  "title": "SealedEnvelope",
+  "description": "An encrypted message body plus routing metadata. Produced by Envelope.seal, consumed by Envelope.open. Mirrors SealedEnvelope in Sources/DaywardKit/Identity/Envelope.swift. Carries CIPHERTEXT ONLY; sender_did/recipient_did/pair_id are plaintext routing metadata. NO anti-replay at this layer -- receivers MUST dedupe via MessageDedupeKey (pair_id, message_id) before any side effect.",
+  "type": "object",
+  "required": ["sealed", "sender_did", "recipient_did", "pair_id"],
+  "properties": {
+    "sealed": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "Standard base64 of ChaChaPoly.SealedBox.combined (nonce || ciphertext || tag)."
+    },
+    "sender_did": {
+      "type": "string",
+      "pattern": "^did:key:z",
+      "description": "The sender's signing did:key."
+    },
+    "recipient_did": {
+      "type": "string",
+      "pattern": "^did:key:z",
+      "description": "The recipient's signing did:key."
+    },
+    "pair_id": {
+      "type": "string",
+      "description": "The pairwise relationship this belongs to -- the same value used as HKDF sharedInfo at seal time."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "sealed": "3q2+7wAAAAAAAAAAAAAAAA==",
+      "sender_did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "recipient_did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "pair_id": "pair-1"
+    }
+  ]
+}

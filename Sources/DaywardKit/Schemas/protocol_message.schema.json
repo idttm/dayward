@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/protocol_message.schema.json",
+  "title": "DaywardProtocolMessage",
+  "description": "The composite message that crosses the wire once the SignedEnvelope is stripped away: a header, the intent this message belongs to, and one of nine payload shapes selected by body_type. Mirrors DaywardProtocolMessage in Sources/DaywardKit/Message/ProtocolMessage.swift. This is what Envelope.seal(message:from:to:pairId:) encodes as its plaintext before sealing, and what Envelope.openMessage(...) decodes after opening. Six of the nine bodies are negotiation or connect payloads and ride intent meet.invite.v1; unpair_notice is a pair-lifecycle body and rides pair.unpair.v1 (MESSAGES.md 9.7); ask and tell are the two halves of one free-form exchange and BOTH ride thread.message.v1 (MESSAGES.md 9.8) -- one intent carrying two bodies, the same shape meet.invite.v1 already has with four.",
+  "type": "object",
+  "required": ["header", "intent", "body_type", "body"],
+  "properties": {
+    "header": {
+      "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/message_header.schema.json",
+      "description": "The envelope every Dayward protocol message carries -- see message_header.schema.json."
+    },
+    "intent": {
+      "type": "string",
+      "enum": ["meet.invite.v1", "pair.unpair.v1", "thread.message.v1"],
+      "description": "The DaywardIntentType wire string this message belongs to (Sources/DaywardKit/Negotiation/IntentRegistry.swift). Closed vocabulary; a changed meaning gets a new .vN suffix, never a redefinition. pair.unpair.v1 carries the unpair_notice body, which belongs to no negotiation thread; see MESSAGES.md 9.4 and DaywardIntentType.pairUnpair's own doc. thread.message.v1 carries BOTH the ask and tell bodies: they are two halves of one exchange (a tell names the ask it answers in header.causation_id), and meet.invite.v1 already carries four bodies, so one intent carrying two is this registry's established shape rather than a special case."
+    },
+    "body_type": {
+      "type": "string",
+      "enum": ["proposal", "counter", "finalize", "outcome", "connect_request", "connect_accept", "unpair_notice", "ask", "tell"],
+      "description": "Discriminates which of the nine payload shapes body carries. PINNED FOREVER -- see the allOf if/then rules below for which schema body must satisfy for each value. unpair_notice is the one body carrying a discriminator of its OWN (kind) as well: the two must agree, and a body_type of unpair_notice over a body whose kind is not rdv-unpair-v1 MUST be refused. ask and tell deliberately do NOT repeat that shape -- neither body carries a kind, an id or a thread_id, so body_type is the only thing that says what they are, and no second sentence in the document can disagree with it."
+    },
+    "body": {
+      "type": "object",
+      "description": "The message payload. Its shape is determined by body_type -- see the allOf if/then rules below, each of which $refs the already-committed schema for that payload type."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "body_type": { "const": "proposal" } },
+        "required": ["body_type"]
+      },
+      "then": {
+        "properties": { "body": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/proposal.schema.json" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "body_type": { "const": "counter" } },
+        "required": ["body_type"]
+      },
+      "then": {
+        "properties": { "body": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/counter_proposal.schema.json" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "body_type": { "const": "finalize" } },
+        "required": ["body_type"]
+      },
+      "then": {
+        "properties": { "body": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/finalize_body.schema.json" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "body_type": { "const": "outcome" } },
+        "required": ["body_type"]
+      },
+      "then": {
+        "properties": { "body": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/negotiation_outcome.schema.json" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "body_type": { "const": "connect_request" } },
+        "required": ["body_type"]
+      },
+      "then": {
+        "properties": { "body": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/connect_request.schema.json" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "body_type": { "const": "connect_accept" } },
+        "required": ["body_type"]
+      },
+      "then": {
+        "properties": { "body": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/connect_accept.schema.json" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "body_type": { "const": "unpair_notice" } },
+        "required": ["body_type"]
+      },
+      "then": {
+        "properties": { "body": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/unpair_notice.schema.json" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "body_type": { "const": "ask" } },
+        "required": ["body_type"]
+      },
+      "then": {
+        "properties": { "body": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/ask.schema.json" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "body_type": { "const": "tell" } },
+        "required": ["body_type"]
+      },
+      "then": {
+        "properties": { "body": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/tell.schema.json" } }
+      }
+    }
+  ],
+  "additionalProperties": true,
+  "examples": [
+    {
+      "header": {
+        "protocol_version": "0.1",
+        "context_id": "ctx-2026-08-02-001",
+        "message_id": "msg-0001",
+        "sent_at": "2026-08-02T12:34:56Z"
+      },
+      "intent": "meet.invite.v1",
+      "body_type": "proposal",
+      "body": {
+        "proposal_id": "proposal-1",
+        "slots": [
+          { "start": "2026-08-02T14:00:00Z", "end": "2026-08-02T15:00:00Z" }
+        ],
+        "title": "Coffee"
+      }
+    }
+  ]
+}

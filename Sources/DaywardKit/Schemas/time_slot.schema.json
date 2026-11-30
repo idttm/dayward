@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/time_slot.schema.json",
+  "title": "TimeSlot",
+  "description": "A single candidate meeting window. Mirrors TimeSlot in Sources/DaywardKit/Negotiation/Negotiation.swift. start/end are canonicalized to whole-second UTC at construction; end MUST be strictly after start (a canonicalized start == end is rejected by the Swift type, so a sub-second-duration slot cannot exist as a constructed value).",
+  "type": "object",
+  "required": ["start", "end"],
+  "properties": {
+    "start": {
+      "type": "string",
+      "format": "date-time",
+      "description": "The slot's opening instant, whole-second UTC ISO-8601 on write."
+    },
+    "end": {
+      "type": "string",
+      "format": "date-time",
+      "description": "The slot's closing instant, whole-second UTC ISO-8601 on write. Strictly after start."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "start": "2026-08-02T12:00:00Z",
+      "end": "2026-08-02T13:00:00Z"
+    }
+  ]
+}

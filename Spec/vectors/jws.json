@@ -1,0 +1,178 @@
+{
+  "vector_set": "jws",
+  "spec_version": "0.1",
+  "generated_from": "DaywardKit 0.0.1 @ 7930d46",
+  "description": "VERIFY-ONLY (CryptoKit's Ed25519 signing is hedged, so no vector here can be reproduced byte-for-byte). A port proves it accepts each of the five pinned purpose headers, compares the header as bytes rather than as parsed JSON, and refuses a wrong-purpose token before it verifies anything.",
+  "cases": [
+    {
+      "name": "accept_envelope",
+      "note": "The pinned protected header for this purpose, signed over ASCII(base64url(header) ‖ '.' ‖ base64url(payload)) per RFC 7515 §5.1. EdDSA/Ed25519 only.",
+      "expected": "accept",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "payload_b64": "eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnYrandzIn0.eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ.OQZeO7s2X9jTnt8_80bujj0PxGXexHeGO4MKyck3fUYAVsKJAIw-Ibnzery2jeQF4JysyyIbL_GJspwzxdgcAA"
+    },
+    {
+      "name": "accept_mandate",
+      "note": "The pinned protected header for this purpose, signed over ASCII(base64url(header) ‖ '.' ‖ base64url(payload)) per RFC 7515 §5.1. EdDSA/Ed25519 only.",
+      "expected": "accept",
+      "purpose": "mandate",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-mnd+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "payload_b64": "eyJwYXlsb2FkIjoibWFuZGF0ZSJ9",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1tbmQrandzIn0.eyJwYXlsb2FkIjoibWFuZGF0ZSJ9.42FxpRo6lbt8vTA07ZwimLWHaHNPz2ixJsoCvJmPoKAJgU1X3eFhAqFei5jgtYd-WAA9JHq313MACs3oP05cDw"
+    },
+    {
+      "name": "accept_connect_request",
+      "note": "The pinned protected header for this purpose, signed over ASCII(base64url(header) ‖ '.' ‖ base64url(payload)) per RFC 7515 §5.1. EdDSA/Ed25519 only.",
+      "expected": "accept",
+      "purpose": "connect_request",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-req+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "payload_b64": "eyJwYXlsb2FkIjoiY29ubmVjdC1yZXF1ZXN0In0",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1jb25uZWN0LXJlcStqd3MifQ.eyJwYXlsb2FkIjoiY29ubmVjdC1yZXF1ZXN0In0.FNuH3BQHFrZ7Ct7tPNJpJdofYVjGJJLcfgsauovckBn-bFAxvAf0U_NsCsyuexcbyOYnKzPA9fQKYFYB4CwCBQ"
+    },
+    {
+      "name": "accept_connect_accept",
+      "note": "The pinned protected header for this purpose, signed over ASCII(base64url(header) ‖ '.' ‖ base64url(payload)) per RFC 7515 §5.1. EdDSA/Ed25519 only.",
+      "expected": "accept",
+      "purpose": "connect_accept",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-acc+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "payload_b64": "eyJwYXlsb2FkIjoiY29ubmVjdC1hY2NlcHQifQ",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1jb25uZWN0LWFjYytqd3MifQ.eyJwYXlsb2FkIjoiY29ubmVjdC1hY2NlcHQifQ.oYv-wDLeZ_UwqtIpy7f0n0LWMB9-QkfoBG1Vx4QhDdUfQBfonQbjUcHWGTEdiKjNfxa1y7j668klzrvHCoriAg"
+    },
+    {
+      "name": "accept_connect_ack",
+      "note": "The pinned protected header for this purpose, signed over ASCII(base64url(header) ‖ '.' ‖ base64url(payload)) per RFC 7515 §5.1. EdDSA/Ed25519 only.",
+      "expected": "accept",
+      "purpose": "connect_ack",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-ack+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "payload_b64": "eyJwYXlsb2FkIjoiY29ubmVjdC1hY2sifQ",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1jb25uZWN0LWFjaytqd3MifQ.eyJwYXlsb2FkIjoiY29ubmVjdC1hY2sifQ.LZhEaGb1s_8yaqOzq8Jr5hp-b0pdAc_4MsDdg99tta8wEtIL-nEUK8zmnex3kLcNWKgm_4Pn7TWBgMBhmzwRDA"
+    },
+    {
+      "name": "reject_mandate_header_verified_as_envelope",
+      "note": "A perfectly valid signature by the right key, over a header for a DIFFERENT purpose. Rejected at the header check, before signature verification even runs. Without this a single JSON payload that decodes as both a SealedEnvelope and a Mandate could be signed once and accepted by both verifiers.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1tbmQrandzIn0.eyJwYXlsb2FkIjoibWFuZGF0ZSJ9.0IbwrguGYXCPJgS79dicRH9MdO4soySIzD-im1uamj4J1Vbac-ANRhWV998QkTRjm7OMVrzx6QIKTtI5nu9zCg",
+      "reason": "invalid_header"
+    },
+    {
+      "name": "reject_connect_request_header_verified_as_connect_accept",
+      "note": "Leg 1 replayed as leg 2. The two payload shapes used to be identical, so only the header tells the roles apart.",
+      "expected": "reject",
+      "purpose": "connect_accept",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-acc+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1jb25uZWN0LXJlcStqd3MifQ.eyJwYXlsb2FkIjoiY29ubmVjdC1yZXF1ZXN0In0.ukpt_T6OIo_qKx8Y_vBmO_V6XijTZVFf4h9OOii16NYA6KJL7xgOTItOtQ-vOiGwjMKkBOCiE0Mt59FU4Q-RAg",
+      "reason": "invalid_header"
+    },
+    {
+      "name": "reject_bare_rfc8037_header",
+      "note": "The plain {\"alg\":\"EdDSA\"} header of RFC 8037. Valid JWS, no domain separation — refused.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiJFZERTQSJ9.eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ.VLCMdnbOnRCkiL-peVoOdcogKyaKdFS-YiaC99vP2Vd7tj4MNbVYJyQs84JBGc5nEBWer6024oJFvEotMb9LAg",
+      "reason": "invalid_header"
+    },
+    {
+      "name": "reject_header_member_order_swapped",
+      "note": "Same two members, same values, VALID signature over this exact header — only the key order differs. The header is compared as BYTES, never parsed as JSON. A port that parses the header and compares fields accepts this and has silently widened what it will verify.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJ0eXAiOiJyZHYtZW52K2p3cyIsImFsZyI6IkVkRFNBIn0.eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ.zAGUAJKlQjHme0QERpfi0zglzRzB58r1_nLUib7dZ5Lv-xBcAYeoi2V-cpvd7WxIDErgAthrIMBecMU1RS6BBg",
+      "reason": "invalid_header"
+    },
+    {
+      "name": "reject_header_with_whitespace",
+      "note": "Byte comparison again: one space after each colon is a different header.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiAiRWREU0EiLCAidHlwIjogInJkdi1lbnYrandzIn0.eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ.9Fq92O4SPF75z_H_RPUHH66QDUtU_RPM4EDIxZ4yDVh6sh2ikR-QSI0zIZWqPlHVdoOOprOHtpf7xQqJMxWKDA",
+      "reason": "invalid_header"
+    },
+    {
+      "name": "reject_two_segments",
+      "note": "RFC 7515 compact serialization is exactly three dot-separated segments.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnYrandzIn0.eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ",
+      "reason": "wrong_part_count"
+    },
+    {
+      "name": "reject_four_segments",
+      "note": "A fourth segment (JWE-shaped) is not tolerated.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnYrandzIn0.eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ.sltvwWccxJHVOBCt_hkP41z_MfKWmVywsDa7jOA897b6AneFsgPk4kAmy5jTLq3GnCduRn3XdqBc84UkKZK3DQ.AA",
+      "reason": "wrong_part_count"
+    },
+    {
+      "name": "reject_padded_segment",
+      "note": "base64url on the wire is UNPADDED. A '=' anywhere is refused outright rather than stripped, so a peer cannot smuggle a second encoding of the same bytes.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnYrandzIn0.eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ.sltvwWccxJHVOBCt_hkP41z_MfKWmVywsDa7jOA897b6AneFsgPk4kAmy5jTLq3GnCduRn3XdqBc84UkKZK3DQ=",
+      "reason": "unexpected_padding"
+    },
+    {
+      "name": "reject_standard_base64_alphabet",
+      "note": "'+' belongs to standard base64, not base64url. Translating it instead of rejecting it would make two different strings decode to the same bytes.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnYrandzIn0.+yJwYXlsb2FkIjoiZW52ZWxvcGUifQ.sltvwWccxJHVOBCt_hkP41z_MfKWmVywsDa7jOA897b6AneFsgPk4kAmy5jTLq3GnCduRn3XdqBc84UkKZK3DQ",
+      "reason": "malformed_base64"
+    },
+    {
+      "name": "reject_63_byte_signature",
+      "note": "Ed25519 signatures are exactly 64 bytes; the length is checked before verification.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnYrandzIn0.eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ.sltvwWccxJHVOBCt_hkP41z_MfKWmVywsDa7jOA897b6AneFsgPk4kAmy5jTLq3GnCduRn3XdqBc84UkKZK3",
+      "reason": "invalid_signature_length"
+    },
+    {
+      "name": "reject_tampered_payload",
+      "note": "One character changed in the payload segment. The signing input is rebuilt from the transmitted segments, so this fails verification rather than passing because the decoded value happened to survive.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnYrandzIn0.AyJwYXlsb2FkIjoiZW52ZWxvcGUifQ.sltvwWccxJHVOBCt_hkP41z_MfKWmVywsDa7jOA897b6AneFsgPk4kAmy5jTLq3GnCduRn3XdqBc84UkKZK3DQ",
+      "reason": "signature_verification_failed"
+    },
+    {
+      "name": "reject_wrong_public_key",
+      "note": "Valid JWS, verified against a different identity's key.",
+      "expected": "reject",
+      "purpose": "envelope",
+      "protected_header_utf8": "{\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"}",
+      "public_key_b64": "0P6SbtxlVCwe8eP5qowRfz0hgNb1gZjsYD0RNxVxx5k",
+      "compact_jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnYrandzIn0.eyJwYXlsb2FkIjoiZW52ZWxvcGUifQ.sltvwWccxJHVOBCt_hkP41z_MfKWmVywsDa7jOA897b6AneFsgPk4kAmy5jTLq3GnCduRn3XdqBc84UkKZK3DQ",
+      "reason": "signature_verification_failed"
+    }
+  ]
+}

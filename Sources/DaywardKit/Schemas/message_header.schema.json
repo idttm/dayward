@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/message_header.schema.json",
+  "title": "DaywardMessageHeader",
+  "description": "The envelope every Dayward protocol message carries. context_id scopes one negotiation thread end-to-end, message_id identifies this specific message, and causation_id (when present) points back at the message_id this message responds to. Mirrors DaywardMessageHeader in Sources/DaywardKit/Lifecycle/MessageHeader.swift. Dates are strict-write (whole-second UTC, Z suffix), lenient-read (accepts fractional seconds and numeric zone offsets).",
+  "type": "object",
+  "required": ["protocol_version", "context_id", "message_id", "sent_at"],
+  "properties": {
+    "protocol_version": {
+      "type": "string",
+      "description": "The Dayward wire-protocol version this message was produced under, e.g. \"0.1\". Bumped only when the wire format itself changes, not the package version."
+    },
+    "context_id": {
+      "type": "string",
+      "description": "Identifies one negotiation thread. Every message belonging to the same logical exchange shares one context_id."
+    },
+    "message_id": {
+      "type": "string",
+      "description": "Uniquely identifies this message within its sender's namespace. Combined with a pairwise identifier, this is the at-least-once dedupe key."
+    },
+    "causation_id": {
+      "type": "string",
+      "description": "The message_id of the message this one responds to. Omitted from the JSON entirely when absent (never encoded as null) -- absent for the message that opens a context_id."
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the sender produced this message. Canonical form on write: ISO-8601 UTC, whole seconds only, Z suffix (e.g. \"2026-08-02T12:34:56Z\"). Decode is a lenient-read superset: fractional seconds and non-Z numeric zone offsets are accepted."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "protocol_version": "0.1",
+      "context_id": "ctx-2026-08-02-001",
+      "message_id": "msg-0002",
+      "causation_id": "msg-0001",
+      "sent_at": "2026-08-02T12:34:56Z"
+    }
+  ]
+}

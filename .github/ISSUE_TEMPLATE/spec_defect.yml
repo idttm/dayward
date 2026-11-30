@@ -1,0 +1,42 @@
+name: Specification defect
+description: Text in Spec/ is wrong, ambiguous, incomplete, or contradicts a vector or an implementation.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If the defect can be used against people who run the protocol, use the [private advisory form](https://github.com/idttm/dayward/security/advisories/new) instead.
+  - type: input
+    id: section
+    attributes:
+      label: Document and section
+      placeholder: Spec/PROTOCOL.md 6.1 rule 7
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Contradicts a shared vector
+        - Contradicts another section
+        - Contradicts an implementation
+        - Ambiguous or missing rule
+        - Wrong or outdated text
+    validations:
+      required: true
+  - type: textarea
+    id: defect
+    attributes:
+      label: What the text says, and what is wrong with it
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: An input on which two honest readers would disagree, if you have one. Synthetic values only.
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Say whether any canonical bytes, label, constant or verdict would change.

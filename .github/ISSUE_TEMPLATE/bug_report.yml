@@ -1,0 +1,52 @@
+name: Bug
+description: A library, tool or build in this repository does the wrong thing.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems go to the [private advisory form](https://github.com/idttm/dayward/security/advisories/new), not here.
+        Never paste real keys, capability links, mailbox addresses or message contents. Use synthetic test values.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Swift (Sources/DaywardKit)
+        - Go (ports/go)
+        - Python (ports/python)
+        - TypeScript (ports/typescript)
+        - Kotlin (ports/kotlin)
+        - Rust (ports/rust)
+        - Interop tools (tools/)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Tag or commit, language or compiler version, and operating system.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happens
+      description: Exact error or output.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should happen
+      description: Cite the section of Spec/ if one applies.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest code or command that shows it, with synthetic keys only.
+    validations:
+      required: true

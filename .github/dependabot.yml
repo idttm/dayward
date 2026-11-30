@@ -1,0 +1,48 @@
+# Monthly, one grouped pull request per ecosystem. Actions stay pinned to a full commit SHA:
+# Dependabot updates the SHA and the version comment together.
+# There is no swift entry: Package.swift caps swift-crypto below 4.4.0 to keep the Swift 6.0
+# tools version, and an update would lift that cap.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns: ['*']
+  - package-ecosystem: npm
+    directory: /ports/typescript
+    schedule:
+      interval: monthly
+    groups:
+      npm:
+        patterns: ['*']
+  - package-ecosystem: pip
+    directory: /ports/python
+    schedule:
+      interval: monthly
+    groups:
+      pip:
+        patterns: ['*']
+  - package-ecosystem: gomod
+    directory: /ports/go
+    schedule:
+      interval: monthly
+    groups:
+      gomod:
+        patterns: ['*']
+  - package-ecosystem: cargo
+    directory: /ports/rust
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        patterns: ['*']
+  - package-ecosystem: gradle
+    directory: /ports/kotlin
+    schedule:
+      interval: monthly
+    groups:
+      gradle:
+        patterns: ['*']

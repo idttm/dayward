@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/connect_ack.schema.json",
+  "title": "ConnectAck",
+  "description": "The THIRD message in the connect handshake: A's completion acknowledgement of B's ConnectAccept. Mirrors ConnectAck in Sources/DaywardKit/Identity/Envelope.swift. Deliberately a SMALL, DISTINCT shape rather than ConnectAccept plus a field: an ack conveys no NEW identity (no display_name, no agreement_public_key -- both were already ADVERTISED on legs 1 and 2, over a signature that only proves control of the SIGNING key, not the agreement key beside it). B's own record of A's agreement key from leg 1 is PROVISIONAL and UNCONFIRMED until THIS message's key_confirmation field verifies -- that is the entire reason key_confirmation exists below, and is why B refuses all traffic on the pair until a verified ConnectAck arrives.",
+  "type": "object",
+  "required": ["session_id", "signing_did", "accept_hash", "key_confirmation"],
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "The SAME handshake session id ConnectRequest/ConnectAccept carry. Lets the receiving application cross-check the signed claim against the unsigned link path it arrived under -- the transcript-binding pattern connect_request/connect_accept already document. Checked by the application layer, not this schema."
+    },
+    "signing_did": {
+      "type": "string",
+      "pattern": "^did:key:z",
+      "description": "The acknowledger's (A's) signing did:key. SignedConnectAck.sign already requires this to equal the actual signing key's own did:key, and the receiving application additionally requires it to equal the SPECIFIC peer DID B recorded for this pair -- never merely 'any valid DID'."
+    },
+    "accept_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "TRANSCRIPT BINDING: lowercase hex SHA-256 digest of the exact UTF-8 bytes of the SignedConnectAccept compact JWS this ack answers (SignedConnectAccept.acceptHash). The same role connect_accept's request_hash plays for the request/accept pair."
+    },
+    "key_confirmation": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "pattern": "^[A-Za-z0-9+/]{43}=$",
+      "description": "rdv-kc-v1: standard base64 of the initiator's 32-byte HMAC-SHA256 key-confirmation tag, proving it holds the X25519 private half of the agreement_public_key it advertised back on LEG 1 -- the field that makes leg 1 carrying no tag safe, since B never becomes usable until this one verifies. Keyed by HKDF-SHA256(X25519(a_priv, b_pub), salt 'rendezvous-connect-confirm-v1', info LP(['rdv-kc-v1', session_id])), computed over the length-prefixed transcript LP(['rdv-kc-ack-v1', session_id, accept_hash, initiatorDID, initiatorAgreementPublicKey, responderDID, responderAgreementPublicKey]) -- transcript slots keyed by ROLE, never by sender/receiver. Binds accept_hash ONLY, not request_hash: accept_hash digests the leg-2 JWS, whose payload already contains request_hash and the leg-2 tag, so it transitively covers the entire prior transcript (TLS Finished's running-transcript structure). REQUIRED, never optional: an optional field with a fallback is a downgrade oracle, so a payload without this key is rejected at decode, before any signature check. See Identity/ConnectKeyConfirmation.swift."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "session_id": "6c1f7e2a-8b3d-4e5f-9a1b-2c3d4e5f6a7b",
+      "signing_did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "accept_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "key_confirmation": "c7+bqclRel5YerLGD5Jnp4NDJ6b/m/E1KL9xnKNao0U="
+    }
+  ]
+}

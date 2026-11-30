@@ -1,0 +1,262 @@
+{
+  "vector_set": "one_scan",
+  "spec_version": "0.1",
+  "generated_from": "DaywardKit 0.0.1 @ 7930d46",
+  "description": "A port proves it derives the one-scan mailbox id the same way, canonical-encodes the QR/deposit/confirm/decline messages byte-identically, encodes/decodes the same QR string, computes the new rdv-kc-v1 legs (.oneScanDeposit/.oneScanClaim/.oneScanDecline) identically to DaywardKit, computes the human-compared CheckCode (leg .checkCode, tag reduced mod 10^6 and zero-padded to 6 digits) identically too — both the ECDH+HMAC step and the rendering step in isolation — and binds deposit_hash to the SIGNED envelope.jws rather than to the unsigned wrapper that carries it, so a relay that reserializes that JSON cannot fork the two devices' views of the same deposit.",
+  "cases": [
+    {
+      "name": "accept_all_zero_capability",
+      "kind": "mailbox_derivation",
+      "note": "mid = lowercase-hex SHA-256 over the ASCII bytes \"rdv-mbox-v1\" concatenated with the raw 16 capability bytes — no length prefix, no separator (see OneScanMailbox.derive's doc for why that is safe here specifically: both operands have a fixed, pinned length).",
+      "expected": "accept",
+      "capability_b64": "AAAAAAAAAAAAAAAAAAAAAA",
+      "mailbox_id_hex": "ec704dcd797a4b19c32deea03b09154e34444e9ffc5f6fb503edc32ef81db825"
+    },
+    {
+      "name": "accept_all_ff_capability",
+      "kind": "mailbox_derivation",
+      "note": "Same construction, opposite byte pattern.",
+      "expected": "accept",
+      "capability_b64": "_____________________w",
+      "mailbox_id_hex": "80e4619824997e4dde27f08e3877b7992b625cb4210929c880ef0990f1034721"
+    },
+    {
+      "name": "accept_ascending_capability",
+      "kind": "mailbox_derivation",
+      "note": "A non-repeating byte pattern.",
+      "expected": "accept",
+      "capability_b64": "AAECAwQFBgcICQoLDA0ODw",
+      "mailbox_id_hex": "38926b26b9dffa412fe8e5e266908283b85e3b1e4bfee452b1e4b1d0a757827c"
+    },
+    {
+      "name": "accept_alice_invite",
+      "kind": "invite_canonical_encoding",
+      "note": "A genuine OneScanInvite, canonical DaywardWireCoding bytes (snake_case keys, sorted, whole-second expires_at). Round-tripping this through decode->encode in any port must reproduce these exact bytes, since B hashes them for qr_payload_hash.",
+      "expected": "accept",
+      "input_json_b64": "eyJjYXBhYmlsaXR5IjoiNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDIiLCJleHBpcmVzX2F0IjoiMjAyNi0wOC0xMFQwOTowNTowMFoiLCJpbml0aWF0b3JfYWdyZWVtZW50X3B1YmxpY19rZXkiOiJQSnJtckpYZEFYUXJOUkRRR2ZxR01PWThXWjA2VE54NGF1SmhjeEZ3OXdNPSIsImluaXRpYXRvcl9kaWQiOiJkaWQ6a2V5Ono2TWt2Rlh5NFg5WGJ0NmZnb3hFVG02c2lKYmhZakROa3JhR3lSZWlxaUZ1djRHNyIsImluaXRpYXRvcl9kaXNwbGF5X25hbWUiOiJBbGljZSdzIGlQaG9uZSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0",
+      "canonical_bytes_b64": "eyJjYXBhYmlsaXR5IjoiNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDIiLCJleHBpcmVzX2F0IjoiMjAyNi0wOC0xMFQwOTowNTowMFoiLCJpbml0aWF0b3JfYWdyZWVtZW50X3B1YmxpY19rZXkiOiJQSnJtckpYZEFYUXJOUkRRR2ZxR01PWThXWjA2VE54NGF1SmhjeEZ3OXdNPSIsImluaXRpYXRvcl9kaWQiOiJkaWQ6a2V5Ono2TWt2Rlh5NFg5WGJ0NmZnb3hFVG02c2lKYmhZakROa3JhR3lSZWlxaUZ1djRHNyIsImluaXRpYXRvcl9kaXNwbGF5X25hbWUiOiJBbGljZSdzIGlQaG9uZSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0"
+    },
+    {
+      "name": "qr_payload_hash_of_alice_invite",
+      "kind": "mailbox_derivation",
+      "note": "Not a mailbox — reuses this case's shape to publish the qr_payload_hash a port should get when hashing accept_alice_invite's own canonical_bytes_b64, so a deposit/confirm implementation can cross-check independently of this file's other cases.",
+      "expected": "accept",
+      "capability_b64": "QkJCQkJCQkJCQkJCQkJCQg",
+      "mailbox_id_hex": "d5d8facdc34cf9d969cc896b1fc908a4487f5b5cee1f3fef02543da5580a0633"
+    },
+    {
+      "name": "reject_empty_display_name",
+      "kind": "invite_canonical_encoding",
+      "note": "initiator_display_name is empty after trimming.",
+      "expected": "reject",
+      "input_json_b64": "eyJjYXBhYmlsaXR5IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJleHBpcmVzX2F0IjoiMjAyNi0wOC0xMFQwOTowNTowMFoiLCJpbml0aWF0b3JfYWdyZWVtZW50X3B1YmxpY19rZXkiOiJQSnJtckpYZEFYUXJOUkRRR2ZxR01PWThXWjA2VE54NGF1SmhjeEZ3OXdNPSIsImluaXRpYXRvcl9kaWQiOiJkaWQ6a2V5Ono2TWt2Rlh5NFg5WGJ0NmZnb3hFVG02c2lKYmhZakROa3JhR3lSZWlxaUZ1djRHNyIsImluaXRpYXRvcl9kaXNwbGF5X25hbWUiOiIgICAiLCJzZXNzaW9uX2lkIjoib25lLXNjYW4tdmVjdG9yLXNlc3Npb24tMDAwMSJ9",
+      "reason": "invalid_display_name"
+    },
+    {
+      "name": "reject_bidi_control_display_name",
+      "kind": "invite_canonical_encoding",
+      "note": "initiator_display_name carries U+202E RIGHT-TO-LEFT OVERRIDE (a \\u202e JSON escape) between two ordinary words. SECURITY.md §15.4, on the flow whose confirmation prompt is literally \"Connect with «name»?\" — see §15.4a for why that sentence is already the weakest link in this flow, and why an attacker-chosen name that can also REORDER it is worse than one that merely lies. THE REASON IS invalid_display_name, the same string reject_empty_display_name above carries. The shared display-name check runs first, so the reason string is the same one the three-leg flow gives.",
+      "expected": "reject",
+      "input_json_b64": "eyJjYXBhYmlsaXR5IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJleHBpcmVzX2F0IjoiMjAyNi0wOC0xMFQwOTowNTowMFoiLCJpbml0aWF0b3JfYWdyZWVtZW50X3B1YmxpY19rZXkiOiJQSnJtckpYZEFYUXJOUkRRR2ZxR01PWThXWjA2VE54NGF1SmhjeEZ3OXdNPSIsImluaXRpYXRvcl9kaWQiOiJkaWQ6a2V5Ono2TWt2Rlh5NFg5WGJ0NmZnb3hFVG02c2lKYmhZakROa3JhR3lSZWlxaUZ1djRHNyIsImluaXRpYXRvcl9kaXNwbGF5X25hbWUiOiJBbGljZeKArmVjaWxBIiwic2Vzc2lvbl9pZCI6Im9uZS1zY2FuLXZlY3Rvci1zZXNzaW9uLTAwMDEifQ",
+      "reason": "invalid_display_name"
+    },
+    {
+      "name": "reject_wrong_length_agreement_key",
+      "kind": "invite_canonical_encoding",
+      "note": "initiator_agreement_public_key is 31 bytes, not 32.",
+      "expected": "reject",
+      "input_json_b64": "eyJjYXBhYmlsaXR5IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJleHBpcmVzX2F0IjoiMjAyNi0wOC0xMFQwOTowNTowMFoiLCJpbml0aWF0b3JfYWdyZWVtZW50X3B1YmxpY19rZXkiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVE9PSIsImluaXRpYXRvcl9kaWQiOiJkaWQ6a2V5Ono2TWt2Rlh5NFg5WGJ0NmZnb3hFVG02c2lKYmhZakROa3JhR3lSZWlxaUZ1djRHNyIsImluaXRpYXRvcl9kaXNwbGF5X25hbWUiOiJBIiwic2Vzc2lvbl9pZCI6Im9uZS1zY2FuLXZlY3Rvci1zZXNzaW9uLTAwMDEifQ",
+      "reason": "invalid_agreement_key"
+    },
+    {
+      "name": "reject_malformed_capability_hex",
+      "kind": "invite_canonical_encoding",
+      "note": "capability is not 32 lowercase-hex characters.",
+      "expected": "reject",
+      "input_json_b64": "eyJjYXBhYmlsaXR5Ijoibm90LWhleCIsImV4cGlyZXNfYXQiOiIyMDI2LTA4LTEwVDA5OjA1OjAwWiIsImluaXRpYXRvcl9hZ3JlZW1lbnRfcHVibGljX2tleSI6IlBKcm1ySlhkQVhRck5SRFFHZnFHTU9ZOFdaMDZUTng0YXVKaGN4Rnc5d009IiwiaW5pdGlhdG9yX2RpZCI6ImRpZDprZXk6ejZNa3ZGWHk0WDlYYnQ2ZmdveEVUbTZzaUpiaFlqRE5rcmFHeVJlaXFpRnV2NEc3IiwiaW5pdGlhdG9yX2Rpc3BsYXlfbmFtZSI6IkEiLCJzZXNzaW9uX2lkIjoib25lLXNjYW4tdmVjdG9yLXNlc3Npb24tMDAwMSJ9",
+      "reason": "invalid_capability_hex_string"
+    },
+    {
+      "name": "accept_bob_deposit",
+      "kind": "deposit_canonical_encoding",
+      "note": "A genuine OneScanDeposit answering accept_alice_invite, carrying a REAL rdv-kc-v1 .oneScanDeposit tag (see this file's key_confirmation cases below for the tag's own transcript/derivation).",
+      "expected": "accept",
+      "input_json_b64": "eyJrZXlfY29uZmlybWF0aW9uIjoiYlJnRHFKeURWbTlqQ0FGUFJ6VTJuWFBUU29cL0ZOTlZjbXVySXRGMFZqSkE9IiwicXJfcGF5bG9hZF9oYXNoIjoiNWUxZDJmYmEwNTE0MDIyZjQ0NDRlYjQwMDU1ZWVkYjE1YTIwNTEwYjg1N2UxZTU1MDE0MzVhNTBmNzJkYzc0OSIsInJlc3BvbmRlcl9hZ3JlZW1lbnRfcHVibGljX2tleSI6IjZQbWdLb3NZaENcL25sZ2dYWkxKbVwvam1tOWZod0NOYjZ1aElrb0xIb04xWT0iLCJyZXNwb25kZXJfZGlkIjoiZGlkOmtleTp6Nk1rdFg1elRHaXN0eDJ2M2pOM1U5VXZmZTZudlNUTmpGOHRHWXpCaHBBOG9IQk4iLCJyZXNwb25kZXJfZGlzcGxheV9uYW1lIjoiQm9iJ3MgaVBhZCIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0",
+      "canonical_bytes_b64": "eyJrZXlfY29uZmlybWF0aW9uIjoiYlJnRHFKeURWbTlqQ0FGUFJ6VTJuWFBUU29cL0ZOTlZjbXVySXRGMFZqSkE9IiwicXJfcGF5bG9hZF9oYXNoIjoiNWUxZDJmYmEwNTE0MDIyZjQ0NDRlYjQwMDU1ZWVkYjE1YTIwNTEwYjg1N2UxZTU1MDE0MzVhNTBmNzJkYzc0OSIsInJlc3BvbmRlcl9hZ3JlZW1lbnRfcHVibGljX2tleSI6IjZQbWdLb3NZaENcL25sZ2dYWkxKbVwvam1tOWZod0NOYjZ1aElrb0xIb04xWT0iLCJyZXNwb25kZXJfZGlkIjoiZGlkOmtleTp6Nk1rdFg1elRHaXN0eDJ2M2pOM1U5VXZmZTZudlNUTmpGOHRHWXpCaHBBOG9IQk4iLCJyZXNwb25kZXJfZGlzcGxheV9uYW1lIjoiQm9iJ3MgaVBhZCIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0"
+    },
+    {
+      "name": "reject_deposit_wrong_length_qr_payload_hash",
+      "kind": "deposit_canonical_encoding",
+      "note": "qr_payload_hash is 8 hex characters, not 64.",
+      "expected": "reject",
+      "input_json_b64": "eyJrZXlfY29uZmlybWF0aW9uIjoiYlJnRHFKeURWbTlqQ0FGUFJ6VTJuWFBUU28vRk5OVmNtdXJJdEYwVmpKQT0iLCJxcl9wYXlsb2FkX2hhc2giOiJkZWFkYmVlZiIsInJlc3BvbmRlcl9hZ3JlZW1lbnRfcHVibGljX2tleSI6IjZQbWdLb3NZaEMvbmxnZ1haTEptL2ptbTlmaHdDTmI2dWhJa29MSG9OMVk9IiwicmVzcG9uZGVyX2RpZCI6ImRpZDprZXk6ejZNa3RYNXpUR2lzdHgydjNqTjNVOVV2ZmU2bnZTVE5qRjh0R1l6QmhwQThvSEJOIiwicmVzcG9uZGVyX2Rpc3BsYXlfbmFtZSI6IkJvYiIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0",
+      "reason": "invalid_qr_payload_hash"
+    },
+    {
+      "name": "accept_alice_confirm",
+      "kind": "confirm_canonical_encoding",
+      "note": "A genuine OneScanConfirm answering accept_bob_deposit, carrying a REAL rdv-kc-v1 .oneScanClaim tag.",
+      "expected": "accept",
+      "input_json_b64": "eyJkZXBvc2l0X2hhc2giOiIwMTk0OWM1OGQ2ODk0ZDQwNzA5OTM0ZjgzYWZkZjRiZDM4MmE3YWNhMWEyNTkwZTFhNDE3ZjA3NzQ3NzE0MjI5Iiwia2V5X2NvbmZpcm1hdGlvbiI6IlhHN0xTdnlxN2ZcL29VRFdSQkx0bVM5cFQwSHNiQndsV2NzWGwyQU9kUitZPSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0",
+      "canonical_bytes_b64": "eyJkZXBvc2l0X2hhc2giOiIwMTk0OWM1OGQ2ODk0ZDQwNzA5OTM0ZjgzYWZkZjRiZDM4MmE3YWNhMWEyNTkwZTFhNDE3ZjA3NzQ3NzE0MjI5Iiwia2V5X2NvbmZpcm1hdGlvbiI6IlhHN0xTdnlxN2ZcL29VRFdSQkx0bVM5cFQwSHNiQndsV2NzWGwyQU9kUitZPSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0"
+    },
+    {
+      "name": "reject_confirm_short_deposit_hash",
+      "kind": "confirm_canonical_encoding",
+      "note": "deposit_hash is too short to be a SHA-256 hex digest.",
+      "expected": "reject",
+      "input_json_b64": "eyJkZXBvc2l0X2hhc2giOiJzaG9ydCIsImtleV9jb25maXJtYXRpb24iOiJYRzdMU3Z5cTdmL29VRFdSQkx0bVM5cFQwSHNiQndsV2NzWGwyQU9kUitZPSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0",
+      "reason": "invalid_deposit_hash"
+    },
+    {
+      "name": "accept_alice_invite_qr",
+      "kind": "qr_code",
+      "note": "scheme + base64url(canonical OneScanInvite bytes) — the literal string A's QR carries.",
+      "expected": "accept",
+      "qr_text": "rdv1p:eyJjYXBhYmlsaXR5IjoiNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDIiLCJleHBpcmVzX2F0IjoiMjAyNi0wOC0xMFQwOTowNTowMFoiLCJpbml0aWF0b3JfYWdyZWVtZW50X3B1YmxpY19rZXkiOiJQSnJtckpYZEFYUXJOUkRRR2ZxR01PWThXWjA2VE54NGF1SmhjeEZ3OXdNPSIsImluaXRpYXRvcl9kaWQiOiJkaWQ6a2V5Ono2TWt2Rlh5NFg5WGJ0NmZnb3hFVG02c2lKYmhZakROa3JhR3lSZWlxaUZ1djRHNyIsImluaXRpYXRvcl9kaXNwbGF5X25hbWUiOiJBbGljZSdzIGlQaG9uZSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0",
+      "canonical_bytes_b64": "eyJjYXBhYmlsaXR5IjoiNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDIiLCJleHBpcmVzX2F0IjoiMjAyNi0wOC0xMFQwOTowNTowMFoiLCJpbml0aWF0b3JfYWdyZWVtZW50X3B1YmxpY19rZXkiOiJQSnJtckpYZEFYUXJOUkRRR2ZxR01PWThXWjA2VE54NGF1SmhjeEZ3OXdNPSIsImluaXRpYXRvcl9kaWQiOiJkaWQ6a2V5Ono2TWt2Rlh5NFg5WGJ0NmZnb3hFVG02c2lKYmhZakROa3JhR3lSZWlxaUZ1djRHNyIsImluaXRpYXRvcl9kaXNwbGF5X25hbWUiOiJBbGljZSdzIGlQaG9uZSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0"
+    },
+    {
+      "name": "reject_qr_wrong_scheme",
+      "kind": "qr_code",
+      "note": "Right payload, wrong scheme tag — `rdv2p:` instead of `rdv1p:`.",
+      "expected": "reject",
+      "qr_text": "rdv2p:eyJjYXBhYmlsaXR5IjoiNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDI0MjQyNDIiLCJleHBpcmVzX2F0IjoiMjAyNi0wOC0xMFQwOTowNTowMFoiLCJpbml0aWF0b3JfYWdyZWVtZW50X3B1YmxpY19rZXkiOiJQSnJtckpYZEFYUXJOUkRRR2ZxR01PWThXWjA2VE54NGF1SmhjeEZ3OXdNPSIsImluaXRpYXRvcl9kaWQiOiJkaWQ6a2V5Ono2TWt2Rlh5NFg5WGJ0NmZnb3hFVG02c2lKYmhZakROa3JhR3lSZWlxaUZ1djRHNyIsImluaXRpYXRvcl9kaXNwbGF5X25hbWUiOiJBbGljZSdzIGlQaG9uZSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0",
+      "reason": "invalid_scheme"
+    },
+    {
+      "name": "accept_one_scan_deposit_tag",
+      "kind": "key_confirmation",
+      "note": "B's rdv-kc-v1 tag for leg .oneScanDeposit — SAME construction as .accept, binding the QR's own canonical-bytes hash instead of a requestHash.",
+      "expected": "accept",
+      "leg": "one_scan_deposit",
+      "session_id": "one-scan-vector-session-0001",
+      "binding_hash": "5e1d2fba0514022f4444eb40055eedb15a20510b857e1e5501435a50f72dc749",
+      "initiator_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
+      "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
+      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "tag_b64": "bRgDqJyDVm9jCAFPRzU2nXPTSo_FNNVcmurItF0VjJA"
+    },
+    {
+      "name": "accept_one_scan_claim_tag",
+      "kind": "key_confirmation",
+      "note": "A's rdv-kc-v1 tag for leg .oneScanClaim — SAME construction as .ack, binding the deposit's transmitted-bytes hash instead of an acceptHash.",
+      "expected": "accept",
+      "leg": "one_scan_claim",
+      "session_id": "one-scan-vector-session-0001",
+      "binding_hash": "01949c58d6894d40709934f83afdf4bd382a7aca1a2590e1a417f07747714229",
+      "initiator_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
+      "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "my_agreement_private_key_b64": "ogAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKI",
+      "peer_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "tag_b64": "XG7LSvyq7f_oUDWRBLtmS9pT0HsbBwlWcsXl2AOdR-Y"
+    },
+    {
+      "name": "reject_one_scan_deposit_tag_against_substituted_key",
+      "kind": "key_confirmation",
+      "note": "Bob's genuine deposit tag, checked by Alice against MALLORY's agreement key instead of Bob's real one (an unknown-key-share style substitution) — must not verify.",
+      "expected": "reject",
+      "leg": "one_scan_deposit",
+      "reason": "tag_mismatch",
+      "session_id": "one-scan-vector-session-0001",
+      "binding_hash": "5e1d2fba0514022f4444eb40055eedb15a20510b857e1e5501435a50f72dc749",
+      "initiator_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
+      "responder_agreement_public_key_b64": "vZDZo4Fvj-9NodMN-hOvvTSnrq6B8M2jApfHtG9I6Gs",
+      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
+      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "tag_b64": "bRgDqJyDVm9jCAFPRzU2nXPTSo_FNNVcmurItF0VjJA",
+      "wrong_peer_agreement_public_key_b64": "vZDZo4Fvj-9NodMN-hOvvTSnrq6B8M2jApfHtG9I6Gs"
+    },
+    {
+      "name": "accept_one_scan_checkcode_tag",
+      "kind": "key_confirmation",
+      "note": "The human-compared CheckCode tag for leg .checkCode: SAME K_conf as accept_one_scan_deposit_tag (same session_id, same ECDH keys — K_conf depends on neither the leg label nor binding_hash), only the transcript's label and this case's own check_code differ. Both roles derive the IDENTICAL tag/digits — see OneScanCheckCodeTests.computeIsSymmetricBetweenBothSides.",
+      "expected": "accept",
+      "leg": "check_code",
+      "session_id": "one-scan-vector-session-0001",
+      "binding_hash": "5e1d2fba0514022f4444eb40055eedb15a20510b857e1e5501435a50f72dc749",
+      "initiator_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
+      "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
+      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "tag_b64": "TgleHH9_55mL2QC9ViDVr6oty-MYFgEDWQTnRNLCIXw",
+      "check_code": "986236"
+    },
+    {
+      "name": "check_code_digits_all_zero",
+      "kind": "check_code_digits",
+      "note": "The RENDERING step alone (32-byte material -> 6 decimal digits), vectorized independent of any ECDH: an all-zero tag reduces to remainder 0, rendered as \"000000\" — proves the zero-pad, not merely the modulus arithmetic.",
+      "expected": "accept",
+      "material_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "check_code": "000000"
+    },
+    {
+      "name": "check_code_digits_all_ff",
+      "kind": "check_code_digits",
+      "note": "All-0xFF material: (2^256 - 1) mod 1_000_000, big-endian base-256 — the opposite byte pattern from the all-zero case.",
+      "expected": "accept",
+      "material_b64": "__________________________________________8",
+      "check_code": "639935"
+    },
+    {
+      "name": "check_code_digits_from_checkcode_tag",
+      "kind": "check_code_digits",
+      "note": "The SAME 32-byte tag accept_one_scan_checkcode_tag carries, run through the rendering step alone — a port that vectorizes the two steps separately can cross-check them here.",
+      "expected": "accept",
+      "material_b64": "TgleHH9_55mL2QC9ViDVr6oty-MYFgEDWQTnRNLCIXw",
+      "check_code": "986236"
+    },
+    {
+      "name": "deposit_hash_survives_wrapper_reserialization",
+      "kind": "deposit_binding_hash",
+      "note": "deposit_hash is SHA-256 over the UTF-8 bytes of the SIGNED envelope.jws, never over the unsigned OneScanFirstContactMessage wrapper that carries it. The two wrappers here differ byte-for-byte (key order, whitespace) and MUST yield the same deposit_hash_hex; wrapper_canonical_hash_hex is published as the WRONG answer a port gets if it hashes what it received. The jws is opaque and is not verified by this case.",
+      "expected": "accept",
+      "wrapper_json_b64": "eyJlbnZlbG9wZSI6eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWxiblpsYkc5d1pTMTJNU0o5LmV5SndhVzV1WldRaU9pSmtaWEJ2YzJsMExXSnBibVJwYm1jdGFHRnphQzEyWldOMGIzSWlmUS5XbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXZyJ9LCJzZW5kZXJfYWdyZWVtZW50X3B1YmxpY19rZXkiOiI2UG1nS29zWWhDXC9ubGdnWFpMSm1cL2ptbTlmaHdDTmI2dWhJa29MSG9OMVk9In0",
+      "reserialized_wrapper_json_b64": "eyAiZW52ZWxvcGUiIDogeyAiandzIiA6ICJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWxiblpsYkc5d1pTMTJNU0o5LmV5SndhVzV1WldRaU9pSmtaWEJ2YzJsMExXSnBibVJwYm1jdGFHRnphQzEyWldOMGIzSWlmUS5XbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXbHBhV2xwYVdscGFXZyIgfSAsCiAgInNlbmRlcl9hZ3JlZW1lbnRfcHVibGljX2tleSIgOiAiNlBtZ0tvc1loQy9ubGdnWFpMSm0vam1tOWZod0NOYjZ1aElrb0xIb04xWT0iIH0",
+      "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnZlbG9wZS12MSJ9.eyJwaW5uZWQiOiJkZXBvc2l0LWJpbmRpbmctaGFzaC12ZWN0b3IifQ.WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg",
+      "deposit_hash_hex": "25c477bdb8480d97183f9448cd35baf9c3120643551df3e18fc28f9fa6af45b9",
+      "wrapper_canonical_hash_hex": "ef1f41c69f8f388405370782f54538d7e32645b80ab366b3cc4e2f83454d1e79"
+    },
+    {
+      "name": "accept_bob_decline",
+      "kind": "decline_canonical_encoding",
+      "note": "B's human tapped \"Not a match\". A genuine OneScanDecline answering accept_bob_deposit, carrying a REAL rdv-kc-v1 .oneScanDecline tag (see accept_one_scan_decline_tag below).",
+      "expected": "accept",
+      "input_json_b64": "eyJkZWNsaW5lZF9kZXBvc2l0X2hhc2giOiIwMTk0OWM1OGQ2ODk0ZDQwNzA5OTM0ZjgzYWZkZjRiZDM4MmE3YWNhMWEyNTkwZTFhNDE3ZjA3NzQ3NzE0MjI5Iiwia2V5X2NvbmZpcm1hdGlvbiI6InNhVVpoQ0M3am1od0dWQ3dmUFwvSzd5alNwNTZoQ3JyNVBzY0pRbUc3WnVFPSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0",
+      "canonical_bytes_b64": "eyJkZWNsaW5lZF9kZXBvc2l0X2hhc2giOiIwMTk0OWM1OGQ2ODk0ZDQwNzA5OTM0ZjgzYWZkZjRiZDM4MmE3YWNhMWEyNTkwZTFhNDE3ZjA3NzQ3NzE0MjI5Iiwia2V5X2NvbmZpcm1hdGlvbiI6InNhVVpoQ0M3am1od0dWQ3dmUFwvSzd5alNwNTZoQ3JyNVBzY0pRbUc3WnVFPSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0"
+    },
+    {
+      "name": "reject_decline_shaped_like_a_confirm",
+      "kind": "decline_canonical_encoding",
+      "note": "A CONFIRM's exact bytes (accept_alice_confirm) offered as a decline. A port MUST reject: the two types are decode-disjoint on purpose — deposit_hash is not declined_deposit_hash — so \"they said yes\" can never be read as \"they said no\" by a recipient that guesses wrong about which message it is holding.",
+      "expected": "reject",
+      "input_json_b64": "eyJkZXBvc2l0X2hhc2giOiIwMTk0OWM1OGQ2ODk0ZDQwNzA5OTM0ZjgzYWZkZjRiZDM4MmE3YWNhMWEyNTkwZTFhNDE3ZjA3NzQ3NzE0MjI5Iiwia2V5X2NvbmZpcm1hdGlvbiI6IlhHN0xTdnlxN2ZcL29VRFdSQkx0bVM5cFQwSHNiQndsV2NzWGwyQU9kUitZPSIsInNlc3Npb25faWQiOiJvbmUtc2Nhbi12ZWN0b3Itc2Vzc2lvbi0wMDAxIn0",
+      "reason": "malformed_payload"
+    },
+    {
+      "name": "accept_one_scan_decline_tag",
+      "kind": "key_confirmation",
+      "note": "The rdv-kc-v1 tag for leg .oneScanDecline. SAME transcript as accept_one_scan_claim_tag (same session, same binding hash, same role slots) — only the leg label differs, which is the ONLY thing separating \"they confirmed\" from \"they declined\". Like .checkCode this tag is symmetric (either role may decline and both derive the same 32 bytes); the enclosing SignedEnvelope's signature, not this tag, says who sent it.",
+      "expected": "accept",
+      "leg": "one_scan_decline",
+      "session_id": "one-scan-vector-session-0001",
+      "binding_hash": "01949c58d6894d40709934f83afdf4bd382a7aca1a2590e1a417f07747714229",
+      "initiator_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
+      "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
+      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "tag_b64": "saUZhCC7jmhwGVCwfP_K7yjSp56hCrr5PscJQmG7ZuE"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/signed_connect_request.schema.json",
+  "title": "SignedConnectRequest",
+  "description": "A ConnectRequest, signed under JWSPurpose.connectRequest by the SAME key it advertises (Proof of Possession). Mirrors SignedConnectRequest in Sources/DaywardKit/Identity/ConnectProofOfPossession.swift. Closes the mix-and-match attack a bare, unsigned ConnectRequest permits: verifyAndExtract() re-derives the verifying key FROM the message's own advertised signing_did, so a successful verify proves whoever produced this message controls the private key for the DID it advertises. Signs under a purpose DISTINCT from SignedConnectAccept's (rdv-connect-req+jws, never rdv-connect-acc+jws) -- a genuine SignedConnectAccept JWS can never verify here, closing the request/accept purpose-confusion half of the cross-session-replay attack (see ConnectProofOfPossession.swift's file doc for the transcript-binding half). Residual risk (honest, not fixed by this type): a full-identity swap by an active MITM intercepting first contact is only defeated by an out-of-band anchor (human fingerprint/QR verification) -- PoP kills mix-and-match, not bootstrap trust.",
+  "type": "object",
+  "required": ["jws"],
+  "properties": {
+    "jws": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+      "description": "RFC 7515 compact serialization: three dot-separated base64url (no padding) segments -- protected header, payload, signature. The protected header is pinned to {\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-req+jws\"} (JWSPurpose.connectRequest)."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1jb25uZWN0LXJlcStqd3MifQ.RXhhbXBsZQ.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+    }
+  ]
+}

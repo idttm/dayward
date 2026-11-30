@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/consent_grant.schema.json",
+  "title": "ConsentGrant",
+  "description": "DESIGNED, NOT YET CARRIED ON THE WIRE; NO IMPLEMENTATION ENFORCES THIS. What one side of a pair would consent to let the other side's agent read and disclose, at what trust tier and autonomy level, IF this type could reach the peer -- it cannot: DaywardProtocolMessage's body_type enum has no case for a consent grant (Spec/MESSAGES.md §12), so no message on Dayward's own wire ever carries one, and no implementation checks a ConsentGrant before an agent acts. Do not describe Dayward as \"consent-scoped\" on the strength of this type's existence. Mirrors ConsentGrant in Sources/DaywardKit/Consent/Mandate.swift and the scope vocabulary in Sources/DaywardKit/Consent/ConsentScopes.swift. Disclosure minimization IS enforced at construction/decode in Swift for a ConsentGrant value a caller constructs locally -- that is a local invariant on the type, not a guarantee about what a peer does: every disclose member's required read scopes must be a subset of read. read/disclose encode as JSON arrays sorted by wire string, never Set iteration order. The allOf rules below encode DiscloseScope.requiredReadScopes (slots_only/never_reason -> read contains free_busy; coarse_reason -> read contains free_busy AND preferences) plus the coarse_reason/never_reason mutual-exclusion invariant (ConsentGrant.validate's contradictoryDisclosure check) directly in the schema -- draft 2020-12's contains keyword can express set-membership relationships portably, unlike the cross-field comparisons (e.g. time_slot's end > start) documented as genuine expressiveness gaps elsewhere in this directory.",
+  "type": "object",
+  "required": ["pair_id", "read", "disclose", "tier", "dial"],
+  "properties": {
+    "pair_id": {
+      "type": "string",
+      "description": "The pairwise relationship this grant applies to."
+    },
+    "read": {
+      "type": "array",
+      "description": "What the holder's agent may read from the responder's calendar and related signals. Mood is permanently excluded as a scope.",
+      "items": {
+        "type": "string",
+        "enum": ["free_busy", "rough_location", "preferences"]
+      }
+    },
+    "disclose": {
+      "type": "array",
+      "description": "What the holder's agent may disclose to the requester's human, once read. A strict subset of read, by required-scope coverage.",
+      "items": {
+        "type": "string",
+        "enum": ["slots_only", "coarse_reason", "never_reason"]
+      }
+    },
+    "tier": {
+      "type": "string",
+      "description": "Per-contact trust tier: how much an agent is allowed to read about this specific relationship.",
+      "enum": ["acquaintance", "friend", "close"]
+    },
+    "dial": {
+      "type": "string",
+      "description": "How much initiative an agent is allowed to take on this relationship's behalf. Never removes the human-confirm gates.",
+      "enum": ["suggest_only", "prepare_drafts", "auto_negotiate"]
+    }
+  },
+  "allOf": [
+    {
+      "description": "slots_only requires read to include free_busy (DiscloseScope.slotsOnly.requiredReadScopes == [.freeBusy]).",
+      "if": {
+        "properties": { "disclose": { "contains": { "const": "slots_only" } } },
+        "required": ["disclose"]
+      },
+      "then": {
+        "properties": { "read": { "contains": { "const": "free_busy" } } },
+        "required": ["read"]
+      }
+    },
+    {
+      "description": "coarse_reason requires read to include BOTH free_busy and preferences (DiscloseScope.coarseReason.requiredReadScopes == [.freeBusy, .preferences]).",
+      "if": {
+        "properties": { "disclose": { "contains": { "const": "coarse_reason" } } },
+        "required": ["disclose"]
+      },
+      "then": {
+        "properties": {
+          "read": {
+            "allOf": [
+              { "contains": { "const": "free_busy" } },
+              { "contains": { "const": "preferences" } }
+            ]
+          }
+        },
+        "required": ["read"]
+      }
+    },
+    {
+      "description": "never_reason requires read to include free_busy (DiscloseScope.neverReason.requiredReadScopes == [.freeBusy]).",
+      "if": {
+        "properties": { "disclose": { "contains": { "const": "never_reason" } } },
+        "required": ["disclose"]
+      },
+      "then": {
+        "properties": { "read": { "contains": { "const": "free_busy" } } },
+        "required": ["read"]
+      }
+    },
+    {
+      "description": "coarse_reason and never_reason are mutually exclusive (ConsentGrant.validate's contradictoryDisclosure check) -- disclose may never contain both at once.",
+      "not": {
+        "properties": {
+          "disclose": {
+            "allOf": [
+              { "contains": { "const": "coarse_reason" } },
+              { "contains": { "const": "never_reason" } }
+            ]
+          }
+        },
+        "required": ["disclose"]
+      }
+    }
+  ],
+  "additionalProperties": true,
+  "examples": [
+    {
+      "pair_id": "pair-1",
+      "read": ["free_busy", "preferences"],
+      "disclose": ["coarse_reason"],
+      "tier": "friend",
+      "dial": "prepare_drafts"
+    }
+  ]
+}

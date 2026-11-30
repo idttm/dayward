@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/mandate.schema.json",
+  "title": "Mandate",
+  "description": "DESIGNED, NOT YET CARRIED ON THE WIRE; NO IMPLEMENTATION ENFORCES THIS. A signed, scoped, revocable delegation grant bound to one pair, meant to be the object one side hands the other's agent as proof of what ConsentGrant it holds -- but DaywardProtocolMessage's body_type enum has no case for a mandate, a consent grant, or a revocation (Spec/MESSAGES.md §12), so today nothing can actually transmit one over Dayward's own wire, and no implementation (reference or port) evaluates a peer's consent before acting. This schema documents a Codable shape that exists as a tested library type only. Mirrors Mandate in Sources/DaywardKit/Consent/Mandate.swift. UNSIGNED shape: no proof/signature field here -- signing (Ed25519 over canonical bytes) is an additive wrapper (see MandateSigner). expires_at is omitted from the JSON entirely when absent (never encoded as null): nil means no expiry, though revocation via a MandateRevocationList is still possible.",
+  "type": "object",
+  "required": ["id", "issuer_did", "subject_did", "grant", "issued_at", "revocation_id"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "This mandate's own identity."
+    },
+    "issuer_did": {
+      "type": "string",
+      "pattern": "^did:key:z",
+      "description": "The DID of the party issuing (granting) this mandate. Mandate.init/init(from:) require a full did:key parse (DIDKey.decode), not just this prefix -- same safe-direction looseness as sealed_envelope/connect_request's sender_did/signing_did (a full base58btc + multicodec + key-length check isn't a portable draft-2020-12 pattern)."
+    },
+    "subject_did": {
+      "type": "string",
+      "pattern": "^did:key:z",
+      "description": "The DID of the party the mandate is issued to. Same posture as issuer_did."
+    },
+    "grant": {
+      "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/consent_grant.schema.json",
+      "description": "The consent grant this mandate carries."
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When this mandate was issued, whole-second UTC ISO-8601 on write."
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "This mandate is valid through expires_at INCLUSIVE (the exact instant itself is still valid; invalid only strictly after). Omitted entirely (never null) when there is no expiry."
+    },
+    "revocation_id": {
+      "type": "string",
+      "description": "The identifier checked against a MandateRevocationList. Distinct from id -- the CRL keys on revocation_id, never on id."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "id": "mandate-1",
+      "issuer_did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "subject_did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "grant": {
+        "pair_id": "pair-1",
+        "read": ["free_busy"],
+        "disclose": ["slots_only"],
+        "tier": "friend",
+        "dial": "prepare_drafts"
+      },
+      "issued_at": "2026-08-02T12:34:56Z",
+      "revocation_id": "revocation-1"
+    }
+  ]
+}

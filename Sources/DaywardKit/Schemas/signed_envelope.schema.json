@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/signed_envelope.schema.json",
+  "title": "SignedEnvelope",
+  "description": "A SealedEnvelope, signed. This -- never a bare SealedEnvelope -- is what actually crosses the wire/relay (an unverified message is undeliverable). Mirrors SignedEnvelope in Sources/DaywardKit/Identity/Envelope.swift. ENCRYPT-THEN-SIGN: the relay authenticates who sent a blob without ever holding a decryption key. NO anti-replay at this layer -- receivers MUST dedupe via MessageDedupeKey before any side effect.",
+  "type": "object",
+  "required": ["jws"],
+  "properties": {
+    "jws": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+      "description": "RFC 7515 compact serialization: three dot-separated base64url (no padding) segments -- protected header, payload, signature. The protected header is pinned to the exact byte string {\"alg\":\"EdDSA\",\"typ\":\"rdv-env+jws\"} (JWSPurpose.envelope). Verification compares these bytes for EXACT equality before the signature is checked, so a bare {\"alg\":\"EdDSA\"} header -- which earlier revisions of THIS FILE documented and exemplified -- is rejected as JWSError.invalidHeader. The purpose tag is what stops an envelope JWS being replayed as a mandate or a connect leg; see signed_connect_accept for the same construction on another purpose."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1lbnYrandzIn0.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+    }
+  ]
+}

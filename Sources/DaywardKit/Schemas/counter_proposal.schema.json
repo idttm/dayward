@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/counter_proposal.schema.json",
+  "title": "CounterProposal",
+  "description": "A counter-offer to a Proposal (or a prior CounterProposal): the same logistics shape as Proposal, plus the round it occupies. Mirrors CounterProposal in Sources/DaywardKit/Negotiation/Negotiation.swift. The ≤ 2 rounds rule is TYPE-enforced in Swift: round outside 1...2 cannot exist as a constructed value.",
+  "type": "object",
+  "required": ["proposal_id", "slots", "title", "round"],
+  "properties": {
+    "proposal_id": {
+      "type": "string"
+    },
+    "slots": {
+      "type": "array",
+      "description": "uniqueItems mirrors CounterProposal.init's duplicateSlots check.",
+      "items": { "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/time_slot.schema.json" },
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Anti-DoS cap: at most 200 Unicode scalars. Also free of ASCII control characters and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section) at construction/decode (ProposalFieldValidation)."
+    },
+    "location": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Omitted from the JSON entirely when absent (never encoded as null). Anti-DoS cap: at most 500 Unicode scalars, also free of ASCII control characters and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section)."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 2000,
+      "description": "Omitted from the JSON entirely when absent (never encoded as null). Anti-DoS cap: at most 2000 Unicode scalars, also free of ASCII control characters and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section)."
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2,
+      "description": "Round 1 or round 2 only -- the ≤ 2-rounds rule."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "proposal_id": "proposal-1",
+      "slots": [
+        { "start": "2026-08-02T14:00:00Z", "end": "2026-08-02T15:00:00Z" }
+      ],
+      "title": "Coffee",
+      "round": 1
+    }
+  ]
+}

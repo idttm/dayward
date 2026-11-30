@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/finalize_body.schema.json",
+  "title": "FinalizeBody",
+  "description": "The wire body of a finalize protocol message: binds a Finalize action to the SPECIFIC proposal/counter revision it applies to, carrying the slot and nonce being finalized. Mirrors FinalizeBody in Sources/DaywardKit/Negotiation/Negotiation.swift. Distinct from negotiation_outcome's finalized case, which is the OUTCOME ANNOUNCEMENT after both humans already confirmed -- this is the wire-level Finalize REQUEST that drives NegotiationStateMachine.receiving(.finalizeReceived(proposalId:)), which requires proposal_id to equal the machine's currentProposalId.",
+  "type": "object",
+  "required": ["proposal_id", "slot", "nonce"],
+  "properties": {
+    "proposal_id": {
+      "type": "string",
+      "description": "The Proposal/CounterProposal.proposal_id revision this finalize applies to. Must equal the receiving NegotiationStateMachine's currentProposalId or the finalize is rejected (NegotiationError.proposalIdMismatch)."
+    },
+    "slot": {
+      "$ref": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/time_slot.schema.json",
+      "description": "The TimeSlot being finalized."
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{32}$",
+      "description": "The single-use FinalizeNonce for the two-phase Finalize commit. 32 lowercase hex characters on write; decode is case-insensitive."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "proposal_id": "proposal-1",
+      "slot": { "start": "2026-08-02T14:00:00Z", "end": "2026-08-02T15:00:00Z" },
+      "nonce": "000102030405060708090a0b0c0d0e0f"
+    }
+  ]
+}

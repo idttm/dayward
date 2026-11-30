@@ -1,0 +1,283 @@
+import { fail } from './errors.ts';
+import { Instant } from './internal/time.ts';
+import { fromBase64Url, toBase64Url, utf8, utf8ByteLength } from './internal/bytes.ts';
+import { canonicalBytes } from './internal/json.ts';
+import { PINNED_PROTECTED_HEADERS } from './jws.ts';
+import {
+  decodeSignedLeg,
+  verifyConnectAccept,
+  verifyConnectAck,
+  verifyConnectRequest,
+  type ConnectAccept,
+  type ConnectAck,
+  type ConnectRequest,
+} from './connect.ts';
+import { encodeProtocolMessage, decodeProtocolMessage, type ProtocolMessage } from './wire.ts';
+
+/**
+ * Link carriage (TRANSPORT.md §14) — the URLs a HUMAN forwards.
+ *
+ * The payload rides in the FRAGMENT, which browsers and operating systems never send to a
+ * server: opening one of these performs no network request and the payload never touches the
+ * host named in it. The link is fully self-contained.
+ */
+
+export interface LinkConfig {
+  /**
+   * Configuration, not protocol — but a client MUST pin one host and reject every other. Compared
+   * case-sensitively, like the scheme. Whitespace is refused: trim pasted text before parsing.
+   */
+  readonly host: string;
+}
+
+/** The host the conformance vectors use. It is test data, not a service: pass your own config. */
+export const DEFAULT_LINK_CONFIG: LinkConfig = { host: 'share.example.com' };
+
+export const INVITE_PATH_PREFIX = '/i/';
+export const CONNECT_PATH_PREFIXES = {
+  request: '/connect/',
+  accept: '/connect-accept/',
+  ack: '/connect-ack/',
+} as const;
+
+export type ConnectLegName = keyof typeof CONNECT_PATH_PREFIXES;
+
+const SCHEME = 'https://';
+const FRAGMENT_PREFIX = 'p=';
+
+/** Checked BEFORE base64 decoding, and measured in UTF-8 BYTES, not characters. */
+export const MAX_FRAGMENT_UTF8_BYTES = 32_768;
+/** Checked BEFORE JSON decoding. `32768 × 3/4 = 24576` exactly, so the two caps coincide. */
+export const MAX_DECODED_PAYLOAD_BYTES = 24_576;
+
+const CONTEXT_ID = /^[A-Za-z0-9._-]{1,128}$/;
+const CONTROL_OR_SPACE = /[\u0000-\u0020\u007f]/;
+const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+// ---------------------------------------------------------------------------
+// Building
+// ---------------------------------------------------------------------------
+
+function buildUrl(host: string, prefix: string, segment: string, payload: Uint8Array): string {
+  return `https://${host}${prefix}${segment}#${FRAGMENT_PREFIX}${toBase64Url(payload)}`;
+}
+
+export function buildInviteLink(message: ProtocolMessage, config: LinkConfig = DEFAULT_LINK_CONFIG): string {
+  const contextId = message.header.contextId;
+  if (!CONTEXT_ID.test(contextId)) fail('invalid_context_id', 'context_id is not a legal path segment');
+  return buildUrl(config.host, INVITE_PATH_PREFIX, contextId, canonicalBytes(encodeProtocolMessage(message)));
+}
+
+export function buildConnectLink(
+  leg: ConnectLegName,
+  signed: { readonly jws: string },
+  sessionId: string,
+  config: LinkConfig = DEFAULT_LINK_CONFIG,
+): string {
+  if (!UUID.test(sessionId)) fail('invalid_link', 'a connect link path segment must be a UUID');
+  return buildUrl(config.host, CONNECT_PATH_PREFIXES[leg], sessionId, canonicalBytes({ jws: signed.jws }));
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+
+interface ParsedShell {
+  readonly segment: string;
+  readonly payload: Uint8Array;
+}
+
+/**
+ * The URL grammar and the size caps. Everything here runs BEFORE any decode of the payload,
+ * and every check is in the order §8.6 fixes: scheme, then host, then path.
+ *
+ * All of it runs on the RAW string. `URL` strips control characters, resolves dot segments and
+ * drops default ports, and each of those can turn an invalid link into a valid one.
+ *
+ * Both caps exist because a link's payload is self-contained with no server to pre-validate
+ * it, and because a JSON decoder materialises the whole value tree in memory before any
+ * field-level validation runs. Field caps are real guards that run far too late to bound the
+ * expensive step.
+ */
+function parseShell(
+  url: string,
+  prefix: string,
+  config: LinkConfig,
+  onSegment: (segment: string) => void,
+): ParsedShell {
+  // Scheme FIRST, before host or path are trusted for anything.
+  if (!url.startsWith(SCHEME)) fail('wrong_scheme', 'a Dayward link is https, always');
+  if (CONTROL_OR_SPACE.test(url)) fail('invalid_link', 'a link carries no space or control character');
+  const pathAt = url.indexOf('/', SCHEME.length);
+  const authority = pathAt < 0 ? url.slice(SCHEME.length) : url.slice(SCHEME.length, pathAt);
+  if (authority !== config.host) fail('wrong_host', `expected host ${config.host}`);
+  const hashAt = url.indexOf('#');
+  // A query, a percent-escape or a second segment stays in `path` and fails `onSegment`.
+  const path = pathAt < 0 ? '' : url.slice(pathAt, hashAt < 0 ? url.length : hashAt);
+  if (!path.startsWith(prefix)) fail('unsupported_path', `expected path prefix ${prefix}`);
+
+  const segment = path.slice(prefix.length);
+  onSegment(segment);
+
+  if (hashAt < 0) fail('missing_fragment', 'the payload rides in the fragment');
+  const fragment = url.slice(hashAt + 1);
+  if (fragment.length === 0) fail('missing_fragment', 'empty fragment');
+  if (!fragment.startsWith(FRAGMENT_PREFIX)) fail('invalid_fragment_payload', "the fragment must begin with 'p='");
+  const text = fragment.slice(FRAGMENT_PREFIX.length);
+  if (text.length === 0) fail('invalid_fragment_payload', 'empty payload');
+
+  // BYTES, not characters. A fragment of 4-byte emoji passes a character check while
+  // occupying four times the cap — and the fragment is untrusted text that has not yet been
+  // proven to be base64url at all.
+  if (utf8ByteLength(text) > MAX_FRAGMENT_UTF8_BYTES) {
+    fail('payload_too_large', `fragment over ${MAX_FRAGMENT_UTF8_BYTES} UTF-8 bytes`);
+  }
+
+  const payload = fromBase64Url(text, 'invalid_fragment_payload', 'invalid_fragment_payload');
+  if (payload.length > MAX_DECODED_PAYLOAD_BYTES) {
+    fail('payload_too_large', `decoded payload over ${MAX_DECODED_PAYLOAD_BYTES} bytes`);
+  }
+  return { segment, payload };
+}
+
+export interface ParsedInviteLink {
+  readonly contextId: string;
+  readonly message: ProtocolMessage;
+}
+
+/**
+ * Parses an `/i/` link.
+ *
+ * ═══ WHAT AN `/i/` PAYLOAD IS NOT (§14.6) ═══
+ *
+ * It is plain base64url-encoded JSON. No signature, no MAC, no encryption. Anyone who can
+ * modify the link text can rewrite the message freely, and anyone who sees the link reads the
+ * whole proposal. So: it tells you NOTHING about who sent it — do not attribute it, do not
+ * display it as from a known contact, and do not let it modify any state associated with a
+ * pair. A finalize arriving this way is attacker-choosable in full; a counter can claim any
+ * round. Every one of those checks is the receiver's job and none of it is in this function.
+ */
+export function parseInviteLink(url: string, config: LinkConfig = DEFAULT_LINK_CONFIG): ParsedInviteLink {
+  const shell = parseShell(url, INVITE_PATH_PREFIX, config, (segment) => {
+    if (segment.length === 0) fail('missing_context_id', 'the path segment carries the context id');
+    if (!CONTEXT_ID.test(segment)) fail('invalid_context_id', 'context id is not [A-Za-z0-9._-]{1,128}');
+  });
+
+  const message = decodeProtocolMessage(shell.payload);
+  // The path segment is DISPLAY-ONLY and the header is the wire truth — but they MUST NOT be
+  // allowed to disagree, or a tampered path silently relabels which thread this belongs to.
+  if (message.header.contextId !== shell.segment) {
+    fail('context_id_mismatch', 'the path segment and the header name different contexts');
+  }
+  return { contextId: shell.segment, message };
+}
+
+export interface ParsedConnectLink<T> {
+  readonly sessionId: string;
+  readonly compactJws: string;
+  readonly value: T;
+}
+
+type LegResult = {
+  request: ConnectRequest;
+  accept: ConnectAccept;
+  ack: ConnectAck;
+};
+
+const VERIFIERS = {
+  request: verifyConnectRequest,
+  accept: verifyConnectAccept,
+  ack: verifyConnectAck,
+} as const;
+
+const PURPOSES = {
+  request: 'connect_request',
+  accept: 'connect_accept',
+  ack: 'connect_ack',
+} as const;
+
+/**
+ * Parses and verifies one connect leg.
+ *
+ * A parser MUST be told which leg it expects and reject a different prefix outright — three
+ * prefixes rather than one disambiguated by content is deliberate. But note carefully what
+ * `reject_connect_accept_on_connect_path` proves: **the path prefix is NOT a security
+ * boundary.** `SignedConnectRequest` and `SignedConnectAccept` are the identical JSON shape
+ * `{"jws":"…"}`, so a leg-2 payload delivered under the leg-1 path DECODES CLEANLY. Only the
+ * pinned JWS purpose header catches it, one layer later. Nothing may be trusted until that
+ * header has been compared.
+ */
+export function parseConnectLink<L extends ConnectLegName>(
+  url: string,
+  leg: L,
+  config: LinkConfig = DEFAULT_LINK_CONFIG,
+): ParsedConnectLink<LegResult[L]> {
+  const shell = parseShell(url, CONNECT_PATH_PREFIXES[leg], config, (segment) => {
+    // The /connect* parser collapses EVERY shape failure into one error, unlike /i/'s parser
+    // which distinguishes them. Do not expect the two to report alike.
+    if (!UUID.test(segment)) fail('invalid_link', 'the connect path segment must be a UUID');
+  });
+
+  const signed = decodeSignedLeg(shell.payload);
+
+  // The purpose header, as bytes, before proof of possession runs. Reported as
+  // `proof_of_possession_failed` here rather than as a bare header error, because at this
+  // layer the fact worth telling the caller is that the link is for a different leg — and
+  // that is the one code for a bad signature, a wrong purpose AND a PoP signer mismatch alike
+  // (a caller's only correct response to any of them is "reject this link").
+  const expectedHeaderSegment = toBase64Url(utf8(PINNED_PROTECTED_HEADERS[PURPOSES[leg]]));
+  if (!signed.jws.startsWith(`${expectedHeaderSegment}.`)) {
+    fail('proof_of_possession_failed', `this is not a ${leg} leg`);
+  }
+
+  const value = VERIFIERS[leg](signed.jws) as LegResult[L];
+
+  // The signed session_id MUST equal the unsigned path segment (PROTOCOL.md §8.4,
+  // transcript binding). Without this, an accept genuinely produced for one session
+  // can be replayed under another session's path: same purpose, same shape, different
+  // path, and the wrong pending identity gets activated.
+  if (value.sessionId !== shell.segment) {
+    fail('session_mismatch', 'the signed session_id and the path segment differ');
+  }
+
+  return { sessionId: shell.segment, compactJws: signed.jws, value };
+}
+
+// ---------------------------------------------------------------------------
+// Freshness
+// ---------------------------------------------------------------------------
+
+export interface FreshnessPolicy {
+  readonly maxAgeSeconds: number;
+  readonly futureToleranceSeconds: number;
+}
+
+/**
+ * 72 hours back, 5 minutes forward (§8.7, §14.5).
+ *
+ * These numbers are APPLICATION POLICY, not protocol constants — a conformant peer must
+ * tolerate whatever another implementation picks. What is normative is that the check exists
+ * on legs 1 and 2 and uses a CALLER-SUPPLIED "now".
+ *
+ * The asymmetry is deliberate: a `sent_at` long in the past has a mundane explanation (a human
+ * took a while to open a forwarded link), while one in the future has none beyond clock drift
+ * — but the tolerance is not zero, because the RECEIVER's clock is not trustworthy either.
+ */
+export const DEFAULT_FRESHNESS: FreshnessPolicy = { maxAgeSeconds: 72 * 3600, futureToleranceSeconds: 300 };
+
+/**
+ * Exactly at either boundary is NOT a failure. The two directions are reported distinguishably
+ * on purpose: a device clock more than five minutes fast makes every link report as expired,
+ * forever, no matter how many times it is re-minted, and a support session that cannot tell
+ * the two apart is guesswork.
+ *
+ * Leg 3 has NO freshness check and structurally cannot — `ConnectAck` has four fields and none
+ * of them is a timestamp.
+ */
+export function checkFreshness(sentAt: Instant, now: Instant, policy: FreshnessPolicy = DEFAULT_FRESHNESS): void {
+  const age = now.epochSeconds - sentAt.epochSeconds;
+  if (age > policy.maxAgeSeconds) fail('link_expired', `older than ${policy.maxAgeSeconds}s`);
+  if (-age > policy.futureToleranceSeconds) fail('link_from_the_future', 'sent_at is implausibly far ahead');
+}
+
+export { Instant };

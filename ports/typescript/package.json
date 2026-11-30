@@ -1,0 +1,42 @@
+{
+  "name": "@dayward/kit",
+  "version": "0.6.0",
+  "private": true,
+  "description": "Dayward protocol v0.1 — did:key identity, pairId, compact JWS, canonical wire encoding, sealed envelope, rdv-kc-v1 key confirmation, link carriage and the HTTPS mailbox relay client.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/idttm/dayward.git",
+    "directory": "ports/typescript"
+  },
+  "homepage": "https://github.com/idttm/dayward/tree/main/ports/typescript#readme",
+  "bugs": {
+    "url": "https://github.com/idttm/dayward/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.ts && node conformance/run.ts",
+    "conformance": "node conformance/run.ts",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,36 @@
+[package]
+name = "dayward"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.99"
+description = "Independent Rust implementation of the Dayward v0.1 protocol"
+license = "Apache-2.0"
+repository = "https://github.com/idttm/dayward"
+publish = false
+
+[features]
+default = ["http-client"]
+http-client = ["dep:reqwest"]
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"], optional = true }
+base64 = "0.22"
+bs58 = "0.5"
+ed25519-dalek = { version = "3.0", features = ["zeroize"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets", "zeroize"] }
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+zeroize = { version = "1.8", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+url = "2.5.9"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dev-dependencies]
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }

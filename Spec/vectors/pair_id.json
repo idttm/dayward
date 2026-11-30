@@ -1,0 +1,68 @@
+{
+  "vector_set": "pair_id",
+  "spec_version": "0.1",
+  "generated_from": "DaywardKit 0.0.1 @ 7930d46",
+  "description": "A port proves its pairId derivation is byte-identical to DaywardKit's, including the sorted-DID rule that makes both devices agree without negotiating. The pairId is bound into the envelope key, scopes message deduplication, and is an input to the mailbox-address derivation; it is never itself a mailbox address.",
+  "cases": [
+    {
+      "name": "accept_alice_then_bob",
+      "note": "pairId = lowercase hex SHA-256 over sorted[0] ‖ '|' ‖ sorted[1], where sorting is plain lexicographic comparison of the two DID strings.",
+      "expected": "accept",
+      "did_a": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "did_b": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
+      "preimage_utf8": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN|did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "pair_id_hex": "05db6f1bd5f48a8a624c3bb734788a6e19541d1df7f36b938c2986e8f8777e60"
+    },
+    {
+      "name": "accept_bob_then_alice",
+      "note": "The SAME two DIDs in the other argument order. A port that hashes in call order rather than sorted order produces a different pairId here — and since pairId is bound into the envelope key and is an input to the mailbox-address derivation, the two devices would derive different keys and different mailbox addresses and simply never see each other.",
+      "expected": "accept",
+      "did_a": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
+      "did_b": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "preimage_utf8": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN|did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "pair_id_hex": "05db6f1bd5f48a8a624c3bb734788a6e19541d1df7f36b938c2986e8f8777e60"
+    },
+    {
+      "name": "accept_alice_then_mallory",
+      "note": "A third pairing, so the sort is exercised across more than one boundary.",
+      "expected": "accept",
+      "did_a": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "did_b": "did:key:z6Mkj7EbzZQqoCnU8vHRDdsuEBPcPudd21mJAyjw2Ej7KrfS",
+      "preimage_utf8": "did:key:z6Mkj7EbzZQqoCnU8vHRDdsuEBPcPudd21mJAyjw2Ej7KrfS|did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "pair_id_hex": "9ab5f70badb35977f64e85f6d482c83517140b0ea86e8e711548a6f9b7ba251c"
+    },
+    {
+      "name": "accept_self_pair",
+      "note": "Both arguments identical. Degenerate but well-defined: sorted gives [x, x] and the preimage contains the separator once.",
+      "expected": "accept",
+      "did_a": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "did_b": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "preimage_utf8": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7|did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "pair_id_hex": "65cdc2d75eb5ed4af244143fbbbd944c38906fab40ddd454994ce13db2d9fc45"
+    },
+    {
+      "name": "reject_separator_bearing_first_argument",
+      "note": "'x|y' is not a did:key. derive() would happily hash it, and derive('x|y','z') collides with derive('x','y|z'); deriveChecked refuses both arguments that are not well-formed DIDs, which is what makes the separator unambiguous.",
+      "expected": "reject",
+      "did_a": "x|y",
+      "did_b": "z",
+      "reason": "invalid_did"
+    },
+    {
+      "name": "reject_second_argument_not_a_did",
+      "note": "Only one side malformed.",
+      "expected": "reject",
+      "did_a": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "did_b": "not-a-did",
+      "reason": "invalid_did"
+    },
+    {
+      "name": "reject_small_order_did",
+      "note": "A DID for the identity point. It parses as base58 and has the right multicodec, but it names a point nobody owns — a pairId derived from it would identify a pair with a forged identity.",
+      "expected": "reject",
+      "did_a": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "did_b": "did:key:z6MkeXATEjyXENzBXBxgC5EHk2JE5aqd7qMGGtDpLUH1e2Sj",
+      "reason": "invalid_did"
+    }
+  ]
+}

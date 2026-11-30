@@ -1,0 +1,44 @@
+name: Port conformance failure
+description: An implementation fails a shared vector, or two implementations disagree on the same input.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If one side accepts something the specification requires it to refuse, use the [private advisory form](https://github.com/idttm/dayward/security/advisories/new) instead.
+  - type: checkboxes
+    id: ports
+    attributes:
+      label: Implementations affected
+      options:
+        - label: Swift
+        - label: Go
+        - label: Python
+        - label: TypeScript
+        - label: Kotlin
+        - label: Rust
+        - label: Another implementation (name it below)
+  - type: input
+    id: version
+    attributes:
+      label: Tag or commit, and runtime versions
+    validations:
+      required: true
+  - type: input
+    id: case
+    attributes:
+      label: Vector set and case
+      description: For example links / accept_invite_link. Write "none" for a disagreement that no vector covers.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Input, expected result and actual result
+      description: Include the command and the failing part of the gate output. Synthetic values only.
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: Rule
+      description: The section of Spec/ that decides the case, if you found one.

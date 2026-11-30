@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dayward"
+version = "0.6.0"
+description = "The Dayward agent-to-agent protocol: did:key identities, sealed envelopes, and the connect handshake."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Dayward contributors" }]
+keywords = ["dayward", "did-key", "ed25519", "x25519", "jws", "protocol"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security :: Cryptography",
+  "Typing :: Typed",
+]
+
+# One dependency: `cryptography` provides Ed25519, X25519, HKDF and
+# ChaCha20-Poly1305.  Everything else (base58btc, canonical JSON, the point
+# checks, the HTTP client) uses the standard library.
+dependencies = ["cryptography>=46.0.3"]
+
+[project.optional-dependencies]
+test = ["pytest>=7.4"]
+
+[project.urls]
+Homepage = "https://github.com/idttm/dayward"
+Repository = "https://github.com/idttm/dayward"
+Issues = "https://github.com/idttm/dayward/issues"
+Changelog = "https://github.com/idttm/dayward/blob/main/CHANGELOG.md"
+Specification = "https://github.com/idttm/dayward/tree/main/Spec"
+
+[project.scripts]
+dayward-conformance = "dayward.conformance.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dayward"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/dayward"]
+
+[tool.ruff]
+line-length = 100
+src = ["src"]

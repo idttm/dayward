@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/ask.schema.json",
+  "title": "Ask",
+  "description": "The question half of a free-form thread exchange: one paired device putting a question to the other. Mirrors Ask in Sources/DaywardKit/Lifecycle/ThreadMessage.swift. Carried as the body of a protocol_message whose body_type is ask and whose intent is thread.message.v1 -- the SAME intent tell rides, because ask and tell are two halves of one exchange (MESSAGES.md 9.8). It therefore inherits the AAD/pair binding and AEAD tag of sealed_envelope, the signature of signed_envelope, the duplicate-key refusal of PROTOCOL.md 6.1 rule 16, the size caps and the protocol_version pin, none of which this body re-states. It carries no cryptographic material of its own. NOTE WHAT IS ABSENT: there is no kind, no thread_id and no ask_id in this body. Routing is on body_type alone, the thread is header.context_id, and the message's own identity is header.message_id -- a tell answers this ask by naming that message_id in header.causation_id. unpair_notice is the only body in this protocol carrying a discriminator of its own, and that is deliberately not a pattern to copy.",
+  "type": "object",
+  "required": ["text"],
+  "properties": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "The question, as free-form text. STRICTNESS NOTE: the Swift reference enforces more than minLength/maxLength express -- it rejects a value that is empty AFTER trimming whitespace, and it rejects any ASCII control character (< 0x20 or 0x7F) and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section) anywhere in the UNTRIMMED value, with the control-character scan running FIRST so that a tab-and-newline-only value reports thread_text_control_character rather than thread_text_empty. Both are the same safe-direction drift Schemas/README.md records for proposal.title and connect_request.display_name: no conformant sender can emit a value this schema accepts and the reference rejects the other way round. The 2000-scalar cap IS expressed here as maxLength, which is portable draft-2020-12; note it is counted in Unicode SCALARS by the reference, while JSON Schema's maxLength counts characters -- the two agree for every string without unpaired surrogates."
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When this question stops being worth answering, if the sender said so at all. OPTIONAL: omitted entirely from the document when absent, NEVER written as null (PROTOCOL.md 6.1, the same rule header.causation_id follows). An explicit null on the way IN is accepted and collapses to omission on the way OUT -- lenient read, strict write, exactly as accept_header_with_explicit_null_causation already pins for causation_id. An ISO-8601 string like every other timestamp in the canonical format, whole-second, floored at construction AND at decode (6.1 rule 6). Checked at BOTH of those points against the same fixed absolute sanity range unpair_notice.sent_at uses (2026-01-01Z through 2100-01-01Z, UnpairNoticeVerification.saneSentAtRange), NOT against the receiver's clock: an ask whose expiry has passed is EXPIRED, which is a fact the application acts on, not a reason the bytes fail to parse."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "text": "Do you have a charger for a 16-inch MacBook I could borrow tonight?"
+    },
+    {
+      "expires_at": "2026-08-20T18:00:00Z",
+      "text": "Are you still up for the 7pm table, or should I cancel it?"
+    }
+  ]
+}
