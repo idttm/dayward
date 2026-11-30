@@ -1,8 +1,7 @@
 // IntentRegistry.swift
 // DaywardKit
 //
-// The negotiation intent registry. "Intent registry (meet.invite.v1,
-// meet.group.v1 (fan-out-and-merge; VPOLL), later task.handoff.v1…)".
+// The negotiation intent registry.
 //
 // WIRE CONTRACT: intent wire strings are PINNED FOREVER once shipped.
 // A changed meaning gets a new `.vN` suffix, never a redefinition.

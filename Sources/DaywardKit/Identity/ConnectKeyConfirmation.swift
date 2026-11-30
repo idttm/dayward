@@ -446,7 +446,7 @@ public struct ConnectConfirmationTranscript: Sendable, Equatable {
     /// unambiguous for ANY seven byte strings, not merely for the
     /// DID-shaped and hex-shaped ones the validator admits today.
     ///
-    /// Pinned byte-for-byte by `IdentityTests.confirmationTranscriptGoldenBytes`.
+    /// Pinned byte-for-byte by the `confirmationTranscriptGoldenBytes…` tests.
     public func encoded() -> Data {
         ConnectKeyConfirmation.lengthPrefixed([
             Data(leg.label.utf8),

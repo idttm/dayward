@@ -387,9 +387,8 @@ public enum DIDKey {
     /// little-endian, bit 255 = low bit of `x`). The resulting set is
     /// byte-for-byte the blacklist libsodium's `has_small_order` ships,
     /// which is the cross-check: two independent derivations agreeing.
-    /// The script is `scratchpad/f8/derive2.py`; the test
-    /// `smallOrderBlacklistIsExactlyTheFourteenKnownEncodings` re-states
-    /// the same 14 values as hex, independently of these byte literals,
+    /// The test `smallOrderBlacklistIsExactlyTheFourteenKnownEncodings`
+    /// re-states the same 14 values as hex, independently of these byte literals,
     /// so a typo in either place fails the suite.
     ///
     /// The cofactor of edwards25519 is 8 and its torsion subgroup is

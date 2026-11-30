@@ -84,9 +84,8 @@ def test_retry_after_zero_is_treated_as_absent() -> None:
     caller to retry instantly against the very limiter that just refused the request,
     which is functionally indistinguishable from having no ``Retry-After`` at all. The
     original guard rejected only *negative* values (``seconds < 0``), which let a
-    present-and-parseable ``0`` straight through — a real failure mode, not a
-    hypothetical one: a Cloudflare-style edge block page in front of the relay has been
-    observed answering exactly this.
+    present-and-parseable ``0`` straight through — a block page from a
+    proxy in front of the relay can answer exactly this.
 
     Importantly: a test that only checks the header-ABSENT case (below, for contrast)
     could NEVER have caught this defect. Both an absent header and this bug fall back

@@ -163,9 +163,8 @@ public enum ICSStatus: String, Sendable, Equatable {
 
     /// Held but not yet confirmed (RFC 5545 §3.8.1.11 — `TENTATIVE` is one
     /// of the three defined VEVENT STATUS values, alongside
-    /// `CONFIRMED`/`CANCELLED`). Added: a `share_invite` Stage-1 artifact
-    /// proposes MULTIPLE candidate times as separate VEVENTs on one
-    /// calendar object — each one is a tentative OPTION, not a booking, and
+    /// `CONFIRMED`/`CANCELLED`). An invite that offers MULTIPLE candidate
+    /// times carries them as separate VEVENTs on one calendar object — each one is a tentative OPTION, not a booking, and
     /// `TENTATIVE` is the RFC-correct way to say that on the wire rather
     /// than leaving `status` `nil` (which most calendar clients render
     /// identically to `CONFIRMED`).

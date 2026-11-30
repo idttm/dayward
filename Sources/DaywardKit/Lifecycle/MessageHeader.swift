@@ -114,7 +114,7 @@ enum DaywardBinaryDecoding {
 /// fraction is validated and then dropped, never rounded (rule 6).
 ///
 /// WHY THIS IS A PARSER AND NOT A GUARD IN FRONT OF FOUNDATION. Measured on
-/// macOS 27.2.1, the built-in `.iso8601` strategy alone accepted `+02`,
+/// Apple platforms, the built-in `.iso8601` strategy alone accepted `+02`,
 /// `+0200`, a lowercase `z`, hour 24 and 25, minute 61, second 60 and 61
 /// (rolled forward) and a trailing newline, and refused fractions on some
 /// OS versions but not others, so one signed message got different verdicts

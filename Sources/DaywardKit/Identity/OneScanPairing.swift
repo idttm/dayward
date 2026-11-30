@@ -344,9 +344,7 @@ enum OneScanDisplayNameValidation {
     ///   scalars.
     ///
     /// The set lives in `WireTextValidation.hasBidiControl`, which every
-    /// peer-supplied field uses;
-    /// `OneScanDisplayNameValidationDelegatesToTheSharedSet` pins that this
-    /// function delegates to it.
+    /// peer-supplied field uses.
     static func validate(_ value: String) throws {
         guard !WireTextValidation.hasBidiControl(value) else {
             throw OneScanDisplayNameError.containsBidiControl

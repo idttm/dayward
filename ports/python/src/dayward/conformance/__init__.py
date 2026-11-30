@@ -152,8 +152,8 @@ def run_vectors(
 
     This is scoped to ``only``, deliberately: an unfiltered run (``only`` is
     ``None`` or empty) still reports a missing handler as a plain, visible
-    skip without failing the whole report, for legacy in-process callers
-    while this port is half-finished (see ``tests/test_conformance.py``'s
+    skip without failing the whole report, for in-process callers
+    (see ``tests/test_conformance.py``'s
     ``test_every_set_has_a_handler``, which is what actually enforces "every
     set has a handler" — as a hard failure — inside this port's own test
     suite, independent of the CLI's `only` semantics fixed here).

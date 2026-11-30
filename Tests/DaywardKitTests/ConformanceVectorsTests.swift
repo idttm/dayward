@@ -2002,7 +2002,7 @@ struct ConformanceVectorsTests {
             // NO VECTOR PRODUCES THIS ON APPLE. The all-zero guard in
             // `Envelope.derivedKey` is unreachable here because CryptoKit
             // throws at `sharedSecretFromKeyAgreement` first — which is
-            // exactly what `reject_low_order_sender_agreement_key`'s own
+            // exactly what `reject_degenerate_sender_agreement_key`'s own
             // note says, and why that case stays
             // `aead_authentication_failed` (a `CryptoKitError`) below.
             // Mapped anyway so this switch stays exhaustive and so a

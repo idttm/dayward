@@ -582,11 +582,11 @@ The implicit baseline is round 0: a `Proposal` has no `round` field to spoof, so
 counter always claims 1. Clamping would silently accept a message that contradicts your own record,
 which is the shape of every bug this design has had to fix. Reject and say so.
 
-**The replay exception is not a softening of that rule, and it is here because the strict form caused
-real data loss.** Re-presenting a message means re-ingesting it — an `/i/` link tapped again while a
+**The replay exception is not a softening of that rule, and it is here because the strict form loses
+data.** Re-presenting a message means re-ingesting it — an `/i/` link tapped again while a
 drain is in flight, or a process death with the confirmation sheet still up — and under the strict
-form the second arrival was classified a permanent, deterministic contradiction, so a counter no
-human had ever seen was retired as though it had been answered. Two properties keep the exception
+form the second arrival is classified a permanent, deterministic contradiction, so a counter no
+human has ever seen is retired as though it had been answered. Two properties keep the exception
 from degenerating into the clamp the rule forbids:
 
 * **A replay MUST match the record in every field the record holds** — the recorded `message_id`,

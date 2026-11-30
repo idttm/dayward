@@ -82,7 +82,7 @@ struct UnpairNoticeWireTests {
     func integerSentAtIsRefused() {
         // PROTOCOL.md 6.1 rule 5 makes timestamps ISO-8601 strings, and
         // rule 10 enumerates the bare-integer fields exhaustively without
-        // naming `sent_at`. This type shipped with an Int64 for one day.
+        // naming `sent_at`.
         let json = Data(
             """
             {"kind":"rdv-unpair-v1","pair_id":"\(validPairId)",\

@@ -3,7 +3,7 @@
 A set with no handler fails this file loudly rather than being skipped — inside
 the port's own test suite, "we never ran that set" is a defect.  The CLI runner
 (`python -m dayward.conformance`) is the one that reports a missing set as a
-skip, because it also has to be usable while a port is half-finished.
+skip, because it also has to be usable on an unfinished port.
 """
 
 from __future__ import annotations
