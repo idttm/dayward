@@ -3,7 +3,7 @@
 A Go implementation of the Dayward protocol, **wire 0.2** (Dayward 0.7, hybrid post-quantum):
 identities, composite ML-DSA-65 + Ed25519 signatures, the X-Wing PairSecret, sealed envelopes,
 the three-leg connect handshake with its PQ carriers, one-scan pairing with the QR commitment,
-messages, link carriage and the relay client. It runs all fifteen shared vector sets (330 cases).
+messages, link carriage and the relay client. It runs all fifteen shared vector sets (342 cases).
 A Dayward 0.6 (wire 0.1) JWS or QR is refused with `legacy_protocol`, never served.
 
 This is a library, not an application. Passing the vectors does not certify application state,
@@ -124,12 +124,12 @@ IO, the persistence and the human confirmation between them):
 | Area | Entry points |
 |---|---|
 | Identity | `NewPairIdentity`, `RestorePairIdentity`, `PairIdentity.CompositeSigningKey`, `EncodeDIDKey`, `DecodeDIDKey`, `DerivePairIDChecked` |
-| Post-quantum | `NewMLDSA65PrivateKey`, `PQSigningKeyCommitment`, `NewXWingPrivateKey`, `XWingEncapsulate`, `XWingPrivateKey.Decapsulate`, `CompositeMessage` |
+| Post-quantum | `NewMLDSA65PrivateKey`, `PQSigningKeyCommitment`, `NewXWingPrivateKey`, `XWingEncapsulate`, `XWingPrivateKey.Decapsulate`, `ValidateKEMPublicKey`, `XWingPublicKeyPassesModulusCheck`, `XWingCiphertextHasLowOrderX25519Part`, `CompositeMessage` |
 | PairSecret | `PairSecretParties.Transcript`, `DeriveAsInitiator`, `DeriveAsResponder`, `DerivePairSecret`, `PairSecret.MailboxAddress`, `MailboxAddressFromPairSecret` |
 | Signatures | `SignJWS`, `VerifyJWS`, `Purpose*`, `JWSDigest` (composite for envelope, mandate and both carriers; EdDSA `-v2` for the three connect legs) |
 | Envelopes | `Seal`, `SignEnvelope`, `OpenSigned` (`PairSecret` for a pair, X25519 bootstrap only for one-scan first contact) |
-| Connect | `MakeConnectRequest`, `MakeConnectAccept`, `MakeConnectAck`, `CompleteConnectAsResponder`, `PQCarrierMailbox`, `SelectPQCarrier`, `VerifyAcceptCarrier`, `VerifyAckCarrier`, `VerifyConnect*JWS`, `LinkConfig.VerifyConnect*Link`, `CheckFreshness` |
-| One-scan | `EncodeOneScanQR`, `DecodeOneScanQR`, `DecodeOneScan*`, `SealOneScanFirstContact`, `OpenOneScanDeposit`, `OneScanFirstContactMessage.OpenCommitted` / `OpenPinned`, `OneScanPairSecretParties`, `Transcript.TagWithPairSecret`, `OneScanMailbox`, `OneScanCheckCode` |
+| Connect | `TruncateDisplayName`, `MakeConnectRequest`, `MakeConnectAccept`, `MakeConnectAck`, `CompleteConnectAsResponder`, `PQCarrierMailbox`, `SelectPQCarrier`, `VerifyAcceptCarrier`, `VerifyAckCarrier`, `VerifyConnect*JWS`, `LinkConfig.VerifyConnect*Link`, `CheckFreshness` |
+| One-scan | `EncodeOneScanQR`, `DecodeOneScanQR`, `DecodeOneScan*`, `SealOneScanFirstContact`, `OpenOneScanDeposit`, `OneScanFirstContactMessage.OpenCommitted` / `OpenPinned`, `OneScan*.CheckBinding`, `CheckOneScanFreshness`, `OneScanPairSecretParties`, `Transcript.TagWithPairSecret`, `OneScanMailbox`, `OneScanCheckCode` |
 | Messages | `DecodeProtocolMessage`, `ProtocolMessage.CanonicalJSON` |
 | Links | `LinkConfig` (set `Host` to your own link host), `BuildInviteLink`, `ParseInviteLink`, `BuildConnectLink` |
 | Relay | `relay.NewClient`, `Client.Append`, `Client.List`, `relay.NextCursor`, `relay.GapAhead`, `relay.Classify` |
@@ -145,14 +145,25 @@ if errors.Is(err, relay.ErrRateLimited) { … }
 
 Hostile input is refused with an error, never a panic.
 
-Four rules to know:
+Rules to know:
 
 * **Verify connect legs with the `Verify…Link` methods.** `ParseConnectLink` alone checks neither
   the signature nor that the signed `session_id` equals the link's path segment.
 * **In one-scan, take the peer's agreement key from the signed deposit inside**, never from
-  `SenderAgreementPublicKey` beside the envelope. That field is unsigned. The scanner opens the
-  shower's first message with `OpenCommitted` (the ML-DSA-65 key must hash to the QR's
-  commitment) and pins the key it returns; every later message goes through `OpenPinned`.
+  `SenderAgreementPublicKey` beside the envelope. That field is unsigned and is cross-checked
+  (`sender_agreement_key_mismatch`): against the QR's key by `OpenCommitted`, against the pinned key
+  by `OpenPinned`, against the signed deposit by `OpenOneScanDeposit` (then `responder_did_mismatch`,
+  `pinned_pq_signing_key_mismatch`). The scanner opens the shower's first message with
+  `OpenCommitted` (the ML-DSA-65 key must hash to the QR's commitment) and pins the key it returns;
+  every later message goes through `OpenPinned`. After decoding, call the message's `CheckBinding`
+  (`session_mismatch`, then `qr_payload_hash_mismatch` / `deposit_hash_mismatch`) BEFORE the tag. A
+  wrong receipt tag is `key_confirmation_mismatch`; every other wrong tag is `tag_mismatch`.
+* **Display names are capped at 256 UTF-8 bytes.** Receivers refuse a longer one as
+  `invalid_display_name`. `MakeConnectRequest`, `MakeConnectAccept` and the one-scan invite and
+  deposit encoders truncate to the cap at an extended grapheme cluster boundary
+  (`TruncateDisplayName`). The segmenter is written from package `unicode` and is conservative: where
+  a Unicode property is missing it joins, so it may cut earlier than a full UAX #29 segmenter, never
+  inside a cluster.
 * **Post the carrier before you share the link.** A leg-2 or leg-3 link whose carrier is not on
   the relay strands the other side with `carrier_missing`.
 * **`List` asks again with fewer rows** when a page is over its 8 MiB ceiling. A larger response
@@ -160,7 +171,15 @@ Four rules to know:
   timeout (`relay.WithTimeout`, 30 seconds by default) is per HTTP exchange, so one `List` call can
   take several times as long. Put a deadline on the context you pass to bound the whole call.
 * **A link's scheme and host are case-sensitive**, and whitespace is refused. Your application trims
-  pasted text before it parses a link.
+  pasted text before it parses a link. A connect link is parsed in the twelve steps of TRANSPORT.md
+  §14.3: a 0.6 `#p=` fragment is `legacy_protocol`, a link over 1 536 UTF-8 bytes is
+  `link_too_long` (builder and parser), and every JWS failure of a link leg is
+  `proof_of_possession_failed` (`VerifyConnect*JWS` below it keep the JWS layer's own names).
+* **X-Wing.** A ciphertext whose X25519 part is one of the seven low-order points is refused
+  (`decapsulation_failed`) by an explicit check before decapsulating; `crypto/ecdh` would refuse it
+  too ("low order point"). A public key with an ML-KEM coefficient ≥ 3329 is refused
+  (`invalid_kem_public_key`) by an explicit check at decode and before encapsulating; `crypto/mlkem`
+  refuses it too ("invalid polynomial encoding").
 
 `encoding/json` is not used to write protocol bytes: it does not sort struct fields, it
 HTML-escapes `<`, `>` and `&`, and it leaves `/` unescaped. Incoming JSON goes through
@@ -179,9 +198,8 @@ go test -race ./...
 
 The gate runs every case of every set in `Spec/vectors`, compares the counts and the digest with
 `Spec/vector_manifest.json`, and fails on a missing set or a skipped case. Set
-`DAYWARD_VECTORS=/path/to/vectors` to use another directory. One reason string differs from a
-vector by design; the run prints it, and
-[`conformance/deviations_test.go`](conformance/deviations_test.go) explains it. See
+`DAYWARD_VECTORS=/path/to/vectors` to use another directory. No reason string differs from a
+vector ([`conformance/deviations_test.go`](conformance/deviations_test.go) is empty). See
 [docs/CONFORMANCE.md](../../docs/CONFORMANCE.md) for what the gates do and do not prove.
 
 ## What is not implemented

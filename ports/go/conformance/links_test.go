@@ -171,17 +171,8 @@ func checkLinkCarrier(t *testing.T, c *Case, leg dayward.ConnectLeg, compact str
 			t.Fatal(err)
 		}
 		capability, linkHash = ack.PQCarrierCapability, ack.PQCarrierHash
-		// links.json's leg-3 case does not carry leg 1's commitment; use the
-		// carrier's own key in its place (shared resolution 17).
-		payload, err := dayward.PeekJWSPayload(string(carrier), dayward.PurposeConnectAckCarrier)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ackCarrier, err := dayward.DecodeConnectAckCarrier(payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		commitment := dayward.PQSigningKeyCommitment(ackCarrier.PQSigningPublicKey)
+		// The case carries leg 1's commitment (§8.10.3 step 6).
+		commitment := c.B64(t, "leg1_initiator_pq_signing_key_commitment_b64")
 		if _, err := dayward.VerifyAckCarrier(carrier, ack, commitment); err != nil {
 			t.Fatalf("leg-3 carrier does not verify: %v", err)
 		}

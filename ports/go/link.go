@@ -2,6 +2,7 @@ package dayward
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -271,34 +272,86 @@ func (cfg LinkConfig) BuildConnectLink(leg ConnectLeg, sessionID, compactJWS str
 // ParseConnectLink parses one of the three /connect* links and returns the
 // session id from the path together with the compact JWS the fragment carried.
 //
-// A parser MUST be told which leg it expects and reject a different prefix
-// outright, before decoding anything — hence the leg argument.
-//
-// Grammar failures are reported as ErrInvalidLink (the cause is wrapped, so
-// errors.Is(err, ErrWrongScheme) still answers a support question); a fragment
-// that is not "j=" + a compact JWS is invalid_fragment_payload (shared
-// resolution 15); an oversized JWS payload is payload_too_large.
+// It runs steps 1–10 of TRANSPORT.md §14.3, in that order, each with its own
+// reason: wrong_scheme; invalid_link for a space, control character, user
+// information, port, query, percent-escape or dot segment; wrong_host;
+// unsupported_path when the path is not the expected leg's prefix (a parser
+// MUST be told which leg it expects — hence the leg argument); link_too_long
+// over 1536 UTF-8 bytes (§14.4); invalid_link for a path segment that is not a
+// UUID; missing_fragment; legacy_protocol for the 0.6 "p=" fragment;
+// invalid_fragment_payload for a fragment that is not "j=" + a compact JWS;
+// payload_too_large for the §14.4 caps. Steps 11–12 (proof of possession and
+// the session binding) are the Verify*Link methods'.
 func (cfg LinkConfig) ParseConnectLink(leg ConnectLeg, raw string) (sessionID, compactJWS string, err error) {
-	link, err := cfg.parseCommon(raw, leg.prefix, ConnectFragmentPrefix, ReasonInvalidLink)
-	if err != nil {
-		switch ReasonOf(err) {
-		case ReasonPayloadTooLarge, ReasonInvalidFragmentPayload, ReasonInvalidLink:
-			return "", "", err
-		}
-		return "", "", failCause(ReasonInvalidLink, "connect link grammar refused this URL", err)
+	// 1. The scheme.
+	rest, ok := strings.CutPrefix(raw, "https://")
+	if !ok {
+		return "", "", fail(ReasonWrongScheme, "the scheme must be exactly https")
 	}
-	if !isUUID(link.segment) {
+	// 2. The raw text, before the host is trusted for anything.
+	for _, r := range raw {
+		if r == ' ' || unicode.IsControl(r) {
+			return "", "", fail(ReasonInvalidLink, "the link contains a space or a control character")
+		}
+	}
+	head, fragment, hasFragment := strings.Cut(rest, "#")
+	authority, path := head, ""
+	if i := strings.IndexByte(head, '/'); i >= 0 {
+		authority, path = head[:i], head[i:]
+	}
+	if strings.ContainsAny(authority, "@:") {
+		return "", "", fail(ReasonInvalidLink, "a connect link carries no user information and no port")
+	}
+	if strings.ContainsRune(head, '?') || strings.ContainsRune(raw, '%') {
+		return "", "", fail(ReasonInvalidLink, "a connect link carries no query and no percent-escape")
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == "." || part == ".." {
+			return "", "", fail(ReasonInvalidLink, "a connect link carries no dot segment")
+		}
+	}
+	// 3. The host.
+	if authority != cfg.host() {
+		return "", "", fail(ReasonWrongHost, "link host is not the pinned host")
+	}
+	// 4. The expected leg's prefix.
+	segment, ok := strings.CutPrefix(path, leg.prefix)
+	if !ok {
+		return "", "", fail(ReasonUnsupportedPath, "path does not carry the expected leg's prefix")
+	}
+	// 5. The connect-link cap, before anything is decoded (§14.4: SHOULD).
+	if len(raw) > MaxConnectLinkUTF8Bytes {
+		return "", "", fail(ReasonLinkTooLong, "a connect link is at most 1536 UTF-8 bytes")
+	}
+	// 6. The path segment is a UUID.
+	if !isUUID(segment) {
 		return "", "", fail(ReasonInvalidLink, "a connect link's path segment must be a UUID")
 	}
-	parts, err := splitCompactShape(link.payload)
+	// 7. A fragment, non-empty.
+	if !hasFragment || fragment == "" {
+		return "", "", fail(ReasonMissingFragment, "the payload rides in the fragment and there is none")
+	}
+	// 8. "p=" is the 0.6 grammar: the other device must update (§14.2).
+	if strings.HasPrefix(fragment, FragmentPrefix) {
+		return "", "", fail(ReasonLegacyProtocol, `a Dayward 0.6 "p=" connect link; the other device must update`)
+	}
+	// 9. "j=", non-empty after it, three base64url segments and two dots.
+	compact, ok := strings.CutPrefix(fragment, ConnectFragmentPrefix)
+	if !ok || compact == "" {
+		return "", "", fail(ReasonInvalidFragmentPayload, `the fragment must be "j=" followed by a compact JWS`)
+	}
+	parts, err := splitCompactShape(compact)
 	if err != nil {
 		return "", "", failCause(ReasonInvalidFragmentPayload, "the fragment is not a compact JWS", err)
 	}
-	// The decoded-payload cap bounds the JWS payload segment once decoded.
+	// 10. The size caps (§14.4).
+	if len(compact) > MaxFragmentUTF8Bytes {
+		return "", "", fail(ReasonPayloadTooLarge, "fragment exceeds its UTF-8 byte cap")
+	}
 	if b64url.DecodedLen(len(parts[1])) > MaxDecodedPayloadBytes {
 		return "", "", fail(ReasonPayloadTooLarge, "decoded JWS payload exceeds its byte cap")
 	}
-	return link.segment, link.payload, nil
+	return segment, compact, nil
 }
 
 // splitCompactShape checks only that s is three non-empty dot-separated
@@ -335,6 +388,15 @@ func splitCompactShape(s string) ([]string, error) {
 // comparison in between: a validly-signed leg minted for one handshake session
 // could then be relabelled under a different session's path and still verify.
 
+// proofOfPossessionFailed is TRANSPORT.md §14.3 step 11: a link parser
+// reports every JWS failure of a link leg — the pinned purpose header, the
+// signature, the signer binding — as proof_of_possession_failed, including
+// another leg's valid JWS under this leg's prefix. The JWS layer's own name
+// stays in the cause chain for diagnostics.
+func proofOfPossessionFailed(err error) error {
+	return failCause(ReasonProofOfPossessionFailed, "the link's JWS failed proof of possession", err)
+}
+
 // VerifyConnectRequestLink parses and verifies a leg-1 link in one call,
 // refusing with ReasonSessionMismatch if the path segment and the SIGNED
 // session_id inside the verified request disagree.
@@ -343,7 +405,7 @@ func (cfg LinkConfig) VerifyConnectRequestLink(raw string) (sessionID string, re
 	if err != nil {
 		return "", nil, err
 	}
-	req, err = VerifyConnectRequestJWS(compact)
+	req, err = verifyLeg(compact, PurposeConnectRequest, DecodeConnectRequest, func(v *ConnectRequest) string { return v.SigningDID }, proofOfPossessionFailed)
 	if err != nil {
 		return "", nil, err
 	}
@@ -361,7 +423,7 @@ func (cfg LinkConfig) VerifyConnectAcceptLink(raw string) (sessionID string, acc
 	if err != nil {
 		return "", nil, err
 	}
-	acc, err = VerifyConnectAcceptJWS(compact)
+	acc, err = verifyLeg(compact, PurposeConnectAccept, DecodeConnectAccept, func(v *ConnectAccept) string { return v.SigningDID }, proofOfPossessionFailed)
 	if err != nil {
 		return "", nil, err
 	}
@@ -379,7 +441,7 @@ func (cfg LinkConfig) VerifyConnectAckLink(raw string) (sessionID string, ack *C
 	if err != nil {
 		return "", nil, err
 	}
-	ack, err = VerifyConnectAckJWS(compact)
+	ack, err = verifyLeg(compact, PurposeConnectAck, DecodeConnectAck, func(v *ConnectAck) string { return v.SigningDID }, proofOfPossessionFailed)
 	if err != nil {
 		return "", nil, err
 	}

@@ -95,7 +95,7 @@ func MakeConnectRequest(initiator *PairIdentity, displayName string, sentAt Time
 		return nil, err
 	}
 	req := &ConnectRequest{
-		DisplayName:                     displayName,
+		DisplayName:                     TruncateDisplayName(displayName),
 		SigningDID:                      initiator.DID,
 		AgreementPublicKey:              initiator.AgreementPublicKey,
 		SentAt:                          sentAt,
@@ -156,7 +156,7 @@ func MakeConnectAccept(requestJWS string, responder *PairIdentity, displayName s
 		return nil, err
 	}
 	acc := &ConnectAccept{
-		DisplayName:         displayName,
+		DisplayName:         TruncateDisplayName(displayName),
 		SigningDID:          responder.DID,
 		AgreementPublicKey:  responder.AgreementPublicKey,
 		SentAt:              sentAt,

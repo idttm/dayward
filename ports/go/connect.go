@@ -38,7 +38,7 @@ func (r *ConnectRequest) BodyType() BodyType { return BodyTypeConnectRequest }
 
 // Validate applies PROTOCOL.md §8.2.
 func (r *ConnectRequest) Validate() error {
-	if err := validateIdentifier(r.DisplayName, "display_name", MaxDisplayNameScalars, ReasonInvalidText); err != nil {
+	if err := validateDisplayName(r.DisplayName, "display_name"); err != nil {
 		return err
 	}
 	if err := ValidateDIDKey(r.SigningDID); err != nil {
@@ -56,7 +56,10 @@ func (r *ConnectRequest) Validate() error {
 	return nil
 }
 
+// canonical truncates DisplayName in place to the 256-byte cap first, at a
+// grapheme cluster boundary (the sender's side of PROTOCOL.md §8.2).
 func (r *ConnectRequest) canonical() (obj, error) {
+	r.DisplayName = TruncateDisplayName(r.DisplayName)
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
@@ -104,7 +107,7 @@ func (a *ConnectAccept) BodyType() BodyType { return BodyTypeConnectAccept }
 
 // Validate applies PROTOCOL.md §8.2.
 func (a *ConnectAccept) Validate() error {
-	if err := validateIdentifier(a.DisplayName, "display_name", MaxDisplayNameScalars, ReasonInvalidText); err != nil {
+	if err := validateDisplayName(a.DisplayName, "display_name"); err != nil {
 		return err
 	}
 	if err := ValidateDIDKey(a.SigningDID); err != nil {
@@ -125,7 +128,10 @@ func (a *ConnectAccept) Validate() error {
 	return validateCarrierRef(a.PQCarrierCapability, a.PQCarrierHash)
 }
 
+// canonical truncates DisplayName in place to the 256-byte cap first, at a
+// grapheme cluster boundary (the sender's side of PROTOCOL.md §8.2).
 func (a *ConnectAccept) canonical() (obj, error) {
+	a.DisplayName = TruncateDisplayName(a.DisplayName)
 	if err := a.Validate(); err != nil {
 		return nil, err
 	}
@@ -350,14 +356,15 @@ type rawConnectAck struct {
 // key confirmation of §8.5 is for. Verifying a leg is not the same as trusting
 // it.
 
-func verifyLeg[T any](compact string, purpose Purpose, decode func([]byte) (T, error), signingDID func(T) string) (T, error) {
+func verifyLeg[T any](compact string, purpose Purpose, decode func([]byte) (T, error), signingDID func(T) string, jwsFailure func(error) error) (T, error) {
 	var zero T
 	// 1. Header bytes, before anything else.
 	payload, err := PeekJWSPayload(compact, purpose)
 	if err != nil {
-		return zero, err
+		return zero, jwsFailure(err)
 	}
 	// 2. Decode — UNAUTHENTICATED. Its only purpose is to learn signing_did.
+	// A failure here keeps its own reason (malformed_payload or the field's).
 	peeked, err := decode(payload)
 	if err != nil {
 		return zero, err
@@ -371,27 +378,31 @@ func verifyLeg[T any](compact string, purpose Purpose, decode func([]byte) (T, e
 	if _, err := VerifyJWS(compact, purpose, CompositeVerifyingKey{Ed25519: public}); err != nil {
 		// 5. On failure the peeked value is discarded here and is never
 		// observed by anything else.
-		return zero, err
+		return zero, jwsFailure(err)
 	}
 	return peeked, nil
 }
 
+// keepJWSReason is verifyLeg's jwsFailure for the JWS layer itself: its own
+// names (invalid_header, signature_verification_failed, …) pass through.
+func keepJWSReason(err error) error { return err }
+
 // VerifyConnectRequestJWS verifies a leg-1 compact JWS by proof of possession.
 func VerifyConnectRequestJWS(compact string) (*ConnectRequest, error) {
 	return verifyLeg(compact, PurposeConnectRequest, DecodeConnectRequest,
-		func(r *ConnectRequest) string { return r.SigningDID })
+		func(r *ConnectRequest) string { return r.SigningDID }, keepJWSReason)
 }
 
 // VerifyConnectAcceptJWS verifies a leg-2 compact JWS by proof of possession.
 func VerifyConnectAcceptJWS(compact string) (*ConnectAccept, error) {
 	return verifyLeg(compact, PurposeConnectAccept, DecodeConnectAccept,
-		func(a *ConnectAccept) string { return a.SigningDID })
+		func(a *ConnectAccept) string { return a.SigningDID }, keepJWSReason)
 }
 
 // VerifyConnectAckJWS verifies a leg-3 compact JWS by proof of possession.
 func VerifyConnectAckJWS(compact string) (*ConnectAck, error) {
 	return verifyLeg(compact, PurposeConnectAck, DecodeConnectAck,
-		func(a *ConnectAck) string { return a.SigningDID })
+		func(a *ConnectAck) string { return a.SigningDID }, keepJWSReason)
 }
 
 // SignConnectLeg signs a connect payload, refusing when the payload's

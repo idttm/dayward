@@ -40,9 +40,13 @@ const (
 	ReasonMalformedPayload    Reason = "malformed_payload"
 	ReasonInvalidTimestamp    Reason = "invalid_timestamp"
 	ReasonInvalidText         Reason = "invalid_text"
-	ReasonInvalidSlot         Reason = "invalid_slot"
-	ReasonInvalidNonce        Reason = "invalid_nonce"
-	ReasonInvalidRound        Reason = "invalid_round"
+	// ReasonInvalidDisplayName: a display_name (connect legs 1–2, the one-scan
+	// invite and deposit) is empty after the trim, carries a control or bidi
+	// character, or is over 256 UTF-8 bytes (PROTOCOL.md §8.2, §8.11).
+	ReasonInvalidDisplayName Reason = "invalid_display_name"
+	ReasonInvalidSlot        Reason = "invalid_slot"
+	ReasonInvalidNonce       Reason = "invalid_nonce"
+	ReasonInvalidRound       Reason = "invalid_round"
 	// ReasonUnsupportedProtocolVersion: header.protocol_version is not "0.2"
 	// (MESSAGES.md §9.6).
 	ReasonUnsupportedProtocolVersion Reason = "unsupported_protocol_version"
@@ -122,8 +126,16 @@ const (
 	// UNSIGNED path segment it arrived under.
 	ReasonSessionMismatch   Reason = "session_mismatch"
 	ReasonContextIDMismatch Reason = "context_id_mismatch"
-	ReasonLinkExpired       Reason = "link_expired"
-	ReasonLinkFromFuture    Reason = "link_from_future"
+	// ReasonProofOfPossessionFailed is every JWS failure of a connect LINK leg
+	// (TRANSPORT.md §14.3 step 11): the pinned header, the signature and the
+	// signer binding. The JWS layer below keeps its own names; carriers pass
+	// them through (PROTOCOL.md §8.10.3).
+	ReasonProofOfPossessionFailed Reason = "proof_of_possession_failed"
+	// ReasonExpired and ReasonSentInFuture are the two freshness refusals of
+	// connect legs 1–2 (PROTOCOL.md §8.7, §8.11); a one-scan invite past its
+	// deadline is ReasonExpired too.
+	ReasonExpired      Reason = "expired"
+	ReasonSentInFuture Reason = "sent_in_future"
 )
 
 // Reasons of wire 0.2's hybrid post-quantum layer (PROTOCOL.md §3.6, §5,
@@ -158,10 +170,20 @@ const (
 	// ReasonNotOwnMessage: a connect-flow call was handed a "sent" leg that
 	// this identity did not sign.
 	ReasonNotOwnMessage Reason = "not_own_message"
-	// ReasonKeyConfirmationMismatch is the tag refusal one_scan_receipt.json
-	// names for the .oneScanReceipt leg; every other leg reports tag_mismatch
-	// (shared resolution 4: follow each vector set as written).
+	// ReasonKeyConfirmationMismatch is the tag refusal of the .oneScanReceipt
+	// leg; every other leg reports tag_mismatch (PROTOCOL.md §8.11).
 	ReasonKeyConfirmationMismatch Reason = "key_confirmation_mismatch"
+	// The one-scan cross-checks of TRANSPORT.md §13.10.3. A wrapper's unsigned
+	// sender_agreement_public_key that is not the QR's, the pinned or the
+	// deposit's key is ReasonSenderAgreementKeyMismatch; a deposit whose
+	// responder_did is not the envelope's signer is ReasonResponderDIDMismatch;
+	// a deposit whose qr_payload_hash is not the shown QR's, or a receipt,
+	// confirm or decline whose deposit hash is not the held one, is
+	// ReasonQRPayloadHashMismatch / ReasonDepositHashMismatch.
+	ReasonSenderAgreementKeyMismatch Reason = "sender_agreement_key_mismatch"
+	ReasonResponderDIDMismatch       Reason = "responder_did_mismatch"
+	ReasonQRPayloadHashMismatch      Reason = "qr_payload_hash_mismatch"
+	ReasonDepositHashMismatch        Reason = "deposit_hash_mismatch"
 )
 
 // Error is the error type every failure in this package carries. Detail is for
@@ -241,6 +263,7 @@ var (
 	ErrMalformedPayload   = &Error{Reason: ReasonMalformedPayload}
 	ErrInvalidTimestamp   = &Error{Reason: ReasonInvalidTimestamp}
 	ErrInvalidText        = &Error{Reason: ReasonInvalidText}
+	ErrInvalidDisplayName = &Error{Reason: ReasonInvalidDisplayName}
 	ErrInvalidSlot        = &Error{Reason: ReasonInvalidSlot}
 	ErrInvalidNonce       = &Error{Reason: ReasonInvalidNonce}
 	ErrInvalidRound       = &Error{Reason: ReasonInvalidRound}
@@ -278,8 +301,9 @@ var (
 	ErrPayloadTooLarge        = &Error{Reason: ReasonPayloadTooLarge}
 	ErrSessionMismatch        = &Error{Reason: ReasonSessionMismatch}
 	ErrContextIDMismatch      = &Error{Reason: ReasonContextIDMismatch}
-	ErrLinkExpired            = &Error{Reason: ReasonLinkExpired}
-	ErrLinkFromFuture         = &Error{Reason: ReasonLinkFromFuture}
+	ErrProofOfPossession      = &Error{Reason: ReasonProofOfPossessionFailed}
+	ErrExpired                = &Error{Reason: ReasonExpired}
+	ErrSentInFuture           = &Error{Reason: ReasonSentInFuture}
 
 	ErrLegacyProtocol                 = &Error{Reason: ReasonLegacyProtocol}
 	ErrPQSigningKeyCommitmentMismatch = &Error{Reason: ReasonPQSigningKeyCommitmentMismatch}
@@ -291,4 +315,11 @@ var (
 	ErrCarrierSignerMismatch          = &Error{Reason: ReasonCarrierSignerMismatch}
 	ErrCarrierBindingMismatch         = &Error{Reason: ReasonCarrierBindingMismatch}
 	ErrLinkTooLong                    = &Error{Reason: ReasonLinkTooLong}
+	ErrKeyConfirmationMismatch        = &Error{Reason: ReasonKeyConfirmationMismatch}
+	ErrSenderAgreementKeyMismatch     = &Error{Reason: ReasonSenderAgreementKeyMismatch}
+	ErrResponderDIDMismatch           = &Error{Reason: ReasonResponderDIDMismatch}
+	ErrQRPayloadHashMismatch          = &Error{Reason: ReasonQRPayloadHashMismatch}
+	ErrDepositHashMismatch            = &Error{Reason: ReasonDepositHashMismatch}
+	ErrDegeneratePairSecret           = &Error{Reason: ReasonDegeneratePairSecret}
+	ErrPeerMismatch                   = &Error{Reason: ReasonPeerMismatch}
 )
