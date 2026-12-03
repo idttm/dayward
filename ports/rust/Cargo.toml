@@ -14,14 +14,14 @@ http-client = ["dep:reqwest"]
 
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"], optional = true }
-base64 = "0.22"
+base64 = "0.23"
 bs58 = "0.5"
 ed25519-dalek = { version = "3.0", features = ["zeroize"] }
 x25519-dalek = { version = "3.0", features = ["static_secrets", "zeroize"] }
-chacha20poly1305 = "0.10"
-hkdf = "0.12"
-hmac = "0.12"
-sha2 = "0.10"
+chacha20poly1305 = "0.11"
+hkdf = "0.13"
+hmac = "0.13"
+sha2 = "0.11"
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = { version = "1.8", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
@@ -41,6 +41,6 @@ unsafe_code = "forbid"
 [dev-dependencies]
 # Independent cross-checks of the X-Wing key schedule (FIPS 203 ML-KEM-768 keygen + SHAKE256).
 ml-kem = "0.3.4"
-rcgen = "0.13"
+rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 shake = "0.1.0"
