@@ -117,7 +117,7 @@ class PairSecretParties(
         for (k in listOf(this.initiatorPqSigningPublicKey, this.responderPqSigningPublicKey)) {
             if (k.size != MLDSA65_PUBLIC_KEY_BYTES) throw DaywardError("invalid_pq_signing_key")
         }
-        if (this.responderKemPublicKey.size != XWING_PUBLIC_KEY_BYTES) throw DaywardError("invalid_kem_public_key")
+        checkXWingPublicKey(this.responderKemPublicKey)
     }
 
     val initiatorPqSigningKeyCommitment: ByteArray get() = sha256(initiatorPqSigningPublicKey)

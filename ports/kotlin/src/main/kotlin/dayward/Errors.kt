@@ -90,8 +90,11 @@ object ErrorCodes {
     const val CONTEXT_ID_MISMATCH = "context_id_mismatch"
     const val SESSION_MISMATCH = "session_mismatch"
     const val INVALID_LINK = "invalid_link"
-    const val LINK_EXPIRED = "link_expired"
-    const val LINK_FROM_THE_FUTURE = "link_from_the_future"
+    const val LEGACY_PROTOCOL = "legacy_protocol"
+    const val LINK_TOO_LONG = "link_too_long"
+    /** Freshness (PROTOCOL.md §8.7, §8.11): connect legs 1–2 and a one-scan invite past its deadline. */
+    const val EXPIRED = "expired"
+    const val SENT_IN_FUTURE = "sent_in_future"
     // relay
     const val BAD_PAIR_ID = "bad_pair_id"
     const val BAD_MESSAGE_ID = "bad_message_id"

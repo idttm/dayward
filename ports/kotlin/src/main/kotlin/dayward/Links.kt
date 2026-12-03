@@ -16,6 +16,8 @@ const val MAX_DECODED_PAYLOAD_BYTES = 24576
 const val MAX_CONTEXT_ID_SCALARS = 128
 
 val CONTEXT_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,128}$")
+/** Three non-empty base64url segments joined by two dots (TRANSPORT.md §14.3 step 9). */
+private val COMPACT_JWS_REGEX = Regex("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$")
 val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 enum class LinkKind(val pathPrefix: String, val purpose: JwsPurpose?) {
@@ -150,6 +152,10 @@ fun parseLink(url: String, host: String = LINK_HOST, expected: LinkKind? = null)
     segment = seg!!
     fun refuse(reason: String): DaywardError = DaywardError(reason, reason)
 
+    // TRANSPORT.md §14.3 step 5: a connect link over its cap is refused before anything is decoded.
+    if (kind != LinkKind.INVITE && utf8ByteLength(url) > MAX_CONNECT_LINK_UTF8_BYTES) {
+        throw DaywardError("link_too_long", "a connect link is at most $MAX_CONNECT_LINK_UTF8_BYTES bytes")
+    }
     if (segment.isEmpty()) throw DaywardError(if (kind == LinkKind.INVITE) "missing_context_id" else "invalid_link", "an empty path segment")
     if (kind == LinkKind.INVITE) {
         if (!CONTEXT_ID_REGEX.matches(segment)) throw DaywardError("invalid_context_id", segment)
@@ -157,12 +163,16 @@ fun parseLink(url: String, host: String = LINK_HOST, expected: LinkKind? = null)
         if (!UUID_REGEX.matches(segment)) throw DaywardError("invalid_link", "connect segment must be UUID")
     }
     if (kind != LinkKind.INVITE) {
-        // Connect links: `#j=<compact JWS>` (wire 0.2). The 0.6 `p=` grammar is refused as
-        // `invalid_link`; any other fragment problem is `invalid_fragment_payload`.
-        if (fragment.startsWith(FRAGMENT_PREFIX)) throw DaywardError("invalid_link", "a Dayward 0.6 p= fragment on a connect path")
+        // Connect links: `#j=<compact JWS>` (wire 0.2), TRANSPORT.md §14.3 steps 7–10. No or an empty
+        // fragment is `missing_fragment`; the 0.6 `p=` grammar is `legacy_protocol` (the other phone
+        // needs an update); anything but `j=` + three non-empty base64url segments joined by two dots
+        // is `invalid_fragment_payload`; then the size caps.
+        if (fragment.isEmpty()) throw refuse("missing_fragment")
+        if (fragment.startsWith(FRAGMENT_PREFIX)) throw DaywardError("legacy_protocol", "a Dayward 0.6 p= fragment on a connect path")
         if (!fragment.startsWith(CONNECT_FRAGMENT_PREFIX)) throw DaywardError("invalid_fragment_payload", "a connect fragment begins with j=")
         val jws = fragment.substring(CONNECT_FRAGMENT_PREFIX.length)
         if (jws.isEmpty()) throw DaywardError("invalid_fragment_payload", "empty j= fragment")
+        if (!COMPACT_JWS_REGEX.matches(jws)) throw DaywardError("invalid_fragment_payload", "not a compact JWS")
         if (utf8ByteLength(jws) > MAX_FRAGMENT_UTF8_BYTES) throw DaywardError("payload_too_large", "fragment over cap")
         return ParsedLink(kind, segment, utf8(jws), url)
     }
@@ -206,6 +216,6 @@ val DEFAULT_FRESHNESS = FreshnessPolicy(72*3600L, 300L)
 
 fun checkFreshness(sentAt: Instant, now: Instant, policy: FreshnessPolicy = DEFAULT_FRESHNESS) {
     val age = now.epochSeconds - sentAt.epochSeconds
-    if (age > policy.maxAgeSeconds) throw DaywardError("link_expired", "older than ${policy.maxAgeSeconds}")
-    if (-age > policy.futureToleranceSeconds) throw DaywardError("link_from_the_future", "future")
+    if (age > policy.maxAgeSeconds) throw DaywardError("expired", "older than ${policy.maxAgeSeconds}")
+    if (-age > policy.futureToleranceSeconds) throw DaywardError("sent_in_future", "ahead by more than ${policy.futureToleranceSeconds}")
 }

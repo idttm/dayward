@@ -320,7 +320,7 @@ fn clock_rechecked_after_network_and_wrong_receipt_rejected() {
         a.activate(&mut sa, || Ok(vec![]), || time() + 301)
             .unwrap_err()
             .0,
-        "invite_expired"
+        "expired"
     );
 }
 #[test]
@@ -662,6 +662,208 @@ fn outer_key_with_the_same_shared_secret_is_refused() {
     let opened = contact.open(&[2; 32], &mailbox, i.initiator_did());
     assert!(opened.is_ok());
     let refused = a.lock_deposit(&swapped, &mut sa, time, |_| Ok(()));
-    assert_eq!(refused.unwrap_err().0, "deposit_binding_mismatch");
+    assert_eq!(refused.unwrap_err().0, "sender_agreement_key_mismatch");
     a.lock_deposit(&w, &mut sa, time, |_| Ok(())).unwrap();
+}
+
+/// Seal `plaintext` as `sender` to `recipient` under the X25519 bootstrap key and wrap it
+/// with the sender's own keys: a correctly signed message whose CONTENT a test chooses.
+fn sealed_wrapper(sender: &PairIdentity, recipient: &PairIdentity, plaintext: &[u8]) -> Vec<u8> {
+    let mailbox = invite(&identities().0).mailbox_id().unwrap();
+    one_scan::FirstContact::seal(
+        sender,
+        &recipient.did().unwrap(),
+        &recipient.agreement_public(),
+        &mailbox,
+        plaintext,
+    )
+    .unwrap()
+    .canonical_bytes()
+    .unwrap()
+}
+
+#[test]
+fn shower_checks_a_deposit_in_order_with_named_reasons() {
+    // TRANSPORT.md §13.10.3 step 4 and the opener order: agreement key, signer, ML-DSA-65
+    // key, session, QR hash, then the tag. Each deposit below is genuinely signed by the
+    // scanner, so only the named check can refuse it.
+    let (a_id, b_id) = identities();
+    let mallory = PairIdentity::from_secrets([9; 32], [10; 32], [109; 32], [110; 32]);
+    let (_, _, _, _, w) = setup();
+    let mailbox = invite(&a_id).mailbox_id().unwrap();
+    let (plain, _) = one_scan::FirstContact::parse(&w)
+        .unwrap()
+        .open(a_id.agreement_secret(), &mailbox, &a_id.did().unwrap())
+        .unwrap();
+    let genuine: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+    let cases = [
+        (
+            "responder_did",
+            json!(mallory.did().unwrap()),
+            "responder_did_mismatch",
+        ),
+        (
+            "responder_pq_signing_public_key",
+            json!(STANDARD.encode(mallory.pq_signing_public())),
+            "pinned_pq_signing_key_mismatch",
+        ),
+        ("session_id", json!("another-session"), "session_mismatch"),
+        (
+            "qr_payload_hash",
+            json!("f".repeat(64)),
+            "qr_payload_hash_mismatch",
+        ),
+        (
+            "key_confirmation",
+            json!(STANDARD.encode([0u8; 32])),
+            "tag_mismatch",
+        ),
+    ];
+    for (field, value, reason) in cases {
+        let (a, _, mut sa, _, _) = setup();
+        let mut d = genuine.clone();
+        d[field] = value;
+        let bytes = one_scan::Deposit::from_value(&d)
+            .unwrap()
+            .canonical_bytes()
+            .unwrap();
+        let wrapper = sealed_wrapper(&b_id, &a_id, &bytes);
+        let before = sa.0.clone();
+        assert_eq!(
+            a.lock_deposit(&wrapper, &mut sa, time, |_| Ok(()))
+                .unwrap_err()
+                .0,
+            reason,
+            "{field}"
+        );
+        assert!(sa.0 == before, "{field}");
+    }
+    // The signed deposit's agreement key differs from the wrapper's (the scanner signed
+    // another key than the one it seals with): `sender_agreement_key_mismatch`.
+    let (a, _, mut sa, _, _) = setup();
+    let mut d = genuine.clone();
+    d["responder_agreement_public_key"] = json!(STANDARD.encode(mallory.agreement_public()));
+    let bytes = one_scan::Deposit::from_value(&d)
+        .unwrap()
+        .canonical_bytes()
+        .unwrap();
+    assert_eq!(
+        a.lock_deposit(
+            &sealed_wrapper(&b_id, &a_id, &bytes),
+            &mut sa,
+            time,
+            |_| Ok(())
+        )
+        .unwrap_err()
+        .0,
+        "sender_agreement_key_mismatch"
+    );
+}
+
+#[test]
+fn scanner_cross_checks_the_wrapper_agreement_key_before_verifying() {
+    // TRANSPORT.md §13.10.3: the scanner MUST require the wrapper's unsigned agreement key to
+    // equal the QR's `initiator_agreement_public_key` (and the pinned key afterwards); it
+    // never ignores the copy.
+    let (a, b, mut sa, mut sb, w) = setup();
+    let mallory = PairIdentity::from_secrets([9; 32], [10; 32], [109; 32], [110; 32]);
+    let mut receipt = String::new();
+    a.lock_deposit(&w, &mut sa, time, |j| {
+        receipt = j.into();
+        Ok(())
+    })
+    .unwrap();
+    let with_agreement_key = |wrapper: &str, key: &[u8]| {
+        let mut v: serde_json::Value = serde_json::from_str(wrapper).unwrap();
+        v["sender_agreement_public_key"] = json!(STANDARD.encode(key));
+        serde_json::to_string(&v).unwrap()
+    };
+    let before = sb.0.clone();
+    let swapped = with_agreement_key(&receipt, &mallory.agreement_public());
+    assert_eq!(
+        b.receive_reply(&swapped, ReplyKind::LockReceipt, &mut sb, time)
+            .unwrap_err()
+            .0,
+        "sender_agreement_key_mismatch"
+    );
+    assert!(sb.0 == before);
+    b.receive_reply(&receipt, ReplyKind::LockReceipt, &mut sb, time)
+        .unwrap();
+    // Pinned: a later shower message with another agreement key is refused the same way.
+    a.approve(&mut sa, time()).unwrap();
+    b.approve(&mut sb, time()).unwrap();
+    let confirm = a.confirmation(&mut sa, time()).unwrap();
+    let before = sb.0.clone();
+    let swapped = with_agreement_key(&confirm, &mallory.agreement_public());
+    assert_eq!(
+        b.receive_reply(&swapped, ReplyKind::Confirm, &mut sb, time)
+            .unwrap_err()
+            .0,
+        "sender_agreement_key_mismatch"
+    );
+    assert!(sb.0 == before);
+    b.receive_reply(&confirm, ReplyKind::Confirm, &mut sb, time)
+        .unwrap();
+}
+
+#[test]
+fn scanner_reports_session_and_deposit_hash_before_the_receipt_tag() {
+    // The opener order (TRANSPORT.md §13.10.3 steps 5-7): `session_mismatch`, then
+    // `deposit_hash_mismatch`, then the receipt tag as `key_confirmation_mismatch`.
+    let (a_id, b_id) = identities();
+    let (a, b, mut sa, mut sb, w) = setup();
+    a.lock_deposit(&w, &mut sa, time, |_| Ok(())).unwrap();
+    let hash = one_scan::FirstContact::parse(&w)
+        .unwrap()
+        .deposit_binding_hash();
+    let zero = STANDARD.encode([0u8; 32]);
+    for (session, deposit_hash, reason) in [
+        ("another-session", hash.clone(), "session_mismatch"),
+        ("one-scan-security", "f".repeat(64), "deposit_hash_mismatch"),
+        (
+            "one-scan-security",
+            hash.clone(),
+            "key_confirmation_mismatch",
+        ),
+    ] {
+        let receipt = one_scan::Reply::from_value(
+            ReplyKind::LockReceipt,
+            &json!({"session_id":session,"accepted_deposit_hash":deposit_hash,"key_confirmation":zero}),
+        )
+        .unwrap()
+        .canonical_bytes()
+        .unwrap();
+        let wrapper = sealed_wrapper(&a_id, &b_id, &receipt);
+        let before = sb.0.clone();
+        assert_eq!(
+            b.receive_reply(&wrapper, ReplyKind::LockReceipt, &mut sb, time)
+                .unwrap_err()
+                .0,
+            reason
+        );
+        assert!(sb.0 == before);
+    }
+}
+
+#[test]
+fn senders_truncate_long_display_names_to_256_utf8_bytes() {
+    // PROTOCOL.md §8.2: a typed name over 256 bytes is cut at a grapheme cluster boundary
+    // before the invite or the deposit is built; receivers would refuse it otherwise.
+    let (a_id, b_id) = identities();
+    let long = "\u{00e9}".repeat(200); // 400 bytes, 200 two-byte clusters
+    let invite = Invite::generate(&a_id, &long, "s-trunc", time(), 300).unwrap();
+    let qr = invite.qr_text().unwrap();
+    let parsed = Invite::parse_qr(&qr).unwrap();
+    let bytes = parsed.canonical_bytes().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["initiator_display_name"], json!("\u{00e9}".repeat(128)));
+    let mut store = Store::default();
+    let (_, wrapper) = Session::scanner(parsed, b_id, &long, time(), 300, &mut store).unwrap();
+    let mailbox = invite.mailbox_id().unwrap();
+    let (plain, _) = one_scan::FirstContact::parse(&wrapper)
+        .unwrap()
+        .open(a_id.agreement_secret(), &mailbox, &a_id.did().unwrap())
+        .unwrap();
+    let d: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+    assert_eq!(d["responder_display_name"], json!("\u{00e9}".repeat(128)));
 }

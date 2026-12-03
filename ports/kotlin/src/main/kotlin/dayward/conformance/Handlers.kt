@@ -167,6 +167,11 @@ fun keyConfirmationHandler(caseObj: JsonObject, set: VectorSet): Outcome = score
             equal(PAIR_SECRET_SALT, requireString(caseObj, "hkdf_salt_utf8"), "HKDF salt")
             equal(b64urlStr(pairSecretConfirmationInfo(sessionId)), requireString(caseObj, "hkdf_info_b64"), "HKDF info")
             equal(b64urlStr(confirmationKey(source.pairSecret, sessionId)), requireString(caseObj, "confirmation_key_b64"), "confirmation key")
+        } else if (source is ConfirmationKeySource.Agreement && caseObj.map.containsKey("confirmation_key_b64")) {
+            // Leg 2 (`rdv-kc-v1`): the HKDF step on its own, where the case publishes it.
+            equal(CONFIRMATION_HKDF_SALT, requireString(caseObj, "hkdf_salt_utf8"), "HKDF salt")
+            equal(b64urlStr(lp32(listOf(utf8(HKDF_INFO_LABEL), utf8(sessionId)))), requireString(caseObj, "hkdf_info_b64"), "HKDF info")
+            equal(b64urlStr(confirmationKey(source.myAgreementPrivateKey, source.peerAgreementPublicKey, sessionId)), requireString(caseObj, "confirmation_key_b64"), "confirmation key")
         }
     }
 }
@@ -215,6 +220,8 @@ fun linksHandler(caseObj: JsonObject, set: VectorSet): Outcome {
         "invalid_fragment_payload" to "link_parse",
         "payload_too_large" to "link_parse",
         "invalid_link" to "link_parse",
+        "legacy_protocol" to "link_parse",
+        "link_too_long" to "link_parse",
         "proof_of_possession_failed" to "jws_purpose_check",
         "session_mismatch" to "session_id_binding_check"
     )
@@ -340,9 +347,8 @@ private fun checkConnectLinkCase(c: JsonObject, parsed: ParsedLink, leg: SignedC
         LinkKind.CONNECT_ACK -> {
             val ack = verifyConnectAckPossession(leg.jws)
             val carrier = carrierOf(c, ack.pqCarrierCapability, ack.pqCarrierHash)
-            // The case does not carry leg 1's commitment (shared resolution 17): use the carrier's own key.
-            val own = ConnectAckCarrier.fromWire(asObject(parseJson(peekPayload(carrier, JwsPurpose.CONNECT_ACK_CARRIER))))
-            verifyConnectAckCarrier(carrier, ack, pqSigningKeyCommitment(own.pqSigningPublicKey))
+            // §8.10.3 step 6 against the commitment leg 1 signed, which the case carries.
+            verifyConnectAckCarrier(carrier, ack, fromBase64Url(requireString(c, "leg1_initiator_pq_signing_key_commitment_b64")))
         }
         else -> {}
     }
@@ -402,11 +408,13 @@ fun pqCarrierHandler(c: JsonObject, set: VectorSet): Outcome = score(c) {
     if (requireString(c, "expected") == "accept") equal(index, (c.map["selected_index"] as JsonNumber).bd.toInt(), "selected index")
 }
 
-/** `pq_keys.json`: ML-DSA-65 and X-Wing keygen from seeds, X-Wing decapsulation, one composite signature. */
+/** `pq_keys.json`: ML-DSA-65 and X-Wing keygen from seeds, X-Wing decapsulation and the public-key check, one composite signature. */
 fun pqKeysHandler(c: JsonObject, set: VectorSet): Outcome = score(c) {
     when (val kind = requireString(c, "kind")) {
         "mldsa65_keygen" -> equal(toHexLower(MlDsa65.publicKeyFromSeed(fromHex(requireString(c, "seed_hex")))), requireString(c, "public_key_hex"), "ML-DSA-65 public key")
         "xwing_keygen" -> equal(toHexLower(XWing.publicKeyFromSeed(fromHex(requireString(c, "seed_hex")))), requireString(c, "public_key_hex"), "X-Wing public key")
+        // The FIPS 203 modulus check on the ML-KEM part (PROTOCOL.md §3.6).
+        "xwing_public_key_check" -> checkXWingPublicKey(fromHex(requireString(c, "public_key_hex")))
         "xwing_decapsulate" -> equal(toHexLower(XWing.decapsulate(fromHex(requireString(c, "seed_hex")), fromHex(requireString(c, "ciphertext_hex")))), requireString(c, "shared_secret_hex"), "X-Wing shared secret")
         "composite_signature" -> {
             val key = CompositeSigningKey(fromHex(requireString(c, "ed25519_seed_hex")), fromHex(requireString(c, "mldsa65_seed_hex")))

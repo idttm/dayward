@@ -249,7 +249,7 @@ pub fn make_request(
         LinkKind::ConnectRequest,
         session_id,
         json!({
-            "display_name": display_name,
+            "display_name": messages::truncate_display_name(display_name),
             "signing_did": initiator.did()?,
             "agreement_public_key": STANDARD.encode(initiator.agreement_public()),
             "sent_at": date(sent_at)?,
@@ -317,7 +317,7 @@ pub fn make_accept(
         LinkKind::ConnectAccept,
         session,
         json!({
-            "display_name": display_name,
+            "display_name": messages::truncate_display_name(display_name),
             "signing_did": me,
             "agreement_public_key": STANDARD.encode(responder.agreement_public()),
             "sent_at": date(sent_at)?,

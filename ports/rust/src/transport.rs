@@ -11,8 +11,9 @@ use url::Url;
 pub const MAX_BODY_BYTES: usize = 65_536;
 pub const MAX_FRAGMENT_BYTES: usize = 32_768;
 pub const MAX_PAYLOAD_BYTES: usize = 24_576;
-/// Every connect link a sender builds is at most this many UTF-8 bytes (TRANSPORT.md §14.4).
-/// Receivers do not refuse longer links (the bound is enforced when BUILDING, `link_too_long`).
+/// Every connect link is at most this many UTF-8 bytes (TRANSPORT.md §14.4): a sender MUST
+/// NOT build a longer one and a receiver refuses one before decoding (§14.3 step 5); both
+/// report `link_too_long`.
 pub const MAX_CONNECT_LINK_BYTES: usize = 1_536;
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 const MAX_CURSOR_JUMP: i64 = 1_000_000;
@@ -111,7 +112,7 @@ pub fn check_freshness(sent_at: i64, now: i64, max_age: i64, future_skew: i64) -
         return Err(err("expired"));
     }
     if age < -i128::from(future_skew) {
-        return Err(err("future_timestamp"));
+        return Err(err("sent_in_future"));
     }
     Ok(())
 }
@@ -175,15 +176,20 @@ pub fn parse_untrusted_link(
     let segment = path
         .strip_prefix(&prefix)
         .ok_or_else(|| err("unsupported_path"))?;
+    // §14.3 step 5: a connect link over its cap is refused before anything is decoded.
+    if expected != LinkKind::Invite && raw.len() > MAX_CONNECT_LINK_BYTES {
+        return Err(err("link_too_long"));
+    }
     segment_check(expected, segment)?;
     let fragment = frag
         .filter(|s| !s.is_empty())
         .ok_or_else(|| err("missing_fragment"))?;
     if expected != LinkKind::Invite {
         // Wire 0.2: a connect fragment is `j=` + the compact JWS verbatim. The 0.6 `p=`
-        // grammar on a connect path is refused as `invalid_link` (TRANSPORT.md §14.2).
+        // grammar on a connect path is a Dayward 0.6 link: `legacy_protocol`, so the person
+        // learns the other phone needs an update (TRANSPORT.md §14.2, §14.3 step 8).
         if fragment.starts_with("p=") {
-            return Err(err("invalid_link"));
+            return Err(err("legacy_protocol"));
         }
         let jws = fragment
             .strip_prefix("j=")
@@ -308,6 +314,15 @@ pub fn build_connect_link(
     }
     Ok(link)
 }
+/// The JWS layer's own refusal names (PROTOCOL.md §8.11); a connect LINK collapses them.
+const JWS_LAYER_REASONS: [&str; 6] = [
+    "wrong_part_count",
+    "unexpected_padding",
+    "malformed_base64",
+    "invalid_header",
+    "invalid_signature_length",
+    "signature_verification_failed",
+];
 /// `verify` MUST verify pinned JWS purpose, signature, sender DID and wire field
 /// validation, returning the authenticated payload. It must not merely decode it.
 /// This injection seam supports independent crypto providers without weakening binding.
@@ -326,7 +341,16 @@ where
     }
     let link = parse_untrusted_link(raw, kind, policy)?;
     let jws = link.jws()?;
-    let payload = verify(kind, jws).map_err(|_| err("proof_of_possession_failed"))?;
+    // §14.3 step 11: every failure of the leg's JWS (shape, purpose header, signature, signer)
+    // is `proof_of_possession_failed`; a payload that verifies but fails a field check keeps
+    // that field's reason (`malformed_payload`, `invalid_display_name`, ...).
+    let payload = verify(kind, jws).map_err(|e| {
+        if JWS_LAYER_REASONS.contains(&e.0.as_str()) {
+            err("proof_of_possession_failed")
+        } else {
+            e
+        }
+    })?;
     if payload.get("session_id").and_then(Value::as_str) != Some(&link.segment) {
         return Err(err("session_mismatch"));
     }
@@ -969,11 +993,18 @@ mod tests {
         ] {
             assert!(parse_untrusted_link(raw, LinkKind::Invite, &p).is_err());
         }
-        assert!(check_freshness(0, 259201, 259200, 300).is_err());
-        assert!(check_freshness(301, 0, 259200, 300).is_err());
+        // PROTOCOL.md §8.11 names the two freshness refusals.
+        assert_eq!(
+            check_freshness(0, 259201, 259200, 300).unwrap_err().0,
+            "expired"
+        );
+        assert_eq!(
+            check_freshness(301, 0, 259200, 300).unwrap_err().0,
+            "sent_in_future"
+        );
         assert!(check_freshness(300, 0, 259200, 300).is_ok());
         assert!(check_freshness(i64::MIN, i64::MAX, 1, 1).is_err());
-        // Wire 0.2: a `#p=` fragment on a connect path is refused outright.
+        // Wire 0.2: a `#p=` fragment on a connect path is a 0.6 link (TRANSPORT.md §14.2).
         let legacy = format!(
             "https://links.partner.example.com/connect/00000000-0000-0000-0000-000000000000#p={}",
             URL_SAFE_NO_PAD.encode(br#"{"jws":"signed"}"#)
@@ -982,14 +1013,57 @@ mod tests {
             parse_untrusted_link(&legacy, LinkKind::ConnectRequest, &p)
                 .unwrap_err()
                 .0,
-            "invalid_link"
+            "legacy_protocol"
         );
+        // §14.3 step 5: a connect link over 1536 UTF-8 bytes is refused before any decode,
+        // even when its JWS is garbage; exactly at the cap it reaches the later steps.
+        let head =
+            "https://links.partner.example.com/connect/00000000-0000-0000-0000-000000000000#j=";
+        let at_cap = format!("{head}{}", "a".repeat(MAX_CONNECT_LINK_BYTES - head.len()));
+        assert_eq!(at_cap.len(), MAX_CONNECT_LINK_BYTES);
+        assert_eq!(
+            parse_untrusted_link(&at_cap, LinkKind::ConnectRequest, &p)
+                .unwrap_err()
+                .0,
+            "invalid_fragment_payload"
+        );
+        let over = format!("{at_cap}a");
+        for kind in [
+            LinkKind::ConnectRequest,
+            LinkKind::ConnectAccept,
+            LinkKind::ConnectAck,
+        ] {
+            let raw = over.replacen("/connect/", &format!("/{}/", kind.prefix()), 1);
+            assert_eq!(
+                parse_untrusted_link(&raw, kind, &p).unwrap_err().0,
+                "link_too_long"
+            );
+        }
         let link = "https://links.partner.example.com/connect/00000000-0000-0000-0000-000000000000#j=eyJhIjoxfQ.eyJiIjoxfQ.c2ln";
         assert!(
             parse_verified_connect_link(link, LinkKind::ConnectRequest, &p, 0, |_, _| Err(err(
                 "signature_invalid"
             )))
             .is_err()
+        );
+        // §14.3 step 11: JWS-layer failures collapse; a field's own reason passes through.
+        for reason in JWS_LAYER_REASONS {
+            assert_eq!(
+                parse_verified_connect_link(link, LinkKind::ConnectRequest, &p, 0, |_, _| Err(
+                    err(reason)
+                ))
+                .unwrap_err()
+                .0,
+                "proof_of_possession_failed"
+            );
+        }
+        assert_eq!(
+            parse_verified_connect_link(link, LinkKind::ConnectRequest, &p, 0, |_, _| Err(err(
+                "invalid_display_name"
+            )))
+            .unwrap_err()
+            .0,
+            "invalid_display_name"
         );
         assert_eq!(
             parse_verified_connect_link(link, LinkKind::ConnectRequest, &p, 0, |_, _| Ok(

@@ -42,6 +42,39 @@ pub fn is_trim(c: char) -> bool {
 pub fn has_disallowed_control(s: &str) -> bool {
     s.chars().any(|c| c<'\u{20}' || c=='\u{7f}' || matches!(c,'\u{61c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
+/// The `display_name` cap: 256 UTF-8 BYTES (wire 0.2, PROTOCOL.md §8.2), inclusive.
+pub const MAX_DISPLAY_NAME_BYTES: usize = 256;
+/// A received `display_name` (connect legs 1–2 and both one-scan names): non-empty after the
+/// trim, no control or `Bidi_Control` scalar, at most 256 UTF-8 bytes. `invalid_display_name`.
+pub fn validate_display_name(s: &str) -> Result<()> {
+    if s.trim_matches(is_trim).is_empty()
+        || has_disallowed_control(s)
+        || s.len() > MAX_DISPLAY_NAME_BYTES
+    {
+        Err(err("invalid_display_name"))
+    } else {
+        Ok(())
+    }
+}
+/// What a SENDER puts on the wire for a name a person typed (PROTOCOL.md §8.2): the longest
+/// prefix of whole extended grapheme clusters (UAX #29) that fits in 256 UTF-8 bytes, so no
+/// emoji sequence, flag or letter-with-marks is cut in half. A shorter name is returned as
+/// is. The other `display_name` checks still run on the result.
+pub fn truncate_display_name(name: &str) -> &str {
+    use unicode_segmentation::UnicodeSegmentation;
+    if name.len() <= MAX_DISPLAY_NAME_BYTES {
+        return name;
+    }
+    let mut end = 0;
+    for (start, cluster) in name.grapheme_indices(true) {
+        let next = start + cluster.len();
+        if next > MAX_DISPLAY_NAME_BYTES {
+            break;
+        }
+        end = next;
+    }
+    &name[..end]
+}
 pub fn validate_text(s: &str, cap: usize, nonempty: bool, reason: &str) -> Result<()> {
     if (nonempty && s.trim_matches(is_trim).is_empty())
         || has_disallowed_control(s)
@@ -50,6 +83,14 @@ pub fn validate_text(s: &str, cap: usize, nonempty: bool, reason: &str) -> Resul
         Err(err(reason))
     } else {
         Ok(())
+    }
+}
+/// A binding hash that is not 64 lowercase hex (PROTOCOL.md §8.11).
+fn binding_hash_reason(field: &str) -> &'static str {
+    if field == "accept_hash" {
+        "invalid_accept_hash"
+    } else {
+        "invalid_request_hash"
     }
 }
 fn hex(s: &str, n: usize) -> bool {
@@ -267,7 +308,7 @@ pub fn normalize(kind: &str, v: &Value) -> Result<Value> {
             did(&mut m, v, "signing_did", "invalid_signing_did")?;
             if kind != "connect_ack" {
                 let s = string(v, "display_name")?;
-                validate_text(s, 256, true, "invalid_display_name")?;
+                validate_display_name(s)?;
                 put(&mut m, "display_name", s);
                 let b = bin(&mut m, v, "agreement_public_key", Some(32))?;
                 crate::crypto::validate_agreement_key(&b)
@@ -291,7 +332,7 @@ pub fn normalize(kind: &str, v: &Value) -> Result<Value> {
                 };
                 let s = string(v, k)?;
                 if !hex(s, 64) {
-                    return Err(err("invalid_binding_hash"));
+                    return Err(err(binding_hash_reason(k)));
                 }
                 put(&mut m, k, s);
                 bin(&mut m, v, "key_confirmation", Some(32))?;
@@ -318,7 +359,7 @@ pub fn normalize(kind: &str, v: &Value) -> Result<Value> {
             };
             let s = string(v, k)?;
             if !hex(s, 64) {
-                return Err(err("invalid_binding_hash"));
+                return Err(err(binding_hash_reason(k)));
             }
             put(&mut m, k, s);
             sized(
@@ -336,7 +377,8 @@ pub fn normalize(kind: &str, v: &Value) -> Result<Value> {
                 "invalid_pq_signing_key",
             )?;
             if kind == "connect_accept_carrier" {
-                sized(&mut m, v, "kem_public_key", 1216, "invalid_kem_public_key")?;
+                let kem = sized(&mut m, v, "kem_public_key", 1216, "invalid_kem_public_key")?;
+                crate::pq::validate_xwing_public_key(&kem)?;
             } else {
                 sized(&mut m, v, "kem_ciphertext", 1120, "invalid_kem_ciphertext")?;
             }

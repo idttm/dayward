@@ -198,7 +198,7 @@ unauthenticated/unrelated decline junk does not veto a real pair.
 
 `dayward-conformance` has the same contract as the other ports' gates: the vectors
 directory comes from its argument or `DAYWARD_VECTORS`; it requires the fifteen wire 0.2
-sets (330 cases, including `pair_secret`, `pq_carrier` and `pq_keys`), each non-empty with unique case names, and no unknown set; it compares
+sets (342 cases, including `pair_secret`, `pq_carrier` and `pq_keys`), each non-empty with unique case names, and no unknown set; it compares
 per-set counts and the framed vectors digest with `Spec/vector_manifest.json`
 (`DAYWARD_VECTOR_MANIFEST` overrides the path); it prints one `DAYWARD_RECEIPT` line
 and exits non-zero unless every case ran and passed. It has only the full profile, so
@@ -209,6 +209,15 @@ and unknown inventories, a missing manifest and a wrong expected output, and che
 `DAYWARD_VECTORS` selects the corpus. `tests/pq.rs` rebuilds X-Wing key generation from an
 independent ML-KEM-768 (`ml-kem`) and SHAKE256 and checks it, and `pq_keys.json`
 (including draft-09 Appendix C vector 1), against `x-wing`.
+
+Two X-Wing input checks are explicit in `pq`, not left to the library (PROTOCOL.md §3.6,
+§8.9): a ciphertext whose X25519 part is one of the seven low-order u-coordinates is
+refused before decapsulating (`decapsulation_failed`; `x-wing` 0.1.1 itself returns a
+shared secret built on the all-zero X25519 output), and every X-Wing public key passes the
+FIPS 203 modulus check at decode and before encapsulating (`invalid_kem_public_key`;
+`x-wing` 0.1.1 also refuses a coefficient of 3329 in `EncapsulationKey::try_from`). A
+sender truncates `display_name` to 256 UTF-8 bytes at an extended grapheme cluster
+boundary (`unicode-segmentation`); a receiver refuses a longer one.
 
 The `Protocol validation` workflow runs formatting, clippy, the tests, the dependency
 audit and this gate. It also runs Rust as one of the six runtimes of the direct matrix:
