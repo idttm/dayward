@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "dayward"
-version = "0.6.0"
+version = "0.7.0"
 
 repositories {
     mavenCentral()
@@ -18,6 +18,10 @@ dependencies {
 
 kotlin {
     jvmToolchain(17)
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 application {

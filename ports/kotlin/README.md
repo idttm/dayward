@@ -1,198 +1,181 @@
 # dayward-kotlin
 
-The Dayward protocol (version 0.1) for Kotlin and the JVM: identities, `pair_id`, compact JWS,
-canonical wire encoding, sealed and signed envelopes, the three-leg connect handshake, one-scan
-pairing, the mailbox address, links, and the relay data types.
+The Dayward protocol for Kotlin and the JVM. **Status: wire 0.2 (Dayward 0.7, hybrid
+post-quantum), port version 0.7.0.** It covers:
 
-There is no HTTP client in this port. It gives you the relay DTOs, input checks, cursor rule and
-error mapping; your application sends the requests.
+* identities and `pair_id`;
+* compact JWS with the composite `DW-MLDSA65-Ed25519-v1` signature;
+* the X-Wing PairSecret;
+* sealed and signed envelopes;
+* the three-leg connect handshake with its PQ carriers;
+* one-scan pairing;
+* the mailbox address, links, and the relay data types.
+
+There is no HTTP client in this port. It gives you the relay DTOs, input checks, cursor rule, error
+mapping and a `CarrierRelay` interface; your application sends the requests.
+
+A 0.6 peer cannot talk to this version. Its five pinned headers are refused as `legacy_protocol`,
+and so is a one-scan QR without `initiator_pq_signing_key_commitment`.
 
 ## Requirements
 
-* JDK 17
-* Gradle (CI uses 8.12.1); Kotlin 2.1.21 comes from the build file
-* One dependency: `org.bouncycastle:bcprov-jdk18on`
+* JDK 17.
+* Gradle 9.9.3 (CI uses 8.12.1 or later). Kotlin 2.1.21 comes from the build file.
+* One dependency: `org.bouncycastle:bcprov-jdk18on` 1.85. It supplies:
+  * ML-DSA-65 (FIPS 204, pure, with context);
+  * X-Wing (draft-connolly-cfrg-xwing-kem-09, `org.bouncycastle.pqc.crypto.xwing`);
+  * Ed25519, X25519, HKDF-SHA-256 and ChaCha20-Poly1305.
 
 ## Install
 
-The library is not published to a registry. Use a checkout of this repository in one of two ways.
+The library is not published to a registry. Use a checkout of this repository in one of two ways:
 
-As a Gradle composite build, in your `settings.gradle.kts`:
+* as a Gradle composite build: add `includeBuild("path/to/dayward/ports/kotlin")` to your `settings.gradle.kts`;
+* or run `gradle publishToMavenLocal` in `ports/kotlin`, with `mavenLocal()` in your build's repositories.
 
-```kotlin
-includeBuild("path/to/dayward/ports/kotlin")
-```
+In both cases, depend on `implementation("dayward:dayward-kotlin:0.7.0")`.
 
-Or from your local Maven repository, after running this in `ports/kotlin` (your build needs
-`mavenLocal()` in its repositories):
+## Identities
 
-```sh
-gradle publishToMavenLocal
-```
-
-In both cases, in your `build.gradle.kts`:
-
-```kotlin
-dependencies {
-    implementation("dayward:dayward-kotlin:0.6.0")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.85") // only if you generate keys with it, as below
-}
-```
-
-## Send a message
-
-Both devices are in one process here for brevity.
+One `PairIdentity` per relationship. Never reuse its keys for another peer.
 
 ```kotlin
 import dayward.*
-import java.security.SecureRandom
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
-import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
+import dayward.internal.Instant
 
-// One identity per relationship: never reuse these keys for another peer.
-val rng = SecureRandom()
-val aliceSign = Ed25519PrivateKeyParameters(rng)
-val aliceAgree = X25519PrivateKeyParameters(rng)
-val bobSign = Ed25519PrivateKeyParameters(rng)
-val bobAgree = X25519PrivateKeyParameters(rng)
-
-val aliceSignPub = aliceSign.generatePublicKey().encoded
-val aliceAgreePub = aliceAgree.generatePublicKey().encoded
-val bobAgreePub = bobAgree.generatePublicKey().encoded
-val aliceDid = encodeDidKey(aliceSignPub)
-val bobDid = encodeDidKey(bobSign.generatePublicKey().encoded)
-
-// Both sides derive the same pairId and the same mailbox address.
-val pairId = derivePairId(aliceDid, bobDid)
-val mailbox = deriveMailboxAddress(aliceAgree.encoded, bobAgreePub, pairId)
-
-// Alice seals and signs. The relay body is the JSON object {"jws":"..."}.
-val signed = sealSignedEnvelope(
-    "hello".toByteArray(), aliceSign.encoded, aliceAgree.encoded, bobAgreePub,
-    aliceDid, bobDid, pairId,
-)
-val body = signed.toCanonicalBytes().toString(Charsets.UTF_8)
-
-// Bob opens, with the keys from his own record of the pair.
-val received = SignedEnvelope.fromCanonicalBytes(body.toByteArray())
-val (_, plaintext) = openSignedEnvelope(
-    received, aliceSignPub, bobAgree.encoded, aliceAgreePub, pairId, expectedRecipientDid = bobDid,
-)
+val alice = PairIdentity.generate() // Ed25519, X25519, ML-DSA-65 seed, X-Wing seed (32 bytes each)
+alice.did                           // did:key of the Ed25519 key
+alice.pqSigningPublicKey            // 1952 bytes
+alice.kemPublicKey                  // 1216 bytes
+alice.pqSigningKeyCommitment        // SHA-256 of the ML-DSA-65 key, sent on leg 1 and in the QR
 ```
 
-Use `mailbox` as the mailbox id of an active pair's relay calls, for example
-`https://relay.example.com/pair/<mailbox>/messages`; there is no public relay. Never use the bare
-`pairId` there: anyone who saw both DIDs can compute it (`Spec/TRANSPORT.md` §13.11). The `pairId`
-stays the envelope's `pair_id` and the dedupe key, and the one-scan deposit mailbox keeps its own id.
-
-Four rules that are easy to drop:
-
-* `peerSigningPublicKey` and `senderAgreementPublicKey` for `openSignedEnvelope` come from your own
-  stored record of the pair, never from the message you are opening.
-* Pass `expectedRecipientDid`.
-* `RoleSlots` is keyed by initiator and responder, not by who sent the leg.
-* Deduplicate on `(pair_id, header.message_id)` before any side effect. The envelope layer has no
-  replay protection: the same envelope delivered twice verifies twice.
+Persist the four 32-byte seeds and rebuild the identity with
+`PairIdentity(signing, agreement, pqSigningSeed, kemSeed)`.
 
 ## Connect two peers
 
-Three signed legs, each carried by a person: a link pasted into a chat, or a scanned code. With the
-keys above:
+There are three Ed25519-signed legs, each carried by a person: a link pasted into a chat, or a
+scanned code. The post-quantum material rides two composite-signed carriers through the relay
+(`Spec/TRANSPORT.md` §13.12).
+
+`ConnectFlow` runs every check of `Spec/PROTOCOL.md` §8.6 and §8.10 and returns nothing unless all
+of them, key confirmation included, passed.
 
 ```kotlin
-import dayward.internal.Instant
+val relay: CarrierRelay = InMemoryCarrierRelay()   // your relay client in production
+val host = "share.example.com"                     // your own link host, pinned in your app
 
-val host = "share.example.com" // your own link host, pinned in your app
-val sessionId = java.util.UUID.randomUUID().toString()
+// Leg 1 (Alice).
+val request = ConnectFlow.makeRequest(alice, "Alice", Instant.now(), sessionId)
+val link1 = request.link(host)                     // persist `request` until leg 2
 
-// Leg 1: Alice makes a request and sends the link by hand.
-val request = ConnectRequest("Alice", aliceDid, aliceAgreePub, Instant.now(), sessionId)
-val signedRequest = signConnectRequest(request, aliceSign.encoded)
-val link1 = buildConnectLink(LinkKind.CONNECT_REQUEST, sessionId, signedRequest.toCanonicalBytes(), host)
-
-// Bob verifies it, then asks his user. Nothing is stored before the user agrees.
+// Leg 2 (Bob), after his user agreed. POST the carrier BEFORE sharing the link.
 val leg1 = parseLink(link1, host, LinkKind.CONNECT_REQUEST).decodePayload() as SignedConnectLeg
-val peer = verifyConnectRequestPossession(leg1.jws)
-checkFreshness(peer.sentAt, Instant.now())
+val accept = ConnectFlow.makeAccept(leg1.jws, bob, "Bob", Instant.now(), pathSessionId = sessionId, now = Instant.now())
+accept.carrier.post(relay)
+val link2 = accept.link(host)                      // persist `accept` until leg 3
 
-// Leg 2: Bob accepts, bound to leg 1 and proving his agreement key.
-val requestHash = compactJwsHash(leg1.jws)
-val slots = RoleSlots(peer.signingDid, peer.agreementPublicKey, bobDid, bobAgreePub)
-val tag = confirmationTag(
-    ConfirmationLeg.ACCEPT, peer.sessionId, requestHash, slots, bobAgree.encoded, peer.agreementPublicKey,
-)
-val accept = ConnectAccept("Bob", bobDid, bobAgreePub, Instant.now(), peer.sessionId, requestHash, tag)
-val link2 = buildConnectLink(
-    LinkKind.CONNECT_ACCEPT, peer.sessionId, signConnectAccept(accept, bobSign.encoded).toCanonicalBytes(), host,
-)
+// Leg 3 (Alice). POST the carrier and persist the link BEFORE activating ack.pair.
+val leg2 = parseLink(link2, host, LinkKind.CONNECT_ACCEPT).decodePayload() as SignedConnectLeg
+val ack = ConnectFlow.makeAck(request, leg2.jws, relay.list(accept.accept.pqCarrierMailboxAddress), alice, sessionId, Instant.now())
+ack.carrier.post(relay)
+val alicePair = ack.pair
+
+// Bob completes.
+val leg3 = parseLink(ack.link(host), host, LinkKind.CONNECT_ACK).decodePayload() as SignedConnectLeg
+val bobPair = ConnectFlow.completeAsResponder(accept, leg3.jws, relay.list(ack.ack.pqCarrierMailboxAddress), bob, sessionId)
 ```
 
-Alice answers with leg 3 (`verifyConnectAcceptPossession`, `verifyConfirmationTag`, then
-`ConnectAck` and `signConnectAck`), and Bob checks it with `verifyConnectAck` against the DID he
-recorded at leg 1. `runConnectFlowRegression` in
-`src/main/kotlin/dayward/conformance/SecurityRegressions.kt` runs all three legs. The order of the
-checks, the stored state and what each failure means are in `Spec/PROTOCOL.md` §8.6.
+The legs stay at or under 1536 UTF-8 bytes; `buildConnectLink` refuses a longer one with
+`link_too_long`. `decodePayload()` returns an **unverified** leg. Use only what `ConnectFlow` or a
+`verifyConnect...` function returns.
 
-`decodePayload()` returns an **unverified** leg: the purpose header and the `session_id` binding are
-checked, the signature is not. Use only the value that one of the `verifyConnect...` functions
-returns. A verified leg proves control of the DID it advertises, not that the DID belongs to the
-person you meant.
+## One-scan pairing
 
-For one-scan pairing see `OneScan.kt` and [the ports overview](../README.md). Two values there are not
-proven by `OneScanFirstContact.open`: `senderAgreementPublicKey` is unsigned, so take the peer's key
-from `responder_agreement_public_key` in the opened deposit and reject the deposit when the two
-differ, or when its `responder_did` is not the DID that `open` returned.
+The shower is the initiator and the scanner the responder. Locking, the lock receipt, the
+CheckCode, declines and expiry stay with the application (`Spec/SECURITY.md` §15.4).
+
+```kotlin
+val shown = OneScanFlow.makeInvite(alice, "Alice", sessionId, expiresAt)     // shown.qrText is the QR
+val scanned = OneScanFlow.scan(shown.qrText)
+val deposit = OneScanFlow.makeDeposit(scanned, bob, "Bob")                     // relay body: deposit.toCanonicalBytes()
+val opened = OneScanFlow.openDeposit(shown, alice, depositBody)
+val (confirm, alicePair) = OneScanFlow.makeConfirm(shown, alice, opened)
+val bobPair = OneScanFlow.openConfirm(scanned, bob, deposit.depositBindingHash(), confirmBody)
+```
+
+The scanner checks the shower's ML-DSA-65 key against the QR commitment before anything else
+(`pq_signing_key_commitment_mismatch`). Every later message goes through
+`OneScanFirstContact.openPinned` (`pinned_pq_signing_key_mismatch`).
+
+## Send a message
+
+An `EstablishedPair` holds the peer's pinned keys, the PairSecret, the `pairId` and the relay
+`mailboxAddress`.
+
+```kotlin
+val signed = sealSignedEnvelope("hello".toByteArray(), alice, alicePair.pairSecret, bob.did, alicePair.pairId)
+val (_, plaintext) = openSignedEnvelope(signed, bobPair.peer.verifyingKey, bobPair.pairSecret, bobPair.pairId, expectedRecipientDid = bob.did)
+```
+
+Rules that are easy to drop:
+
+* Use `mailboxAddress` as the relay mailbox id, never the bare `pairId` (`Spec/TRANSPORT.md` §13.11).
+* The peer's keys come from your own stored pair, never from the message you are opening. Pass
+  `expectedRecipientDid`.
+* Persist the PairSecret like a private key. It is the only envelope key of wire 0.2.
+* Deduplicate on `(pair_id, header.message_id)` before any side effect. The envelope layer has no
+  replay protection.
 
 ## API map
 
 ```
 src/main/kotlin/dayward/
-  DidKey.kt          did:key encode and decode, Ed25519 canonicality and small-order checks
-  PairId.kt          pairId derivation
-  MailboxAddress.kt  the secret long-term mailbox address of an active pair
-  Jws.kt             compact JWS, five pinned headers, Ed25519
-  Wire.kt            ProtocolMessage, header, the nine body types, SealedEnvelope, SignedEnvelope
-  Connect.kt         connect request, accept and ack: sign and verify
-  Envelope.kt        X25519, HKDF, ChaCha20-Poly1305: seal and open
-  KeyConfirmation.kt rdv-kc-v1 transcript, key and tag, role slots
-  OneScan.kt         one-scan messages, QR code, check code, first-contact envelope
-  Links.kt           /i/ and /connect links, fragment caps, freshness
-  Relay.kt           relay DTOs, preflight, cursor, error mapping (no HTTP client)
-  internal/          base58btc, base64, canonical JSON, timestamps, text checks
-  conformance/       the conformance gate and the security regressions
-  interop/           a line-based adapter for the cross-language tests
+  Pq.kt              ML-DSA-65, X-Wing, the composite signature and its verifying key
+  Identity.kt        PairIdentity, PairPublicIdentity
+  PairSecret.kt      PairSecret derivation, the one-scan and connect transcripts
+  Jws.kt             compact JWS, seven pinned headers, legacy refusal
+  Connect.kt         connect legs and carriers: sign and verify
+  Carrier.kt         carrier mailbox, selection by hash, carrier checks, CarrierRelay
+  ConnectFlow.kt     the connect handshake end to end
+  OneScan.kt         one-scan messages, QR, OneScanFlow, first-contact envelope
+  Envelope.kt        envelope key, ChaCha20-Poly1305, seal and open
+  KeyConfirmation.kt key-confirmation tags (X25519 legs and PairSecret legs), role slots
+  MailboxAddress.kt  the secret long-term mailbox address
+  DidKey.kt, PairId.kt, Wire.kt, Links.kt, Relay.kt, internal/, conformance/, interop/
 ```
 
 Protocol failures are thrown as `DaywardError`, whose `code` is the reason string of the vectors.
-Errors on your own arguments may be ordinary JVM exceptions.
 
-`LINK_HOST` is the host the conformance vectors use. Pass your own host to `parseLink`,
-`buildInviteLink` and `buildConnectLink`. The scheme and the host are case-sensitive, and whitespace
-is refused: your application trims pasted text before it calls `parseLink`.
-
-A mailbox row is untrusted: skip a row whose body does not decode and go on with the next one.
-
-Not implemented, and left to the application: connect state and its storage, the dedupe store,
-negotiation rounds and finalize binding, mandates, consent screens, and relay retries and paging.
-
-## Conformance
+## Tests and conformance
 
 ```sh
-gradle --no-daemon installDist
-java -cp "build/install/dayward-kotlin/lib/*" dayward.conformance.MainKt ../../Spec/vectors
+gradle --no-daemon test installDist
+java -cp "build/install/dayward-kotlin/lib/*" dayward.conformance.MainKt   # defaults to ../../Spec/vectors; DAYWARD_VECTORS overrides
 ```
 
-The gate first runs the security regressions, then every case of the twelve shared vector sets
-(286 cases), and compares each set's case count and the vectors digest with
-`Spec/vector_manifest.json`. A failed, missing, duplicate or skipped case fails the gate. CI runs
-these commands. A passing gate covers this library, not an application built on it. See
-[docs/CONFORMANCE.md](../../docs/CONFORMANCE.md).
+The unit tests in `src/test/kotlin` cover:
+
+* the composite signature, which needs both halves;
+* legacy refusal;
+* the PairSecret known answer;
+* the connect flow through an in-memory relay, with its failure gates;
+* one-scan with the QR commitment;
+* link sizes;
+* the low-order X-Wing ciphertext.
+
+The gate runs the security regressions, then all fifteen shared vector sets (330 cases). It then
+checks the case counts and the vectors digest against `Spec/vector_manifest.json`.
 
 ## Choices the specification leaves open
 
-Some reject vectors carry an advisory reason. On those this port may answer with its own code: a
-proposal title refused for its text is `invalid_title`, and a `sent_at` that names a day which does
-not exist is `invalid_timestamp`. The verdict, reject, is the same everywhere.
+* A key-confirmation failure inside the connect flow is `tag_mismatch`. On the one-scan receipt leg
+  it is `key_confirmation_mismatch`.
+* An X-Wing ciphertext whose X25519 part gives an all-zero shared secret is `decapsulation_failed`.
+  BouncyCastle refuses it rather than deriving a secret.
+* A proposal title refused for its text is `invalid_title`. A `sent_at` naming a day that does not
+  exist is `invalid_timestamp`. Both are advisory reasons, and the verdict is the same.
 
 ## License
 
