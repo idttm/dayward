@@ -1,10 +1,11 @@
 use dayward::{
     connect::*,
     crypto::*,
-    transport::{build_link, parse_untrusted_link, LinkKind, LinkPolicy},
+    pq,
+    transport::{build_link, parse_untrusted_link, LinkKind, LinkPolicy, MAX_CONNECT_LINK_BYTES},
     wire, Error, Result,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 const SID: &str = "6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60";
 const NOW: i64 = 1793534400;
@@ -42,16 +43,29 @@ impl SessionStore for Store {
 fn policy() -> LinkPolicy {
     LinkPolicy::new(&["example.com"]).unwrap()
 }
-fn pending() -> (PairIdentity, PairIdentity, Store, Store, String) {
+fn verified_request(link: &str) -> VerifiedRequest {
+    VerifiedRequest::from_link(link, LinkKind::ConnectRequest, &policy(), NOW).unwrap()
+}
+struct Pending {
+    a: PairIdentity,
+    b: PairIdentity,
+    sa: Store,
+    sb: Store,
+    relay: MemoryCarrierRelay,
+    accept: String,
+}
+fn pending() -> Pending {
     let a = PairIdentity::generate().unwrap();
     let b = PairIdentity::generate().unwrap();
     let mut sa = Store::default();
     let mut sb = Store::default();
+    let mut relay = MemoryCarrierRelay::new();
     let req = begin(&mut sa, &a, SID, "Alice", NOW, &policy()).unwrap();
-    let verified = VerifiedRequest::from_link(&req, &policy(), NOW).unwrap();
-    assert_eq!(verified.display_name(), "Alice");
+    let verified = verified_request(&req);
+    assert_eq!(verified.display_name(), Some("Alice"));
     let accept = accept_request(
         &mut sb,
+        &mut relay,
         &b,
         verified,
         "Bob",
@@ -60,33 +74,67 @@ fn pending() -> (PairIdentity, PairIdentity, Store, Store, String) {
         HumanApproval::after_affirmative_action(),
     )
     .unwrap();
-    (a, b, sa, sb, accept)
+    Pending {
+        a,
+        b,
+        sa,
+        sb,
+        relay,
+        accept,
+    }
+}
+fn carrier_mailbox_of(link: &str, kind: LinkKind) -> String {
+    let leg = VerifiedLeg::from_link(link, kind, &policy(), NOW).unwrap();
+    let cap = base64_std(leg.value()["pq_carrier_capability"].as_str().unwrap());
+    pq::carrier_mailbox(&cap).unwrap()
+}
+fn base64_std(s: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(s).unwrap()
 }
 #[test]
-fn complete_handshake_encrypted_exchange_and_replay() {
-    let (a, b, mut sa, mut sb, accept) = pending();
+fn complete_handshake_over_carriers_then_pair_secret_traffic_and_replay() {
+    let Pending {
+        a,
+        b,
+        mut sa,
+        mut sb,
+        mut relay,
+        accept,
+    } = pending();
     assert!(sa.rows[SID].active_pair_id().is_err());
     assert!(sb.rows[SID].active_pair_id().is_err());
-    let ack = receive_accept(&mut sa, &a, &accept, NOW, &policy()).unwrap();
+    let ack = receive_accept(&mut sa, &mut relay, &a, &accept, NOW, &policy()).unwrap();
     assert_eq!(sa.rows[SID].phase(), Phase::Active);
     assert_eq!(sa.rows[SID].outbound_link(), ack);
     assert!(sb.rows[SID].active_pair_id().is_err());
     let a_active = sa.rows[SID].clone();
-    assert!(receive_accept(&mut sa, &a, &accept, NOW, &policy()).is_err());
+    assert!(receive_accept(&mut sa, &mut relay, &a, &accept, NOW, &policy()).is_err());
     assert!(sa.rows[SID] == a_active);
-    receive_ack(&mut sb, &b, &ack, NOW, &policy()).unwrap();
+    receive_ack(&mut sb, &mut relay, &b, &ack, NOW, &policy()).unwrap();
     let b_active = sb.rows[SID].clone();
-    assert!(receive_ack(&mut sb, &b, &ack, NOW, &policy()).is_err());
+    assert!(receive_ack(&mut sb, &mut relay, &b, &ack, NOW, &policy()).is_err());
     assert!(sb.rows[SID] == b_active);
+    let (ra, rb) = (&sa.rows[SID], &sb.rows[SID]);
+    assert_eq!(ra.active_pair_id().unwrap(), rb.active_pair_id().unwrap());
+    // Both sides hold the same hybrid secret and mailbox, and each pinned the other's key.
+    assert_eq!(ra.pair_secret().unwrap(), rb.pair_secret().unwrap());
+    assert_eq!(ra.mailbox_address().unwrap(), rb.mailbox_address().unwrap());
     assert_eq!(
-        sa.rows[SID].active_pair_id().unwrap(),
-        sb.rows[SID].active_pair_id().unwrap()
+        ra.peer_pq_signing_key().unwrap(),
+        b.pq_signing_public().as_slice()
     );
-    let pair = sa.rows[SID].active_pair_id().unwrap();
+    assert_eq!(
+        rb.peer_pq_signing_key().unwrap(),
+        a.pq_signing_public().as_slice()
+    );
+    let pair = ra.active_pair_id().unwrap();
+    let secret_a = ra.pair_secret().unwrap();
+    let secret_b = rb.pair_secret().unwrap();
     let message = seal_signed(
         &a,
-        sa.rows[SID].peer_did().unwrap(),
-        sa.rows[SID].peer_agreement_key().unwrap(),
+        ra.peer_did().unwrap(),
+        KeySource::PairSecret(&secret_a),
         pair,
         b"hello Bob",
     )
@@ -94,10 +142,10 @@ fn complete_handshake_encrypted_exchange_and_replay() {
     assert_eq!(
         open_signed(
             &message,
-            &did_decode(sb.rows[SID].peer_did().unwrap()).unwrap(),
-            b.agreement_secret(),
-            sb.rows[SID].peer_agreement_key().unwrap(),
-            sb.rows[SID].active_pair_id().unwrap(),
+            &did_decode(rb.peer_did().unwrap()).unwrap(),
+            rb.peer_pq_signing_key().unwrap(),
+            KeySource::PairSecret(&secret_b),
+            rb.active_pair_id().unwrap(),
             &b.did().unwrap()
         )
         .unwrap(),
@@ -106,7 +154,7 @@ fn complete_handshake_encrypted_exchange_and_replay() {
     let reply = seal_signed(
         &b,
         &a.did().unwrap(),
-        &a.agreement_public(),
+        KeySource::PairSecret(&secret_b),
         pair,
         b"hello Alice",
     )
@@ -115,8 +163,8 @@ fn complete_handshake_encrypted_exchange_and_replay() {
         open_signed(
             &reply,
             &b.signing_public(),
-            a.agreement_secret(),
-            &b.agreement_public(),
+            ra.peer_pq_signing_key().unwrap(),
+            KeySource::PairSecret(&secret_a),
             pair,
             &a.did().unwrap()
         )
@@ -124,31 +172,80 @@ fn complete_handshake_encrypted_exchange_and_replay() {
         b"hello Alice"
     );
 }
+#[test]
+fn links_stay_small_and_hold_no_post_quantum_material() {
+    for name in ["A", &"x".repeat(256)] {
+        let a = PairIdentity::generate().unwrap();
+        let b = PairIdentity::generate().unwrap();
+        let (mut sa, mut sb, mut relay) = (
+            Store::default(),
+            Store::default(),
+            MemoryCarrierRelay::new(),
+        );
+        let req = begin(&mut sa, &a, SID, name, NOW, &policy()).unwrap();
+        let accept = accept_request(
+            &mut sb,
+            &mut relay,
+            &b,
+            verified_request(&req),
+            name,
+            NOW,
+            &policy(),
+            HumanApproval::after_affirmative_action(),
+        )
+        .unwrap();
+        let ack = receive_accept(&mut sa, &mut relay, &a, &accept, NOW, &policy()).unwrap();
+        receive_ack(&mut sb, &mut relay, &b, &ack, NOW, &policy()).unwrap();
+        for link in [&req, &accept, &ack] {
+            assert!(link.len() <= MAX_CONNECT_LINK_BYTES, "{} bytes", link.len());
+            assert!(link.contains("#j="));
+        }
+        // Carriers hold the PQ material, links only commitments and hashes.
+        let mailbox = carrier_mailbox_of(&accept, LinkKind::ConnectAccept);
+        let carrier = &relay.fetch(&mailbox).unwrap()[0];
+        assert!(carrier.len() > 3000 && carrier.len() <= pq::MAX_CARRIER_BYTES);
+    }
+    // A link over the cap is refused when it is built, never shared.
+    let a = PairIdentity::generate().unwrap();
+    let mut sa = Store::default();
+    match begin(&mut sa, &a, SID, &"\u{20ac}".repeat(256), NOW, &policy()) {
+        Ok(link) => assert!(link.len() <= MAX_CONNECT_LINK_BYTES),
+        Err(e) => assert_eq!(e.0, "link_too_long"),
+    }
+}
 fn mutate_signed(
     link: &str,
     kind: LinkKind,
     purpose: Purpose,
     signer: &PairIdentity,
     field: &str,
-    value: serde_json::Value,
+    value: Value,
 ) -> String {
     let parsed = parse_untrusted_link(link, kind, &policy()).unwrap();
-    let jws = parsed.payload["jws"].as_str().unwrap();
+    let jws = parsed.jws().unwrap();
     let mut body =
-        wire::parse_json(&jws_verify(purpose, jws, &signer.signing_public()).unwrap()).unwrap();
+        wire::parse_json(&jws_verify(purpose, jws, &signer.signing_public(), None).unwrap())
+            .unwrap();
     body[field] = value;
-    let forged = jws_sign(
-        purpose,
-        &wire::canonical_json(&body).unwrap(),
-        signer.signing_secret(),
-    )
-    .unwrap();
-    build_link(kind, SID, &json!({"jws":forged}), &policy()).unwrap()
+    let forged = jws_sign(purpose, &wire::canonical_json(&body).unwrap(), signer).unwrap();
+    build_link(kind, SID, &Value::String(forged), &policy()).unwrap()
 }
 #[test]
-fn tampered_confirmation_and_binding_leave_pending_row_untouched() {
-    let (a, b, mut sa, _sb, accept) = pending();
+fn tampered_accept_and_missing_or_wrong_carrier_leave_pending_row_untouched() {
+    let Pending {
+        a,
+        b,
+        mut sa,
+        mut relay,
+        accept,
+        ..
+    } = pending();
     let before = sa.rows[SID].clone();
+    let refused = |sa: &mut Store, relay: &mut MemoryCarrierRelay, link: &str| {
+        receive_accept(sa, relay, &a, link, NOW, &policy())
+            .unwrap_err()
+            .0
+    };
     let forged = mutate_signed(
         &accept,
         LinkKind::ConnectAccept,
@@ -157,7 +254,7 @@ fn tampered_confirmation_and_binding_leave_pending_row_untouched() {
         "key_confirmation",
         json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
     );
-    assert!(receive_accept(&mut sa, &a, &forged, NOW, &policy()).is_err());
+    assert_eq!(refused(&mut sa, &mut relay, &forged), "tag_mismatch");
     assert!(sa.rows[SID] == before);
     let forged = mutate_signed(
         &accept,
@@ -168,23 +265,85 @@ fn tampered_confirmation_and_binding_leave_pending_row_untouched() {
         json!("f".repeat(64)),
     );
     assert_eq!(
-        receive_accept(&mut sa, &a, &forged, NOW, &policy())
-            .unwrap_err()
-            .0,
+        refused(&mut sa, &mut relay, &forged),
         "request_hash_mismatch"
     );
     assert!(sa.rows[SID] == before);
+    // The link names a carrier hash: a link pointing at another hash finds no carrier.
+    let forged = mutate_signed(
+        &accept,
+        LinkKind::ConnectAccept,
+        Purpose::ConnectAccept,
+        &b,
+        "pq_carrier_hash",
+        json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+    );
+    assert_eq!(
+        refused(&mut sa, &mut relay, &forged),
+        "carrier_hash_mismatch"
+    );
+    assert!(sa.rows[SID] == before);
+    // Carrier gone from the relay; then junk appended by someone holding the link.
+    let mailbox = carrier_mailbox_of(&accept, LinkKind::ConnectAccept);
+    let genuine = relay.fetch(&mailbox).unwrap();
+    relay.clear(&mailbox);
+    assert_eq!(refused(&mut sa, &mut relay, &accept), "carrier_missing");
+    relay.append(&mailbox, "junk", "not a carrier");
+    assert_eq!(
+        refused(&mut sa, &mut relay, &accept),
+        "carrier_hash_mismatch"
+    );
+    assert!(sa.rows[SID] == before);
+    // The genuine carrier after the junk is still found and the handshake proceeds.
+    relay.append(
+        &mailbox,
+        &pq::carrier_message_id(genuine[0].as_bytes()),
+        &genuine[0],
+    );
+    receive_accept(&mut sa, &mut relay, &a, &accept, NOW, &policy()).unwrap();
 }
 #[test]
-fn ack_tamper_and_wrong_signer_leave_responder_untouched() {
-    let (a, b, mut sa, mut sb, accept) = pending();
-    let ack = receive_accept(&mut sa, &a, &accept, NOW, &policy()).unwrap();
+fn self_connect_is_refused() {
+    let a = PairIdentity::generate().unwrap();
+    let mut sa = Store::default();
+    let mut relay = MemoryCarrierRelay::new();
+    let req = begin(&mut sa, &a, SID, "Alice", NOW, &policy()).unwrap();
+    let mut sa2 = Store::default();
+    assert_eq!(
+        accept_request(
+            &mut sa2,
+            &mut relay,
+            &a,
+            verified_request(&req),
+            "Alice",
+            NOW,
+            &policy(),
+            HumanApproval::after_affirmative_action(),
+        )
+        .unwrap_err()
+        .0,
+        "peer_mismatch"
+    );
+    assert!(sa2.rows.is_empty());
+}
+#[test]
+fn ack_tamper_wrong_signer_and_uncommitted_pq_key_leave_responder_untouched() {
+    let Pending {
+        a,
+        b,
+        mut sa,
+        mut sb,
+        mut relay,
+        accept,
+    } = pending();
+    let ack = receive_accept(&mut sa, &mut relay, &a, &accept, NOW, &policy()).unwrap();
     let before = sb.rows[SID].clone();
-    for (field, value) in [
-        ("accept_hash", json!("f".repeat(64))),
+    for (field, value, reason) in [
+        ("accept_hash", json!("f".repeat(64)), "accept_hash_mismatch"),
         (
             "key_confirmation",
             json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+            "tag_mismatch",
         ),
     ] {
         let forged = mutate_signed(
@@ -195,7 +354,12 @@ fn ack_tamper_and_wrong_signer_leave_responder_untouched() {
             field,
             value,
         );
-        assert!(receive_ack(&mut sb, &b, &forged, NOW, &policy()).is_err());
+        assert_eq!(
+            receive_ack(&mut sb, &mut relay, &b, &forged, NOW, &policy())
+                .unwrap_err()
+                .0,
+            reason
+        );
         assert!(sb.rows[SID] == before);
     }
     let mallory = PairIdentity::generate().unwrap();
@@ -203,8 +367,9 @@ fn ack_tamper_and_wrong_signer_leave_responder_untouched() {
     let mut payload = wire::parse_json(
         &jws_verify(
             Purpose::ConnectAck,
-            parsed.payload["jws"].as_str().unwrap(),
+            parsed.jws().unwrap(),
             &a.signing_public(),
+            None,
         )
         .unwrap(),
     )
@@ -213,25 +378,102 @@ fn ack_tamper_and_wrong_signer_leave_responder_untouched() {
     let jws = jws_sign(
         Purpose::ConnectAck,
         &wire::canonical_json(&payload).unwrap(),
-        mallory.signing_secret(),
+        &mallory,
     )
     .unwrap();
-    let forged = build_link(LinkKind::ConnectAck, SID, &json!({"jws":jws}), &policy()).unwrap();
+    let forged = build_link(LinkKind::ConnectAck, SID, &Value::String(jws), &policy()).unwrap();
     assert_eq!(
-        receive_ack(&mut sb, &b, &forged, NOW, &policy())
+        receive_ack(&mut sb, &mut relay, &b, &forged, NOW, &policy())
             .unwrap_err()
             .0,
-        "peer_signer_mismatch"
+        "peer_mismatch"
     );
     assert!(sb.rows[SID] == before);
 }
 #[test]
+fn leg3_carrier_with_an_uncommitted_ml_dsa_key_is_refused() {
+    // Same Ed25519 and X25519 keys, a different ML-DSA-65 key than leg 1 committed to.
+    let a = PairIdentity::from_secrets([1; 32], [2; 32], [3; 32], [4; 32]);
+    let a_swapped = PairIdentity::from_secrets([1; 32], [2; 32], [33; 32], [4; 32]);
+    let b = PairIdentity::from_secrets([5; 32], [6; 32], [7; 32], [8; 32]);
+    let request = make_request(&a, "Alice", NOW, SID, &policy()).unwrap();
+    let verified = verified_request(&request.link);
+    let accept = make_accept(&verified, &b, "Bob", NOW, &policy()).unwrap();
+    let accept_leg =
+        VerifiedLeg::from_link(&accept.link, LinkKind::ConnectAccept, &policy(), NOW).unwrap();
+    let ack = make_ack(
+        &request.jws,
+        &accept_leg,
+        std::slice::from_ref(&accept.carrier.body),
+        &a_swapped,
+        &policy(),
+    )
+    .unwrap();
+    let ack_leg = VerifiedLeg::from_link(&ack.link, LinkKind::ConnectAck, &policy(), NOW).unwrap();
+    let refused = complete_as_responder(
+        &request.jws,
+        &accept.jws,
+        &ack_leg,
+        std::slice::from_ref(&ack.carrier.body),
+        &b,
+    );
+    assert_eq!(
+        refused.err().unwrap().0,
+        "pq_signing_key_commitment_mismatch"
+    );
+    // The honest initiator completes, and both derive the same PairSecret.
+    let ack = make_ack(
+        &request.jws,
+        &accept_leg,
+        std::slice::from_ref(&accept.carrier.body),
+        &a,
+        &policy(),
+    )
+    .unwrap();
+    let ack_leg = VerifiedLeg::from_link(&ack.link, LinkKind::ConnectAck, &policy(), NOW).unwrap();
+    let pair = complete_as_responder(
+        &request.jws,
+        &accept.jws,
+        &ack_leg,
+        std::slice::from_ref(&ack.carrier.body),
+        &b,
+    )
+    .unwrap();
+    assert_eq!(pair.pair_secret, ack.pair.pair_secret);
+    assert_eq!(pair.peer_pq_signing_key, a.pq_signing_public());
+    assert_eq!(ack.pair.peer_pq_signing_key, b.pq_signing_public());
+    // Another (validly signed) leg-3 carrier is not the one this link's hash names.
+    let other_ack = make_ack(
+        &request.jws,
+        &accept_leg,
+        std::slice::from_ref(&accept.carrier.body),
+        &a,
+        &policy(),
+    )
+    .unwrap();
+    let mixed = complete_as_responder(
+        &request.jws,
+        &accept.jws,
+        &ack_leg,
+        std::slice::from_ref(&other_ack.carrier.body),
+        &b,
+    );
+    assert_eq!(mixed.err().unwrap().0, "carrier_hash_mismatch");
+}
+#[test]
 fn durable_outbox_failure_prevents_activation_and_can_retry() {
-    let (a, b, mut sa, mut sb, accept) = pending();
+    let Pending {
+        a,
+        b,
+        mut sa,
+        mut sb,
+        mut relay,
+        accept,
+    } = pending();
     let before = sa.rows[SID].clone();
     sa.reject_write = true;
     assert_eq!(
-        receive_accept(&mut sa, &a, &accept, NOW, &policy())
+        receive_accept(&mut sa, &mut relay, &a, &accept, NOW, &policy())
             .unwrap_err()
             .0,
         "storage_failed"
@@ -239,19 +481,19 @@ fn durable_outbox_failure_prevents_activation_and_can_retry() {
     assert!(sa.rows[SID] == before);
     assert!(sa.rows[SID].active_pair_id().is_err());
     sa.reject_write = false;
-    let ack = receive_accept(&mut sa, &a, &accept, NOW, &policy()).unwrap();
+    let ack = receive_accept(&mut sa, &mut relay, &a, &accept, NOW, &policy()).unwrap();
     assert_eq!(sa.rows[SID].outbound_link(), ack);
     let before = sb.rows[SID].clone();
     sb.reject_write = true;
     assert_eq!(
-        receive_ack(&mut sb, &b, &ack, NOW, &policy())
+        receive_ack(&mut sb, &mut relay, &b, &ack, NOW, &policy())
             .unwrap_err()
             .0,
         "storage_failed"
     );
     assert!(sb.rows[SID] == before);
     sb.reject_write = false;
-    receive_ack(&mut sb, &b, &ack, NOW, &policy()).unwrap();
+    receive_ack(&mut sb, &mut relay, &b, &ack, NOW, &policy()).unwrap();
 }
 #[test]
 fn wrong_stored_request_binding_rejected_before_confirmation() {
@@ -260,12 +502,14 @@ fn wrong_stored_request_binding_rejected_before_confirmation() {
     let mut sa = Store::default();
     let mut other = Store::default();
     let mut sb = Store::default();
+    let mut relay = MemoryCarrierRelay::new();
     begin(&mut sa, &a, SID, "Alice", NOW, &policy()).unwrap();
     let unrelated = begin(&mut other, &a, SID, "Alice changed request", NOW, &policy()).unwrap();
     let accept = accept_request(
         &mut sb,
+        &mut relay,
         &b,
-        VerifiedRequest::from_link(&unrelated, &policy(), NOW).unwrap(),
+        verified_request(&unrelated),
         "Bob",
         NOW,
         &policy(),
@@ -274,7 +518,7 @@ fn wrong_stored_request_binding_rejected_before_confirmation() {
     .unwrap();
     let before = sa.rows[SID].clone();
     assert_eq!(
-        receive_accept(&mut sa, &a, &accept, NOW, &policy())
+        receive_accept(&mut sa, &mut relay, &a, &accept, NOW, &policy())
             .unwrap_err()
             .0,
         "request_hash_mismatch"
@@ -287,15 +531,16 @@ fn expired_prompt_no_persistence_and_duplicate_insert_no_overwrite() {
     let b = PairIdentity::generate().unwrap();
     let mut sa = Store::default();
     let mut sb = Store::default();
+    let mut relay = MemoryCarrierRelay::new();
     let request = begin(&mut sa, &a, SID, "Alice", NOW, &policy()).unwrap();
     let before = sa.rows[SID].clone();
     assert!(begin(&mut sa, &a, SID, "Other", NOW, &policy()).is_err());
     assert!(sa.rows[SID] == before);
-    let verified = VerifiedRequest::from_link(&request, &policy(), NOW).unwrap();
     assert!(accept_request(
         &mut sb,
+        &mut relay,
         &b,
-        verified,
+        verified_request(&request),
         "Bob",
         NOW + 72 * 3600 + 1,
         &policy(),
@@ -307,13 +552,20 @@ fn expired_prompt_no_persistence_and_duplicate_insert_no_overwrite() {
 
 #[test]
 fn restore_every_phase_and_reject_corruption() {
-    let (a, b, mut sa, mut sb, accept) = pending();
+    let Pending {
+        a,
+        b,
+        mut sa,
+        mut sb,
+        mut relay,
+        accept,
+    } = pending();
     for row in [&sa.rows[SID], &sb.rows[SID]] {
         let bytes = row.to_persisted_bytes().unwrap();
         assert!(Session::from_persisted_bytes(&bytes, &policy()).unwrap() == *row);
     }
-    let ack = receive_accept(&mut sa, &a, &accept, NOW, &policy()).unwrap();
-    receive_ack(&mut sb, &b, &ack, NOW, &policy()).unwrap();
+    let ack = receive_accept(&mut sa, &mut relay, &a, &accept, NOW, &policy()).unwrap();
+    receive_ack(&mut sb, &mut relay, &b, &ack, NOW, &policy()).unwrap();
     for row in [&sa.rows[SID], &sb.rows[SID]] {
         let bytes = row.to_persisted_bytes().unwrap();
         assert!(Session::from_persisted_bytes(&bytes, &policy()).unwrap() == *row);
@@ -323,16 +575,19 @@ fn restore_every_phase_and_reject_corruption() {
             ("own_agreement", json!([1, 2, 3])),
             ("peer_did", json!(row.own_did())),
             ("peer_agreement", json!([1, 2, 3])),
+            ("peer_pq_signing_key", json!([1, 2, 3])),
+            ("pair_secret", json!(vec![0u8; 32])),
+            ("pair_secret", Value::Null),
             ("pair_id", json!("f".repeat(64))),
             ("binding_hash", json!("invalid")),
             ("binding_hash", json!("f".repeat(64))),
             (
                 "outbound_link",
-                json!("https://attacker.invalid/connect/x#p=bogus"),
+                json!("https://attacker.invalid/connect/x#j=bogus"),
             ),
             ("phase", json!("Pending")),
         ] {
-            let mut snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let mut snapshot: Value = serde_json::from_slice(&bytes).unwrap();
             snapshot["session"][field] = value;
             assert!(
                 Session::from_persisted_bytes(&serde_json::to_vec(&snapshot).unwrap(), &policy())
@@ -340,13 +595,13 @@ fn restore_every_phase_and_reject_corruption() {
                 "corruption: {field}"
             );
         }
-        let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        value["storage_version"] = json!(2);
+        let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+        value["storage_version"] = json!(1);
         assert!(
             Session::from_persisted_bytes(&serde_json::to_vec(&value).unwrap(), &policy()).is_err()
         );
         let text = String::from_utf8(bytes).unwrap();
-        let duplicate = text.replacen('{', "{\"storage_version\":1,", 1);
+        let duplicate = text.replacen('{', "{\"storage_version\":2,", 1);
         assert!(Session::from_persisted_bytes(duplicate.as_bytes(), &policy()).is_err());
     }
 }

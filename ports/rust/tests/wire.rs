@@ -30,11 +30,12 @@ fn validation_does_not_trim_or_normalize_unicode() {
 }
 #[test]
 fn version_and_exact_integer_guards() {
-    let h = serde_json::json!({"protocol_version":"0.2","context_id":"c","message_id":"m","sent_at":"2026-08-01T00:00:00Z"});
+    // Dayward 0.6 spoke wire 0.1: now an unsupported version.
+    let h = serde_json::json!({"protocol_version":"0.1","context_id":"c","message_id":"m","sent_at":"2026-08-01T00:00:00Z"});
     // A bare header has no version rule; a message is refused before its intent and
     // body_type are read (MESSAGES.md §9.6).
     let header = messages::normalize("message_header", &h).unwrap();
-    assert_eq!(header["protocol_version"], "0.2");
+    assert_eq!(header["protocol_version"], "0.1");
     let body = serde_json::json!({"text":"hello"});
     for (intent, body_type) in [
         ("thread.message.v1", "tell"),
@@ -46,7 +47,7 @@ fn version_and_exact_integer_guards() {
             serde_json::json!({"intent":intent,"body_type":body_type,"body":body,"header":h});
         let refused = messages::normalize("protocol_message", &message);
         assert_eq!(refused.unwrap_err().0, "unsupported_protocol_version");
-        message["header"]["protocol_version"] = "0.1".into();
+        message["header"]["protocol_version"] = "0.2".into();
         let known = messages::normalize("protocol_message", &message);
         let valid = (intent, body_type) == ("thread.message.v1", "tell");
         assert_eq!(known.is_ok(), valid);
@@ -65,7 +66,7 @@ fn version_and_exact_integer_guards() {
 }
 #[test]
 fn reject_cross_intent_confusion_and_unpair_wrong_mailbox() {
-    let msg = serde_json::json!({"intent":"meet.invite.v1","body_type":"tell","body":{"text":"hello"},"header":{"protocol_version":"0.1","context_id":"c","message_id":"m","sent_at":"2026-08-01T00:00:00Z"}});
+    let msg = serde_json::json!({"intent":"meet.invite.v1","body_type":"tell","body":{"text":"hello"},"header":{"protocol_version":"0.2","context_id":"c","message_id":"m","sent_at":"2026-08-01T00:00:00Z"}});
     assert_eq!(
         messages::normalize("protocol_message", &msg).unwrap_err().0,
         "intent_body_mismatch"
