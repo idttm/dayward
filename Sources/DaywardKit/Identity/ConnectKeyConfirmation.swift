@@ -304,6 +304,21 @@ public enum ConnectConfirmationLeg: Sendable, Equatable {
         case .oneScanReceipt: return "rdv-kc-oslockreceipt-v1"
         }
     }
+
+    /// 0.7: which key a leg's tag is keyed from. The three legs that close
+    /// pairing — `.accept` and `.ack` of the connect handshake and
+    /// `.oneScanClaim` (the one-scan confirm) — are keyed from the pair's
+    /// `PairSecret` (`K_conf = HKDF(PairSecret, "dayward-v2",
+    /// LP(["dayward/kc/v2", session_id]))`), so a verified tag also proves
+    /// both sides derived the same X-Wing secret. The four one-scan
+    /// BOOTSTRAP legs run before any KEM ciphertext exists and stay keyed
+    /// from the X25519 secret alone (`rdv-kc-v1`, unchanged from 0.6).
+    public var usesPairSecret: Bool {
+        switch self {
+        case .accept, .ack, .oneScanClaim: return true
+        case .oneScanDeposit, .checkCode, .oneScanDecline, .oneScanReceipt: return false
+        }
+    }
 }
 
 // MARK: - Errors
@@ -330,6 +345,12 @@ public enum ConnectKeyConfirmationError: Error, Equatable, Sendable {
     /// the resulting secret was all-zero. BOTH paths map here on purpose,
     /// so the two are indistinguishable to a caller.
     case degenerateAgreementKey
+    /// The X25519-keyed `tag`/`verify` was called for a leg that is keyed
+    /// from the `PairSecret` (`ConnectConfirmationLeg.usesPairSecret`).
+    case legRequiresPairSecret
+    /// The `PairSecret`-keyed `tag`/`verify` was called for a one-scan
+    /// bootstrap leg, which is keyed from the X25519 secret alone.
+    case legRequiresAgreementKeys
 }
 
 // MARK: - Transcript
@@ -528,6 +549,7 @@ public enum ConnectKeyConfirmation {
         myAgreementPrivateKey: Curve25519.KeyAgreement.PrivateKey,
         peerAgreementPublicKey: Data
     ) throws -> Data {
+        guard !transcript.leg.usesPairSecret else { throw ConnectKeyConfirmationError.legRequiresPairSecret }
         let key = try confirmationKey(
             myAgreementPrivateKey: myAgreementPrivateKey,
             peerAgreementPublicKey: peerAgreementPublicKey,
@@ -560,6 +582,7 @@ public enum ConnectKeyConfirmation {
         myAgreementPrivateKey: Curve25519.KeyAgreement.PrivateKey,
         peerAgreementPublicKey: Data
     ) throws -> Bool {
+        guard !transcript.leg.usesPairSecret else { throw ConnectKeyConfirmationError.legRequiresPairSecret }
         let key = try confirmationKey(
             myAgreementPrivateKey: myAgreementPrivateKey,
             peerAgreementPublicKey: peerAgreementPublicKey,
@@ -568,6 +591,39 @@ public enum ConnectKeyConfirmation {
         return HMAC<SHA256>.isValidAuthenticationCode(
             tag, authenticating: transcript.encoded(), using: key
         )
+    }
+
+    // MARK: PairSecret-keyed legs (0.7)
+
+    /// The v2 confirmation-key label.
+    static let pairSecretInfoLabel = Data("dayward/kc/v2".utf8)
+
+    /// The tag for a `PairSecret`-keyed leg (`.accept`, `.ack`,
+    /// `.oneScanClaim`): `HMAC-SHA256(K_conf, transcript.encoded())` with
+    /// `K_conf = HKDF-SHA256(PairSecret, salt "dayward-v2",
+    /// info LP(["dayward/kc/v2", session_id]))`.
+    ///
+    /// - Throws: `.legRequiresAgreementKeys` for a bootstrap leg.
+    public static func tag(for transcript: ConnectConfirmationTranscript, pairSecret: PairSecret) throws -> Data {
+        guard transcript.leg.usesPairSecret else { throw ConnectKeyConfirmationError.legRequiresAgreementKeys }
+        let key = confirmationKey(pairSecret: pairSecret, sessionId: transcript.sessionId)
+        return Data(HMAC<SHA256>.authenticationCode(for: transcript.encoded(), using: key))
+    }
+
+    /// Constant-time verification of a `PairSecret`-keyed tag. `false` for a
+    /// wrong tag — including one made under a different `PairSecret`, which
+    /// is what a swapped or garbled KEM ciphertext produces.
+    public static func verify(
+        _ tag: Data, for transcript: ConnectConfirmationTranscript, pairSecret: PairSecret
+    ) throws -> Bool {
+        guard transcript.leg.usesPairSecret else { throw ConnectKeyConfirmationError.legRequiresAgreementKeys }
+        let key = confirmationKey(pairSecret: pairSecret, sessionId: transcript.sessionId)
+        return HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: transcript.encoded(), using: key)
+    }
+
+    /// `K_conf` from a `PairSecret`. `internal` for vectors and KATs.
+    static func confirmationKey(pairSecret: PairSecret, sessionId: String) -> SymmetricKey {
+        pairSecret.subkey(info: lengthPrefixed([pairSecretInfoLabel, Data(sessionId.utf8)]))
     }
 
     /// THE PRODUCTION DERIVATION: X25519 → degenerate-point guard → HKDF.

@@ -29,51 +29,83 @@ import Crypto
 #endif
 
 /// A pair-scoped identity: one signing keypair and one key-agreement
-/// keypair, generated together for a single relationship. See the file
-/// doc for why both exist and why signing can't stand in for agreement.
+/// keypair, generated together for a single relationship, plus (0.7) their
+/// post-quantum siblings: an ML-DSA-65 signing key and an X-Wing
+/// (X25519 + ML-KEM-768) KEM key. See the file doc for why signing can't
+/// stand in for agreement, and `PostQuantum.swift` for the hybrid design.
 public struct PairIdentity: Sendable {
     /// The identity key. Its public half's `did:key` form (via
     /// `DIDKey.encode`) is how this pair-identity is named on the wire.
-    /// Used for `JWS` signing and `MandateSigner`.
+    /// The classical half of every composite signature (`signer`).
     public let signing: Curve25519.Signing.PrivateKey
 
-    /// The transport-crypto key. Used for X25519 ECDH in `Envelope`.
-    /// Never appears in a `did:key` string in this package.
+    /// The transport-crypto key. Its static-static X25519 secret with the
+    /// peer is one of the two inputs to `PairSecret` (and the whole key of
+    /// the one-scan bootstrap envelopes). Never appears in a `did:key`.
     public let agreement: Curve25519.KeyAgreement.PrivateKey
+
+    /// The post-quantum half of every composite signature (`signer`). Its
+    /// public key is advertised during pairing and pinned by the peer.
+    public let pqSigning: MLDSA65.PrivateKey
+
+    /// The X-Wing KEM key. Used once, during pairing, by whichever side
+    /// advertises it (`ConnectRequest.kemPublicKey` /
+    /// `OneScanDeposit.responderKEMPublicKey`); the peer encapsulates to it.
+    public let kem: XWingMLKEM768X25519.PrivateKey
 
     /// Creates a pair identity from existing key material — the path
     /// every test and every restore-from-storage caller uses.
-    public init(signing: Curve25519.Signing.PrivateKey, agreement: Curve25519.KeyAgreement.PrivateKey) {
+    public init(
+        signing: Curve25519.Signing.PrivateKey,
+        agreement: Curve25519.KeyAgreement.PrivateKey,
+        pqSigning: MLDSA65.PrivateKey,
+        kem: XWingMLKEM768X25519.PrivateKey
+    ) {
         self.signing = signing
         self.agreement = agreement
+        self.pqSigning = pqSigning
+        self.kem = kem
     }
 
     /// Generates a brand-new pair identity.
     ///
-    /// RANDOMNESS EXEMPTION: this package sanctions exactly THREE
-    /// ambient-entropy uses, and this is one of them — the others are
-    /// the AEAD nonce `ChaChaPoly.seal` draws inside `Envelope.seal` (see
-    /// that function's doc), and the hedged nonce CryptoKit's Ed25519
-    /// `signature(for:)` draws internally on every call to
-    /// `JWS.signRaw`/`JWS.sign` (see that type's doc — this is CryptoKit's
-    /// own behavior, not something this package invokes explicitly, but
-    /// it is still ambient entropy this package's signing path relies on
-    /// and does not control). Every other value in this package is
+    /// RANDOMNESS EXEMPTION: this package sanctions exactly FIVE
+    /// ambient-entropy uses, and this is one of them. The others are the
+    /// AEAD nonce `ChaChaPoly.seal` draws inside `Envelope.seal` (see that
+    /// function's doc); the hedged nonce CryptoKit's Ed25519
+    /// `signature(for:)` draws internally on every `JWS.sign`; the hedged
+    /// randomness ML-DSA-65 `signature(for:)` draws on every `JWS.sign`
+    /// (FIPS 204's default "hedged" variant — like Ed25519's, CryptoKit's
+    /// own behaviour, not a call this package makes explicitly); and the
+    /// X-Wing encapsulation randomness drawn once per pairing in
+    /// `PairSecret.encapsulate`. Every other value in this package is
     /// caller-injected and deterministic (no `Date()`, no `UUID()`), but
     /// a key that could be predicted or reproduced defeats the point of
-    /// having one: keys MUST come from a CSPRNG. `Curve25519...
-    /// PrivateKey()`'s no-argument initializer draws from CryptoKit's
-    /// secure system RNG. Tests needing reproducible keys use
-    /// `init(signing:agreement:)` with keys built from
-    /// `rawRepresentation`, never this initializer.
-    public init() {
-        self.init(signing: Curve25519.Signing.PrivateKey(), agreement: Curve25519.KeyAgreement.PrivateKey())
+    /// having one: keys MUST come from a CSPRNG. Tests needing reproducible
+    /// keys use `init(signing:agreement:pqSigning:kem:)` with keys built
+    /// from raw/seed representations, never this initializer.
+    ///
+    /// - Throws: only if the platform's ML-DSA / X-Wing key generation
+    ///   throws (an RNG or platform failure).
+    public init() throws {
+        self.init(
+            signing: Curve25519.Signing.PrivateKey(),
+            agreement: Curve25519.KeyAgreement.PrivateKey(),
+            pqSigning: try MLDSA65.PrivateKey(),
+            kem: try XWingMLKEM768X25519.PrivateKey.generate()
+        )
+    }
+
+    /// The composite (Ed25519 + ML-DSA-65) key every signature this
+    /// identity makes goes through.
+    public var signer: CompositeSigningKey {
+        CompositeSigningKey(ed25519: signing, mlDSA65: pqSigning)
     }
 
     /// The public halves of this identity — what gets handed to a peer
     /// (e.g. inside `ConnectRequest`/`ConnectAccept`).
     public var publicIdentity: PairPublicIdentity {
-        PairPublicIdentity(signing: signing.publicKey, agreement: agreement.publicKey)
+        PairPublicIdentity(signing: signing.publicKey, agreement: agreement.publicKey, pqSigning: pqSigning.publicKey)
     }
 
     /// This identity's `did:key` string, derived from `signing`'s public
@@ -82,60 +114,68 @@ public struct PairIdentity: Sendable {
         DIDKey.encode(publicKey: signing.publicKey)
     }
 
+    /// The raw X-Wing public key (1216 bytes) — what this side advertises
+    /// when it is the one the peer encapsulates to.
+    public var kemPublicKey: Data { kem.publicKey.rawRepresentation }
+
+    /// The raw ML-DSA-65 public key (1952 bytes) — advertised in the
+    /// handshake and pinned by the peer.
+    public var pqSigningPublicKey: Data { pqSigning.publicKey.rawRepresentation }
+
     // MARK: - Persistence
 
-    /// `signing`/`agreement`'s raw private-key bytes, packaged together for
-    /// a caller that needs to PERSIST a `PairIdentity` outside this
-    /// package's process: one `PairIdentity` per relationship (see this
-    /// file's header), reconstructed on demand via
-    /// `init(persistedRepresentation:)`.
+    /// The raw private-key bytes of all four keys, packaged together for a
+    /// caller that needs to PERSIST a `PairIdentity` outside this package's
+    /// process, reconstructed on demand via `init(persistedRepresentation:)`.
     ///
-    /// WHY A NAMED TYPE rather than callers reaching for
-    /// `identity.signing.rawRepresentation` /
-    /// `identity.agreement.rawRepresentation` directly (both already
-    /// public CryptoKit properties, so nothing here is NEWLY reachable):
-    /// this groups the two halves that must always travel and be
-    /// restored TOGETHER — a `PairIdentity` reconstructed from only one
-    /// of them is nonsensical — under one name, so a persistence layer
-    /// has exactly one shape to serialize/store/load, not two separately
-    /// named `Data` values a future refactor could mismatch (store
-    /// `signing`'s bytes under `agreement`'s key, or vice versa).
+    /// WHY A NAMED TYPE rather than callers reaching for each key's raw
+    /// bytes directly: the four halves must always travel and be restored
+    /// TOGETHER, under one name, so a persistence layer has exactly one
+    /// shape to serialize/store/load and cannot mismatch them.
     ///
-    /// SENSITIVITY: both halves are RAW PRIVATE KEY MATERIAL — this package
-    /// has no opinion on how a caller stores them beyond "not in the
-    /// clear".
+    /// SENSITIVITY: every field is RAW PRIVATE KEY MATERIAL — this package
+    /// has no opinion on how a caller stores them beyond "not in the clear".
     public struct PersistedRepresentation: Sendable, Equatable {
         /// `signing.rawRepresentation` — 32 raw bytes, Ed25519 seed form.
         public let signingRawRepresentation: Data
         /// `agreement.rawRepresentation` — 32 raw bytes, X25519 scalar form.
         public let agreementRawRepresentation: Data
+        /// `pqSigning.seedRepresentation` — 32 raw bytes, the FIPS 204 seed ξ.
+        public let pqSigningSeedRepresentation: Data
+        /// `kem.seedRepresentation` — 32 raw bytes, the X-Wing seed.
+        public let kemSeedRepresentation: Data
 
-        public init(signingRawRepresentation: Data, agreementRawRepresentation: Data) {
+        public init(
+            signingRawRepresentation: Data,
+            agreementRawRepresentation: Data,
+            pqSigningSeedRepresentation: Data,
+            kemSeedRepresentation: Data
+        ) {
             self.signingRawRepresentation = signingRawRepresentation
             self.agreementRawRepresentation = agreementRawRepresentation
+            self.pqSigningSeedRepresentation = pqSigningSeedRepresentation
+            self.kemSeedRepresentation = kemSeedRepresentation
         }
     }
 
-    /// This identity's `PersistedRepresentation` — the pair of raw
-    /// private-key bytes a caller hands to an at-rest store and later feeds
-    /// back to `init(persistedRepresentation:)` to reconstruct an IDENTICAL
-    /// `PairIdentity` (same `did`, same ability to open envelopes sealed
-    /// for the original — see `IdentityTests`' round-trip coverage).
+    /// This identity's `PersistedRepresentation` — the raw private-key
+    /// bytes a caller hands to an at-rest store and later feeds back to
+    /// `init(persistedRepresentation:)` to reconstruct an IDENTICAL
+    /// `PairIdentity` (same `did`, same ML-DSA and X-Wing public keys).
     public var persistedRepresentation: PersistedRepresentation {
         PersistedRepresentation(
             signingRawRepresentation: signing.rawRepresentation,
-            agreementRawRepresentation: agreement.rawRepresentation
+            agreementRawRepresentation: agreement.rawRepresentation,
+            pqSigningSeedRepresentation: pqSigning.seedRepresentation,
+            kemSeedRepresentation: kem.seedRepresentation
         )
     }
 
     /// Reconstructs a `PairIdentity` from a persisted
     /// `PersistedRepresentation` — the restore half of that round trip.
-    /// Delegates straight to
-    /// `Curve25519.Signing.PrivateKey(rawRepresentation:)` /
-    /// `Curve25519.KeyAgreement.PrivateKey(rawRepresentation:)`, so the
-    /// only way this throws is malformed/wrong-length raw key bytes (both
-    /// CryptoKit initializers require exactly 32 bytes) — a corrupted or
-    /// truncated read, not a validation policy this package invents.
+    /// Throws only for malformed/wrong-length raw key bytes (every key
+    /// requires exactly 32 bytes) — a corrupted or truncated read, not a
+    /// validation policy this package invents.
     public init(persistedRepresentation: PersistedRepresentation) throws {
         self.init(
             signing: try Curve25519.Signing.PrivateKey(
@@ -143,19 +183,47 @@ public struct PairIdentity: Sendable {
             ),
             agreement: try Curve25519.KeyAgreement.PrivateKey(
                 rawRepresentation: persistedRepresentation.agreementRawRepresentation
+            ),
+            pqSigning: try MLDSA65.PrivateKey(
+                seedRepresentation: persistedRepresentation.pqSigningSeedRepresentation, publicKey: nil
+            ),
+            kem: try XWingMLKEM768X25519.PrivateKey(
+                seedRepresentation: persistedRepresentation.kemSeedRepresentation, publicKey: nil
             )
         )
     }
 }
 
-/// The public halves of a `PairIdentity` — what a peer actually receives.
+/// The public halves of a `PairIdentity` — what a peer actually receives
+/// and pins. `pqSigning` arrives in the signed handshake (never in a QR) and
+/// is pinned per pair: every later signature from this peer is verified
+/// against `verifier`, i.e. the DID's Ed25519 key AND this ML-DSA-65 key.
+/// (The X-Wing key is used once, during pairing, and is not part of the
+/// pinned public identity.)
 public struct PairPublicIdentity: Sendable {
     public let signing: Curve25519.Signing.PublicKey
     public let agreement: Curve25519.KeyAgreement.PublicKey
+    public let pqSigning: MLDSA65.PublicKey
 
-    public init(signing: Curve25519.Signing.PublicKey, agreement: Curve25519.KeyAgreement.PublicKey) {
+    public init(
+        signing: Curve25519.Signing.PublicKey,
+        agreement: Curve25519.KeyAgreement.PublicKey,
+        pqSigning: MLDSA65.PublicKey
+    ) {
         self.signing = signing
         self.agreement = agreement
+        self.pqSigning = pqSigning
+    }
+
+    /// Builds a peer's public identity from the raw bytes an application
+    /// stores for it: its DID, its 32-byte agreement key and its pinned
+    /// 1952-byte ML-DSA-65 key.
+    public init(did: String, agreementPublicKey: Data, pqSigningPublicKey: Data) throws {
+        self.init(
+            signing: try DIDKey.decode(did),
+            agreement: try Curve25519.KeyAgreement.PublicKey(rawRepresentation: agreementPublicKey),
+            pqSigning: try CompositeVerifyingKey.parseMLDSA65(pqSigningPublicKey)
+        )
     }
 
     /// This identity's `did:key` string, derived from `signing`. There
@@ -163,6 +231,11 @@ public struct PairPublicIdentity: Sendable {
     /// `Envelope`'s doc for why `agreement` never gets a `did:key` form.
     public var did: String {
         DIDKey.encode(publicKey: signing)
+    }
+
+    /// The composite verifying key for every signature from this peer.
+    public var verifier: CompositeVerifyingKey {
+        CompositeVerifyingKey(ed25519: signing, mlDSA65: pqSigning)
     }
 }
 
@@ -173,6 +246,7 @@ extension PairPublicIdentity: Equatable {
     public static func == (lhs: PairPublicIdentity, rhs: PairPublicIdentity) -> Bool {
         lhs.signing.rawRepresentation == rhs.signing.rawRepresentation
             && lhs.agreement.rawRepresentation == rhs.agreement.rawRepresentation
+            && lhs.pqSigning.rawRepresentation == rhs.pqSigning.rawRepresentation
     }
 }
 

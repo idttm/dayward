@@ -2,9 +2,27 @@
 // DaywardKit
 //
 // JWS compact serialization (RFC 7515) restricted to the single algorithm
-// this package ever uses: EdDSA over Ed25519 (RFC 8037). Every signature
-// DaywardKit produces or checks — `SignedEnvelope`, `MandateSigner`,
-// `SignedConnectRequest`/`SignedConnectAccept` — goes through this file.
+// this package ever uses since 0.7: the COMPOSITE `ML-DSA-65-Ed25519`
+// (naming after draft-ietf-jose-pq-composite-sigs; construction below).
+// Every signature DaywardKit produces or checks — `SignedEnvelope`,
+// `MandateSigner`, `SignedConnectRequest`/`Accept`/`Ack` — goes through
+// this file.
+//
+// COMPOSITE SIGNATURE (Spec/PROTOCOL.md §5.1). With `SI` the RFC 7515 §5.1
+// signing input `ASCII(base64url(header) ‖ '.' ‖ base64url(payload))`:
+//
+//     M'        = LP(["dayward-composite-v1", ed25519_pk, mldsa65_pk, SI])
+//     signature = MLDSA65.sign(M') ‖ Ed25519.sign(M')      (3309 + 64 bytes)
+//
+// Verification requires BOTH halves to verify over the same M'. Binding both
+// public keys into M' means neither half can be re-signed under a
+// substituted key of the other kind (a "key-substitution / stripping"
+// attack): an ML-DSA key swapped in by a forger invalidates the Ed25519 half
+// and vice versa. There is no EdDSA-only path: a JWS whose header says
+// `"alg":"EdDSA"` (0.6 and earlier) is refused at the header check, so no
+// downgrade exists. The construction follows the draft's shape
+// (`mldsa_sig ‖ trad_sig`, one shared message representative) but its M'
+// is Dayward's own and is NOT byte-compatible with the draft's.
 //
 // WIRE CONTRACT (DOMAIN SEPARATION): every signed object in this package
 // signs under a `JWSPurpose`-specific protected header, PINNED FOREVER
@@ -56,11 +74,14 @@ public enum JWSError: Error, Equatable, Sendable {
     /// (domain separation), extra/reordered members, added whitespace, or
     /// the bare `{"alg":"EdDSA"}` fed to a purpose-based `verify`.
     case invalidHeader
-    /// The decoded signature wasn't exactly 64 bytes (Ed25519's fixed
-    /// length). Value = actual length.
+    /// The decoded signature wasn't exactly 3373 bytes (ML-DSA-65's 3309 +
+    /// Ed25519's 64 — `PostQuantumSizes.compositeSignature`). An
+    /// Ed25519-only (64) or ML-DSA-only (3309) signature lands here. Value =
+    /// actual length.
     case invalidSignatureLength(Int)
-    /// Signature didn't verify against the recomputed signing input —
-    /// tampered header/payload, tampered signature, or wrong public key.
+    /// One or both halves of the composite signature didn't verify against
+    /// the recomputed message representative — tampered header/payload,
+    /// tampered signature, or a wrong Ed25519 OR ML-DSA-65 public key.
     case signatureVerificationFailed
 }
 
@@ -107,11 +128,11 @@ public enum JWSPurpose: Sendable, Equatable {
     /// drift.
     var headerJSON: Data {
         switch self {
-        case .envelope: return Data(#"{"alg":"EdDSA","typ":"rdv-env+jws"}"#.utf8)
-        case .mandate: return Data(#"{"alg":"EdDSA","typ":"rdv-mnd+jws"}"#.utf8)
-        case .connectRequest: return Data(#"{"alg":"EdDSA","typ":"rdv-connect-req+jws"}"#.utf8)
-        case .connectAccept: return Data(#"{"alg":"EdDSA","typ":"rdv-connect-acc+jws"}"#.utf8)
-        case .connectAck: return Data(#"{"alg":"EdDSA","typ":"rdv-connect-ack+jws"}"#.utf8)
+        case .envelope: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-env+jws"}"#.utf8)
+        case .mandate: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-mnd+jws"}"#.utf8)
+        case .connectRequest: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-connect-req+jws"}"#.utf8)
+        case .connectAccept: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-connect-acc+jws"}"#.utf8)
+        case .connectAck: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-connect-ack+jws"}"#.utf8)
         }
     }
 }
@@ -127,66 +148,124 @@ public enum JWS {
     /// signing/verification path in this package uses it.
     static let rfc8037BareHeaderJSON = Data(#"{"alg":"EdDSA"}"#.utf8)
 
-    /// Signs `payload` under `purpose`'s pinned header, returning the
-    /// 3-part compact JWS string `base64url(header) + "." +
-    /// base64url(payload) + "." + base64url(signature)`. Signing input is
-    /// `ASCII(base64url(header) || '.' || base64url(payload))` (RFC 7515
-    /// §5.1).
+    /// The `alg` every pinned header carries (draft-ietf-jose-pq-composite-sigs
+    /// naming).
+    public static let compositeAlgorithm = "ML-DSA-65-Ed25519"
+
+    /// The domain-separation label that opens every composite message
+    /// representative M' (see the file doc).
+    static let compositeLabel = Data("dayward-composite-v1".utf8)
+
+    /// Signs `payload` under `purpose`'s pinned header with BOTH halves of
+    /// `key`, returning the 3-part compact JWS string `base64url(header) +
+    /// "." + base64url(payload) + "." + base64url(mldsa65_sig ‖
+    /// ed25519_sig)`. See the file doc for M'.
     ///
-    /// NOT byte-reproducible: CryptoKit's Ed25519 `signature(for:)` is
-    /// deliberately NON-deterministic ("hedged" — it mixes fresh entropy
-    /// into the nonce rather than deriving it purely from (key, message)
-    /// as bare RFC 8032 does), so signing the same payload twice with the
-    /// same key can yield two different, both individually valid,
-    /// signatures. RANDOMNESS EXEMPTION (item 7, entropy honesty): this
-    /// hedged nonce is ONE of exactly THREE sanctioned ambient-entropy
-    /// uses in this package — the others are `PairIdentity`'s key
-    /// generation and the AEAD nonce `ChaChaPoly.seal` draws inside
-    /// `Envelope.seal` (see each type's doc). Unlike those other two,
-    /// this one isn't a call this package makes explicitly — it's
-    /// CryptoKit's OWN internal behavior on every `signature(for:)` call
-    /// — but it's still ambient entropy this package's signing path
-    /// depends on and does not control, so it counts. This is a property
-    /// of CryptoKit's implementation, not a contract this package makes
-    /// — `IdentityTests`'
-    /// `hedgedSigningProducesFiveIndependentlyVerifiableSignatures` signs
-    /// the same payload 5 times and asserts every signature verifies; it
-    /// does NOT assert the 5 signatures differ from each other, because
-    /// hedging makes divergence LIKELY, not something this package can
-    /// treat as contractual. Every signature this produces still verifies
-    /// correctly under RFC 8032 — verification, unlike signing, has no
-    /// randomness to vary. `IdentityTests`' RFC 8037 Appendix A.4
-    /// known-answer test therefore checks `verifyRaw` against the RFC's
-    /// own published signature byte-for-byte, and checks `signRaw` only
-    /// for producing the correct deterministic header/payload segments
-    /// plus a signature that round-trips through `verifyRaw` — not
-    /// full-string equality to the RFC's example, which this package
-    /// cannot reproduce.
+    /// NOT byte-reproducible: both CryptoKit's Ed25519 and its ML-DSA-65
+    /// `signature(for:)` are HEDGED (they mix fresh entropy into the
+    /// signature), so signing the same payload twice yields two different,
+    /// both individually valid, signatures. RANDOMNESS EXEMPTION: these two
+    /// hedged draws are among the sanctioned ambient-entropy uses listed in
+    /// `PairIdentity.init()`'s doc. Verification has no randomness, so the
+    /// vectors for this file are verify-only.
     public static func sign(
-        payload: Data, with privateKey: Curve25519.Signing.PrivateKey, purpose: JWSPurpose
+        payload: Data, with key: CompositeSigningKey, purpose: JWSPurpose
     ) throws -> String {
-        try signRaw(payload: payload, with: privateKey, headerJSON: purpose.headerJSON)
+        try signComposite(payload: payload, with: key, headerJSON: purpose.headerJSON)
     }
 
-    /// Verifies a compact JWS string was produced for `purpose` — ANY other
-    /// header, including a DIFFERENT purpose's pinned header or the bare
+    /// Verifies a compact JWS string was produced for `purpose` by BOTH
+    /// halves of `key` — ANY other header, including a DIFFERENT purpose's
+    /// pinned header, a 0.6 `"alg":"EdDSA"` header or the bare
     /// `{"alg":"EdDSA"}`, is rejected as `.invalidHeader` before signature
-    /// verification is even attempted. This is the domain-separation
-    /// enforcement point — see the file doc.
+    /// verification is even attempted. This is the domain-separation and
+    /// anti-downgrade enforcement point — see the file doc.
     ///
     /// Checks run in order, each a hard stop: part count, no padding
     /// present, header decodes to exactly `purpose`'s pinned bytes,
-    /// payload/signature decode as base64url, signature is 64 bytes,
-    /// signature verifies. The signing input is rebuilt from the COMPACT
-    /// STRING'S OWN header/payload segments (not by re-encoding the
-    /// decoded bytes), so verification checks exactly what was
-    /// transmitted.
+    /// payload/signature decode as base64url, signature is exactly
+    /// 3309 + 64 bytes (so an Ed25519-only or ML-DSA-only signature is
+    /// `.invalidSignatureLength`), then BOTH halves verify over M'
+    /// (`.signatureVerificationFailed` if either does not). The signing
+    /// input is rebuilt from the COMPACT STRING'S OWN header/payload
+    /// segments (not by re-encoding the decoded bytes), so verification
+    /// checks exactly what was transmitted.
     ///
     /// - Throws: `JWSError` — see each case's doc.
     public static func verify(
-        _ compact: String, with publicKey: Curve25519.Signing.PublicKey, purpose: JWSPurpose
+        _ compact: String, with key: CompositeVerifyingKey, purpose: JWSPurpose
     ) throws -> Data {
-        try verifyRaw(compact, with: publicKey, headerJSON: purpose.headerJSON)
+        try verifyComposite(compact, with: key, headerJSON: purpose.headerJSON)
+    }
+
+    /// M' = LP(["dayward-composite-v1", ed25519_pk, mldsa65_pk, SI]).
+    static func compositeMessage(signingInput: Data, key: CompositeVerifyingKey) -> Data {
+        ConnectKeyConfirmation.lengthPrefixed([
+            compositeLabel,
+            key.ed25519.rawRepresentation,
+            key.mlDSA65.rawRepresentation,
+            signingInput
+        ])
+    }
+
+    /// Composite sign over an ARBITRARY protected-header byte string.
+    /// `internal`: production code goes through `sign(payload:with:purpose:)`;
+    /// the vector generator uses this to build wrong-header fixtures.
+    static func signComposite(
+        payload: Data, with key: CompositeSigningKey, headerJSON: Data
+    ) throws -> String {
+        let headerB64 = Base64URL.encode(headerJSON)
+        let payloadB64 = Base64URL.encode(payload)
+        let signingInput = Data("\(headerB64).\(payloadB64)".utf8)
+        let message = compositeMessage(signingInput: signingInput, key: key.publicKey)
+        var signature = try key.mlDSA65.signature(for: message)
+        signature.append(try key.ed25519.signature(for: message))
+        return "\(headerB64).\(payloadB64).\(Base64URL.encode(signature))"
+    }
+
+    /// Composite verify against an ARBITRARY expected header byte string —
+    /// same rationale as `signComposite`.
+    static func verifyComposite(
+        _ compact: String, with key: CompositeVerifyingKey, headerJSON: Data
+    ) throws -> Data {
+        let (headerPart, payloadPart, payloadData, signatureData) = try decodeParts(compact, headerJSON: headerJSON)
+        guard signatureData.count == PostQuantumSizes.compositeSignature else {
+            throw JWSError.invalidSignatureLength(signatureData.count)
+        }
+        let signingInput = Data("\(headerPart).\(payloadPart)".utf8)
+        let message = compositeMessage(signingInput: signingInput, key: key)
+        let mlDSASignature = signatureData.prefix(PostQuantumSizes.mlDSA65Signature)
+        let ed25519Signature = signatureData.suffix(PostQuantumSizes.ed25519Signature)
+        // Both halves are always evaluated; the result is their AND.
+        let mlDSAValid = key.mlDSA65.isValidSignature(mlDSASignature, for: message)
+        let ed25519Valid = key.ed25519.isValidSignature(ed25519Signature, for: message)
+        guard mlDSAValid && ed25519Valid else {
+            throw JWSError.signatureVerificationFailed
+        }
+        return payloadData
+    }
+
+    /// The shared structural steps: part count, padding, header bytes,
+    /// base64url of payload and signature.
+    private static func decodeParts(
+        _ compact: String, headerJSON: Data
+    ) throws -> (header: String, payload: String, payloadData: Data, signature: Data) {
+        let parts = compact.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { throw JWSError.wrongPartCount(parts.count) }
+        let headerPart = String(parts[0])
+        let payloadPart = String(parts[1])
+        let signaturePart = String(parts[2])
+
+        guard !headerPart.contains("="), !payloadPart.contains("="), !signaturePart.contains("=") else {
+            throw JWSError.unexpectedPadding
+        }
+
+        guard let headerData = Base64URL.decode(headerPart) else { throw JWSError.malformedBase64 }
+        guard headerData == headerJSON else { throw JWSError.invalidHeader }
+
+        guard let payloadData = Base64URL.decode(payloadPart) else { throw JWSError.malformedBase64 }
+        guard let signatureData = Base64URL.decode(signaturePart) else { throw JWSError.malformedBase64 }
+        return (headerPart, payloadPart, payloadData, signatureData)
     }
 
     /// Checks ONLY that `compact`'s protected header is byte-for-byte
@@ -226,8 +305,9 @@ public enum JWS {
         guard headerData == purpose.headerJSON else { throw JWSError.invalidHeader }
     }
 
-    /// Low-level sign over an ARBITRARY protected-header byte string —
-    /// bypasses `JWSPurpose` entirely. `internal`, not `public`: this
+    /// Low-level ED25519-ONLY sign over an ARBITRARY protected-header byte
+    /// string — bypasses `JWSPurpose` and the composite construction
+    /// entirely. `internal`, not `public`: this
     /// exists ONLY so `IdentityTests`' RFC 8037 Appendix A.4 known-answer
     /// test (which must reproduce the RFC's own bare `{"alg":"EdDSA"}`
     /// header byte-for-byte — a purpose-tagged header would never match
@@ -250,21 +330,7 @@ public enum JWS {
     static func verifyRaw(
         _ compact: String, with publicKey: Curve25519.Signing.PublicKey, headerJSON: Data
     ) throws -> Data {
-        let parts = compact.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3 else { throw JWSError.wrongPartCount(parts.count) }
-        let headerPart = String(parts[0])
-        let payloadPart = String(parts[1])
-        let signaturePart = String(parts[2])
-
-        guard !headerPart.contains("="), !payloadPart.contains("="), !signaturePart.contains("=") else {
-            throw JWSError.unexpectedPadding
-        }
-
-        guard let headerData = Base64URL.decode(headerPart) else { throw JWSError.malformedBase64 }
-        guard headerData == headerJSON else { throw JWSError.invalidHeader }
-
-        guard let payloadData = Base64URL.decode(payloadPart) else { throw JWSError.malformedBase64 }
-        guard let signatureData = Base64URL.decode(signaturePart) else { throw JWSError.malformedBase64 }
+        let (headerPart, payloadPart, payloadData, signatureData) = try decodeParts(compact, headerJSON: headerJSON)
         guard signatureData.count == 64 else { throw JWSError.invalidSignatureLength(signatureData.count) }
 
         let signingInput = Data("\(headerPart).\(payloadPart)".utf8)

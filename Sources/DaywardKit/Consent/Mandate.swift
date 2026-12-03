@@ -476,7 +476,8 @@ public enum MandateAuthorizationError: Error, Equatable, Sendable {
 public enum MandateAuthorizer {
     private static let redactedPairID = "<redacted>"
 
-    /// Verifies `jws` under `expectedIssuerDID` (via `MandateSigner
+    /// Verifies `jws` under `expectedIssuerDID` and the issuer's pinned
+    /// ML-DSA-65 key `issuerPQSigningPublicKey` (via `MandateSigner
     /// .verify` — signature, `JWSPurpose.mandate`, and issuer agreement
     /// all happen inside that call, in that order), THEN checks the
     /// decoded `Mandate`'s `subjectDID` against `expectedSubjectDID`,
@@ -497,12 +498,15 @@ public enum MandateAuthorizer {
     public static func authorize(
         jws: String,
         expectedIssuerDID: String,
+        issuerPQSigningPublicKey: Data,
         expectedSubjectDID: String,
         pairId: String,
         now: Date,
         crl: MandateRevocationList
     ) throws -> Mandate {
-        let mandate = try MandateSigner.verify(jws, expectedIssuerDID: expectedIssuerDID)
+        let mandate = try MandateSigner.verify(
+            jws, expectedIssuerDID: expectedIssuerDID, issuerPQSigningPublicKey: issuerPQSigningPublicKey
+        )
 
         guard mandate.subjectDID == expectedSubjectDID else {
             throw MandateAuthorizationError.subjectMismatch(expected: expectedSubjectDID, got: mandate.subjectDID)

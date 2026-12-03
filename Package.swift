@@ -19,8 +19,11 @@ import PackageDescription
 let package = Package(
     name: "DaywardKit",
     platforms: [
-        .iOS(.v17),
-        .macOS(.v14)         // No UIKit/iOS-only API is used.
+        // 0.7: CryptoKit's MLDSA65 and XWingMLKEM768X25519 are iOS 26 /
+        // macOS 26 API. The string form keeps the declared Swift 6.0 tools
+        // floor (the `.v26` enum cases need tools 6.2).
+        .iOS("26.0"),
+        .macOS("26.0")       // No UIKit/iOS-only API is used.
     ],
     products: [
         .library(

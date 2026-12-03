@@ -16,9 +16,9 @@
 // id. No message content is exposed — envelopes are sealed — but the
 // pair's availability is.
 //
-// The address below mixes in the pair's X25519 shared secret, which only
-// the two agreement private keys can produce, so an onlooker who knows
-// both DIDs (and both agreement PUBLIC keys) still cannot compute it.
+// The address below is derived from the pair's `PairSecret` (0.7), which
+// only the two devices hold, so an onlooker who knows both DIDs and every
+// public key still cannot compute it.
 
 import Foundation
 #if canImport(CryptoKit)
@@ -35,22 +35,15 @@ public enum MailboxAddressError: Error, Equatable, Sendable {
     /// shape `PairID.derive` produces and `RelayPreflight.validate(pairId:)`
     /// enforces. Checked BEFORE any key agreement.
     case invalidPairId
-    /// The X25519 shared secret was all-zero (or empty), or key agreement
-    /// itself refused the peer key. Both mean the peer agreement key is a
-    /// low-order point, and both are refused before HKDF runs: an address
-    /// derived from a zero secret would be computable by anyone who knows
-    /// the `pairId`, which is exactly what this type exists to prevent.
-    case degenerateAgreementKey
 }
 
 /// The secret relay mailbox address of an active pair (Spec/TRANSPORT.md
 /// §13.11):
 ///
 /// ```
-/// Z       = X25519(myAgreementPrivateKey, peerAgreementPublicKey)
-/// address = lowercase-hex( HKDF-SHA256( IKM  = Z,
-///                                       salt = UTF8("rendezvous-v1"),
-///                                       info = UTF8("dayward/mailbox-address/v1|" ‖ pairId),
+/// address = lowercase-hex( HKDF-SHA256( IKM  = PairSecret,
+///                                       salt = UTF8("dayward-v2"),
+///                                       info = UTF8("dayward/mailbox-address/v2|" ‖ pairId),
 ///                                       L    = 32 ) )
 /// ```
 ///
@@ -67,19 +60,17 @@ public enum MailboxAddressError: Error, Equatable, Sendable {
 /// (`MessageDedupeKey`) and consent all keep the `pairId` exactly as
 /// before. Pairing-time mailboxes keep their own addresses too — the
 /// one-scan deposit mailbox stays `OneScanMailbox.derive(capability:)`,
-/// and anything used before both agreement keys are known cannot use
-/// this derivation at all.
+/// and anything used before the `PairSecret` exists cannot use this
+/// derivation at all.
 ///
-/// SYMMETRIC. X25519 is commutative, so both peers — each with its own
-/// private key and the other's public key — derive the identical address
-/// with no negotiation.
+/// SYMMETRIC. Both peers hold the same `PairSecret`, so both derive the
+/// identical address with no negotiation.
 ///
-/// DOMAIN SEPARATION. The salt is the envelope key's salt (`Envelope`),
-/// on purpose: the two derivations share an extract step and differ only
-/// in `info`. The envelope key's `info` is the bare `pairId`, which is
-/// always 64 hex characters and so can never begin with `dayward/`; this
-/// function refuses any `pairId` of another shape, so no input to it can
-/// collide with an envelope-key derivation over the same shared secret.
+/// DOMAIN SEPARATION. Every v2 subkey of the `PairSecret` shares the salt
+/// `"dayward-v2"` and differs in `info`: the envelope key's `info` is
+/// `LP(["dayward/envelope/v2", pairId])` (it begins with a 4-byte length,
+/// never with `d`), the confirmation key's is `LP(["dayward/kc/v2", ...])`,
+/// and this one is the unprefixed text above, so no two collide.
 ///
 /// COMPATIBILITY. Both peers MUST follow the same rule. A client that
 /// still addresses the long-term mailbox by the bare `pairId` and a
@@ -87,89 +78,35 @@ public enum MailboxAddressError: Error, Equatable, Sendable {
 /// never see each other's messages. The `pairId`-addressed long-term
 /// mailbox is deprecated because an onlooker can compute it.
 public enum MailboxAddress {
-    /// HKDF salt. The SAME bytes as the envelope key's salt (see the type
-    /// doc for why sharing it is safe).
-    private static let hkdfSalt = Data("rendezvous-v1".utf8)
-
     /// The fixed prefix of the HKDF `info`. The full `info` is this
     /// prefix followed immediately by the 64 `pairId` characters — no
-    /// length prefix, no terminator.
-    public static let infoPrefix = "dayward/mailbox-address/v1|"
+    /// length prefix, no terminator. (`v2` since 0.7: the IKM is the
+    /// `PairSecret`, salt `"dayward-v2"`.)
+    public static let infoPrefix = "dayward/mailbox-address/v2|"
 
     /// Derives the long-term mailbox address of the pair identified by
-    /// `pairId`, from this side's agreement private key and the peer's
-    /// agreement public key.
+    /// `pairId` from the pair's `PairSecret`:
     ///
-    /// `peerAgreementKey` MUST come from this device's own verified record
-    /// of the pair (the key the connect or one-scan handshake confirmed),
-    /// never from message metadata.
+    /// ```
+    /// address = HEX(HKDF-SHA256(IKM = PairSecret, salt = "dayward-v2",
+    ///                           info = "dayward/mailbox-address/v2|" ‖ pairId, L = 32))
+    /// ```
+    ///
+    /// Hybrid post-quantum like every v2 subkey: an onlooker who knows both
+    /// DIDs and both public keys cannot compute it while EITHER X25519 or
+    /// ML-KEM-768 holds.
     ///
     /// - Parameters:
-    ///   - myAgreementKey: this side's X25519 private key for this pair
-    ///     (`PairIdentity.agreement`).
-    ///   - peerAgreementKey: the peer's X25519 public key for this pair.
+    ///   - pairSecret: the pair's `PairSecret` (both sides hold the same one).
     ///   - pairId: the pair's `PairID.derive` value — exactly 64 lowercase
     ///     hex characters.
     /// - Returns: 64 lowercase hex characters.
     /// - Throws: `MailboxAddressError.invalidPairId` if `pairId` has any
-    ///   other shape (checked first, before key agreement);
-    ///   `MailboxAddressError.degenerateAgreementKey` if key agreement
-    ///   fails or yields an all-zero secret (a low-order peer key).
-    public static func derive(
-        myAgreementKey: Curve25519.KeyAgreement.PrivateKey,
-        peerAgreementKey: Curve25519.KeyAgreement.PublicKey,
-        pairId: String
-    ) throws -> String {
+    ///   other shape.
+    public static func derive(pairSecret: PairSecret, pairId: String) throws -> String {
         try validate(pairId: pairId)
-        let sharedSecret: SharedSecret
-        do {
-            sharedSecret = try myAgreementKey.sharedSecretFromKeyAgreement(with: peerAgreementKey)
-        } catch {
-            // CryptoKit refuses a low-order peer key here rather than
-            // returning zeros; swift-crypto builds reach the zero check
-            // below instead. Either way the peer key is degenerate, and the
-            // caller gets one reason for it.
-            throw MailboxAddressError.degenerateAgreementKey
-        }
-        guard !sharedSecret.withUnsafeBytes(isDegenerateSecret) else {
-            throw MailboxAddressError.degenerateAgreementKey
-        }
-        let key = sharedSecret.hkdfDerivedSymmetricKey(
-            using: SHA256.self,
-            salt: hkdfSalt,
-            sharedInfo: info(pairId: pairId),
-            outputByteCount: 32
-        )
-        return hex(key)
+        return hex(pairSecret.subkey(info: info(pairId: pairId)))
     }
-
-    /// The same derivation from an already-computed raw X25519 shared
-    /// secret. Exists for the conformance vectors (the all-zero secret
-    /// cannot be produced through `derive(myAgreementKey:...)` on Apple
-    /// platforms, because CryptoKit refuses at key agreement first) and
-    /// for callers whose X25519 lives outside CryptoKit. Byte-identical to
-    /// `derive(myAgreementKey:peerAgreementKey:pairId:)` for the secret
-    /// those keys produce: CryptoKit's `sharedInfo` is HKDF's `info`, with
-    /// no additional framing.
-    ///
-    /// - Throws: `MailboxAddressError.invalidPairId` (checked first);
-    ///   `MailboxAddressError.degenerateAgreementKey` if `rawSharedSecret`
-    ///   is empty or all-zero.
-    public static func derive(rawSharedSecret: Data, pairId: String) throws -> String {
-        try validate(pairId: pairId)
-        guard !isDegenerateSecret(rawSharedSecret) else {
-            throw MailboxAddressError.degenerateAgreementKey
-        }
-        let key = HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: rawSharedSecret),
-            salt: hkdfSalt,
-            info: info(pairId: pairId),
-            outputByteCount: 32
-        )
-        return hex(key)
-    }
-
-    // MARK: - Internals
 
     /// The full HKDF `info`: `infoPrefix` ‖ `pairId`, as UTF-8.
     static func info(pairId: String) -> Data {
@@ -184,14 +121,6 @@ public enum MailboxAddress {
         } catch {
             throw MailboxAddressError.invalidPairId
         }
-    }
-
-    /// True for an empty or all-zero secret. Constant-time over the
-    /// secret's bytes (an OR accumulator, no early exit).
-    private static func isDegenerateSecret(_ bytes: some Collection<UInt8>) -> Bool {
-        var accumulator: UInt8 = 0
-        for byte in bytes { accumulator |= byte }
-        return accumulator == 0
     }
 
     private static func hex(_ key: SymmetricKey) -> String {

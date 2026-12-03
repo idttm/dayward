@@ -162,7 +162,7 @@ public enum MessageBody: Sendable, Equatable {
 /// `MessageBodyError.unknownBodyType`.
 public struct DaywardProtocolMessage: Sendable, Equatable {
     /// The `protocol_version` this package implements.
-    public static let protocolVersion = "0.1"
+    public static let protocolVersion = "0.2"
 
     public let header: DaywardMessageHeader
     public let intent: DaywardIntentType
@@ -271,10 +271,11 @@ extension Envelope {
         message: DaywardProtocolMessage,
         from identity: PairIdentity,
         to recipient: PairPublicIdentity,
+        pairSecret: PairSecret,
         pairId: String
     ) throws -> SealedEnvelope {
         let plaintext = try DaywardWireCoding.encoder().encode(message)
-        return try seal(plaintext: plaintext, from: identity, to: recipient, pairId: pairId)
+        return try seal(plaintext: plaintext, from: identity, to: recipient, pairSecret: pairSecret, pairId: pairId)
     }
 
     /// Opens `sealed` exactly like `open(_:with:senderAgreementKey:pairId:)`
@@ -298,14 +299,12 @@ extension Envelope {
     ///   `DecodingError`, so catch the others too.
     public static func openMessage(
         _ sealed: SealedEnvelope,
-        with myAgreementKey: Curve25519.KeyAgreement.PrivateKey,
-        senderAgreementKey: Curve25519.KeyAgreement.PublicKey,
+        pairSecret: PairSecret,
         pairId: String,
         expectedRecipientDID: String? = nil
     ) throws -> DaywardProtocolMessage {
         let plaintext = try open(
-            sealed, with: myAgreementKey, senderAgreementKey: senderAgreementKey, pairId: pairId,
-            expectedRecipientDID: expectedRecipientDID
+            sealed, pairSecret: pairSecret, pairId: pairId, expectedRecipientDID: expectedRecipientDID
         )
         // §6.1 rule 16. `plaintext` is bytes a PEER chose (this device only
         // decrypted them); the AEAD tag above proves the peer authored them,

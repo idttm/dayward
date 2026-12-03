@@ -1,4 +1,7 @@
 // Test-only JSON-lines adapter. Never supply production private keys.
+// 0.7: speaks the 0.2 wire (composite signatures, X-Wing/ML-DSA seeds as
+// `pq_signing_seed`/`kem_seed`/`peer_pq`/`pq_signing_public`, `pair_secret`
+// for the `.oneScanClaim` leg). The ports still speak 0.6 — see ports/README.md.
 import Foundation
 import DaywardKit
 #if canImport(CryptoKit)
@@ -38,6 +41,17 @@ func run(_ r: [String: String]) throws -> Data {
         let transcript = try ConnectConfirmationTranscript(leg: leg, sessionId: s("session"),
             bindingHash: s("hash"), initiatorDID: s("a_did"), initiatorAgreementPublicKey: b("a_key"),
             responderDID: s("b_did"), responderAgreementPublicKey: b("b_key"))
+        if leg.usesPairSecret {
+            // 0.7: `.oneScanClaim` is keyed from the PairSecret.
+            let secret = try PairSecret(rawRepresentation: b("pair_secret"))
+            if r["op"] == "verify" {
+                guard try ConnectKeyConfirmation.verify(b("tag"), for: transcript, pairSecret: secret) else {
+                    throw VerificationError.tagMismatch
+                }
+                return Data()
+            }
+            return try ConnectKeyConfirmation.tag(for: transcript, pairSecret: secret)
+        }
         let mine = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: b("private"))
         if r["op"] == "verify" {
             // The SDK's own constant-time verification.
@@ -59,23 +73,27 @@ func run(_ r: [String: String]) throws -> Data {
             .depositBindingHash().utf8)
     case "seal", "first_seal":
         let identity = try PairIdentity(signing: Curve25519.Signing.PrivateKey(rawRepresentation: b("signing")),
-            agreement: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: b("private")))
-        let recipient = try PairPublicIdentity(signing: DIDKey.decode(s("recipient")),
-            agreement: Curve25519.KeyAgreement.PublicKey(rawRepresentation: b("peer")))
+            agreement: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: b("private")),
+            pqSigning: MLDSA65.PrivateKey(seedRepresentation: b("pq_signing_seed"), publicKey: nil),
+            kem: XWingMLKEM768X25519.PrivateKey(seedRepresentation: b("kem_seed"), publicKey: nil))
+        let recipient = try PairPublicIdentity(did: s("recipient"), agreementPublicKey: b("peer"),
+            pqSigningPublicKey: b("peer_pq"))
         if r["op"] == "first_seal" {
             return try DaywardWireCoding.encoder().encode(OneScanFirstContactMessage.seal(
                 plaintext: b("payload"), from: identity, to: recipient, pairId: s("mailbox")))
         }
-        let sealed = try Envelope.seal(plaintext: b("payload"), from: identity, to: recipient, pairId: s("mailbox"))
-        return try DaywardWireCoding.encoder().encode(SignedEnvelope.sign(sealed, with: identity.signing))
+        let sealed = try Envelope.sealBootstrap(plaintext: b("payload"), from: identity, to: recipient, pairId: s("mailbox"))
+        return try DaywardWireCoding.encoder().encode(SignedEnvelope.sign(sealed, with: identity.signer))
     case "first_open":
         let message = try DaywardWireCoding.decode(OneScanFirstContactMessage.self, from: b("payload"))
         return try message.open(with: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: b("private")),
             pairId: s("mailbox"), expectedRecipientDID: s("recipient")).plaintext
     case "open":
         let message = try DaywardWireCoding.decode(SignedEnvelope.self, from: b("payload"))
-        let sealed = try message.verifyAndExtract(with: Curve25519.Signing.PublicKey(rawRepresentation: b("signing_public")))
-        return try Envelope.open(sealed, with: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: b("private")),
+        let sealed = try message.verifyAndExtract(with: CompositeVerifyingKey(
+            ed25519: Curve25519.Signing.PublicKey(rawRepresentation: b("signing_public")),
+            mlDSA65: MLDSA65.PublicKey(rawRepresentation: b("pq_signing_public"))))
+        return try Envelope.openBootstrap(sealed, with: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: b("private")),
             senderAgreementKey: Curve25519.KeyAgreement.PublicKey(rawRepresentation: b("peer")),
             pairId: s("mailbox"), expectedRecipientDID: s("recipient"))
     default: throw AdapterError.invalidInput

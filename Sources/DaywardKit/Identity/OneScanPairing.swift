@@ -77,7 +77,7 @@
 // ============================================================
 //
 // The deposit and confirm messages are not a new AEAD construction — they
-// are `OneScanDeposit`/`OneScanConfirm` VALUES, sealed with `Envelope.seal`
+// are `OneScanDeposit`/`OneScanConfirm` VALUES, sealed with `Envelope.sealBootstrap`
 // and signed with `SignedEnvelope.sign` exactly like any other Dayward
 // message, using `mid` in place of a real `pairId` as the HKDF `sharedInfo`
 // (harmless: `Envelope` treats `pairId` as an opaque string, and
@@ -87,7 +87,7 @@
 // tamper-evidence) and encrypt-then-sign authenticity for free, with zero
 // new crypto code — the relay only ever sees ciphertext.
 //
-// ONE ASYMMETRY THIS FORCES: `Envelope.open` requires the sender's raw
+// ONE ASYMMETRY THIS FORCES: `Envelope.openBootstrap` requires the sender's raw
 // agreement key as an argument (it has no `did:key` form to recover it
 // from), which an ESTABLISHED pair already has on file but A does NOT for
 // B's very first message. `OneScanFirstContactMessage` (bottom of this
@@ -673,14 +673,32 @@ public struct OneScanDeposit: Codable, Sendable, Equatable {
     /// reason.
     public let keyConfirmation: Data
 
+    /// The scanner's ML-DSA-65 public key (1952 bytes). The deposit's
+    /// composite signature is verified under it (the wrapper carries a copy
+    /// in the clear for that purpose; `openDeposit` requires the two to be
+    /// equal), and the shower pins it for every later signature.
+    public let responderPQSigningPublicKey: Data
+
+    /// The scanner's X-Wing public key (1216 bytes). The shower
+    /// encapsulates to it when it confirms; the ciphertext rides
+    /// `OneScanConfirm.kemCiphertext`. In the deposit, never in the QR, so
+    /// the QR does not grow.
+    public let responderKEMPublicKey: Data
+
     public init(
         responderDisplayName: String,
         sessionId: String,
         qrPayloadHash: String,
         responderDID: String,
         responderAgreementPublicKey: Data,
-        keyConfirmation: Data
+        keyConfirmation: Data,
+        responderPQSigningPublicKey: Data,
+        responderKEMPublicKey: Data
     ) throws {
+        try ConnectValidation.validatePQSigningPublicKey(responderPQSigningPublicKey)
+        try ConnectValidation.validateKEMPublicKey(responderKEMPublicKey)
+        self.responderPQSigningPublicKey = responderPQSigningPublicKey
+        self.responderKEMPublicKey = responderKEMPublicKey
         try ConnectValidation.validateDisplayName(responderDisplayName)
         // SECURITY.md §15.4. Redundant: the `validateDisplayName` call above
         // screens the same twelve scalars and throws first. Kept as a second
@@ -706,6 +724,8 @@ public struct OneScanDeposit: Codable, Sendable, Equatable {
         case responderDID = "responder_did"
         case responderAgreementPublicKey = "responder_agreement_public_key"
         case keyConfirmation = "key_confirmation"
+        case responderPQSigningPublicKey = "responder_pq_signing_public_key"
+        case responderKEMPublicKey = "responder_kem_public_key"
     }
 
     /// Routes through `init`, and uses `decode`/never `decodeIfPresent`
@@ -720,7 +740,9 @@ public struct OneScanDeposit: Codable, Sendable, Equatable {
             qrPayloadHash: try container.decode(String.self, forKey: .qrPayloadHash),
             responderDID: try container.decode(String.self, forKey: .responderDID),
             responderAgreementPublicKey: try container.decode(Data.self, forKey: .responderAgreementPublicKey),
-            keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation)
+            keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation),
+            responderPQSigningPublicKey: try container.decode(Data.self, forKey: .responderPQSigningPublicKey),
+            responderKEMPublicKey: try container.decode(Data.self, forKey: .responderKEMPublicKey)
         )
     }
 }
@@ -751,19 +773,28 @@ public struct OneScanConfirm: Codable, Sendable, Equatable {
     /// `keyConfirmation` field on this surface.
     public let keyConfirmation: Data
 
-    public init(sessionId: String, depositHash: String, keyConfirmation: Data) throws {
+    /// The X-Wing ciphertext (1120 bytes) the shower encapsulated to
+    /// `OneScanDeposit.responderKEMPublicKey` (`PairSecret.encapsulate`). The
+    /// scanner decapsulates it BEFORE checking `keyConfirmation`, which (leg
+    /// `.oneScanClaim`) is keyed from the resulting `PairSecret`.
+    public let kemCiphertext: Data
+
+    public init(sessionId: String, depositHash: String, keyConfirmation: Data, kemCiphertext: Data) throws {
         try ConnectValidation.validateSessionId(sessionId)
         try ConnectValidation.validateDepositHash(depositHash)
         try ConnectValidation.validateKeyConfirmation(keyConfirmation)
+        try ConnectValidation.validateKEMCiphertext(kemCiphertext)
         self.sessionId = sessionId
         self.depositHash = depositHash
         self.keyConfirmation = keyConfirmation
+        self.kemCiphertext = kemCiphertext
     }
 
     private enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
         case depositHash = "deposit_hash"
         case keyConfirmation = "key_confirmation"
+        case kemCiphertext = "kem_ciphertext"
     }
 
     /// Routes through `init`; `decode`, never `decodeIfPresent`, for
@@ -773,7 +804,8 @@ public struct OneScanConfirm: Codable, Sendable, Equatable {
         try self.init(
             sessionId: try container.decode(String.self, forKey: .sessionId),
             depositHash: try container.decode(String.self, forKey: .depositHash),
-            keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation)
+            keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation),
+            kemCiphertext: try container.decode(Data.self, forKey: .kemCiphertext)
         )
     }
 }
@@ -1201,6 +1233,11 @@ public enum OneScanFirstContactError: Error, Equatable, Sendable {
     /// §13.10.3). Only the signer's DID is proven. VALUE-FREE: both DIDs
     /// are ATTACKER-REACHABLE inputs.
     case responderDIDMismatch
+    /// The ML-DSA-65 key the wrapper carried in the clear (and the envelope's
+    /// composite signature verified under) is not the one the decrypted,
+    /// signed deposit names — or, with `crossCheckPQSigningKey`, not the key
+    /// already pinned for this sender.
+    case senderPQSigningKeyMismatch
 }
 
 /// Wraps a `SignedEnvelope` with the ONE extra plaintext field a
@@ -1217,11 +1254,20 @@ public enum OneScanFirstContactError: Error, Equatable, Sendable {
 /// never a problem — the recipient already has the peer's agreement key
 /// on file from a completed handshake. For the one-scan flow's DEPOSIT
 /// (B -> A), it IS a problem: A has never seen B's agreement key before
-/// this exact message, so there is nothing to look up. (The CONFIRM
-/// direction, A -> B, has no such gap: B has known A's full public
-/// identity — DID and agreement key both — since it scanned the QR, so
-/// the application layer sends that leg as a plain `Envelope`/
-/// `SealedEnvelope`/`SignedEnvelope`, unchanged, no wrapper needed.)
+/// this exact message, so there is nothing to look up.
+///
+/// 0.7: EVERY ONE-SCAN MAILBOX BODY, IN BOTH DIRECTIONS, IS THIS WRAPPER.
+/// Composite signatures need the signer's ML-DSA-65 key, which neither side
+/// can learn from the QR (it is 1952 bytes; the QR must not grow). So the
+/// wrapper also carries `senderPQSigningPublicKey` in the clear, the
+/// envelope's composite signature is verified under it together with the
+/// DID's Ed25519 key, and the receiver pins it: the scanner from the first
+/// verified shower message (receipt, confirm or decline — each later one
+/// is checked against the pin with `crossCheckPQSigningKey`), the shower
+/// from the deposit (whose signed body repeats it). The ML-DSA key cannot
+/// be swapped in transit: the composite message representative M' carries
+/// both public keys (`JWS.swift`), so a substituted ML-DSA key breaks the
+/// Ed25519 half.
 ///
 /// The standard answer to "the recipient doesn't know the sender's
 /// ephemeral key yet" — used by every ECIES-shaped scheme, TLS's
@@ -1256,7 +1302,8 @@ public enum OneScanFirstContactError: Error, Equatable, Sendable {
 /// `envelope.verifyAndExtract(with:)` succeeds it is fully authenticated.
 ///
 /// WIRE CONTRACT: `sender_agreement_public_key` (standard base64 of raw
-/// 32 bytes), `envelope` (a `SignedEnvelope` object, unchanged shape).
+/// 32 bytes), `sender_pq_signing_public_key` (standard base64 of the raw
+/// 1952-byte ML-DSA-65 key), `envelope` (a `SignedEnvelope` object).
 public struct OneScanFirstContactMessage: Codable, Sendable, Equatable {
     public let senderAgreementPublicKey: Data
     public let envelope: SignedEnvelope
@@ -1264,14 +1311,20 @@ public struct OneScanFirstContactMessage: Codable, Sendable, Equatable {
     /// - Throws: `ConnectError.invalidAgreementKey`/`.nonCanonicalAgreementKey`
     ///   if `senderAgreementPublicKey` isn't a well-formed raw X25519 key
     ///   — same shape check every other agreement key on this wire gets.
-    public init(senderAgreementPublicKey: Data, envelope: SignedEnvelope) throws {
+    /// The sender's ML-DSA-65 public key, in the clear — see the type doc.
+    public let senderPQSigningPublicKey: Data
+
+    public init(senderAgreementPublicKey: Data, senderPQSigningPublicKey: Data, envelope: SignedEnvelope) throws {
         try ConnectValidation.validateAgreementPublicKey(senderAgreementPublicKey)
+        try ConnectValidation.validatePQSigningPublicKey(senderPQSigningPublicKey)
         self.senderAgreementPublicKey = senderAgreementPublicKey
+        self.senderPQSigningPublicKey = senderPQSigningPublicKey
         self.envelope = envelope
     }
 
     private enum CodingKeys: String, CodingKey {
         case senderAgreementPublicKey = "sender_agreement_public_key"
+        case senderPQSigningPublicKey = "sender_pq_signing_public_key"
         case envelope
     }
 
@@ -1281,6 +1334,7 @@ public struct OneScanFirstContactMessage: Codable, Sendable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             senderAgreementPublicKey: try container.decode(Data.self, forKey: .senderAgreementPublicKey),
+            senderPQSigningPublicKey: try container.decode(Data.self, forKey: .senderPQSigningPublicKey),
             envelope: try container.decode(SignedEnvelope.self, forKey: .envelope)
         )
     }
@@ -1294,10 +1348,12 @@ public struct OneScanFirstContactMessage: Codable, Sendable, Equatable {
     public static func seal(
         plaintext: Data, from identity: PairIdentity, to recipient: PairPublicIdentity, pairId: String
     ) throws -> OneScanFirstContactMessage {
-        let sealed = try Envelope.seal(plaintext: plaintext, from: identity, to: recipient, pairId: pairId)
-        let signed = try SignedEnvelope.sign(sealed, with: identity.signing)
+        let sealed = try Envelope.sealBootstrap(plaintext: plaintext, from: identity, to: recipient, pairId: pairId)
+        let signed = try SignedEnvelope.sign(sealed, with: identity.signer)
         return try OneScanFirstContactMessage(
-            senderAgreementPublicKey: identity.agreement.publicKey.rawRepresentation, envelope: signed
+            senderAgreementPublicKey: identity.agreement.publicKey.rawRepresentation,
+            senderPQSigningPublicKey: identity.pqSigningPublicKey,
+            envelope: signed
         )
     }
 
@@ -1425,20 +1481,24 @@ public struct OneScanFirstContactMessage: Codable, Sendable, Equatable {
         with myAgreementKey: Curve25519.KeyAgreement.PrivateKey,
         pairId: String,
         expectedRecipientDID: String,
-        crossCheckAgreementKey: Data? = nil
-    ) throws -> (plaintext: Data, senderDID: String, senderAgreementPublicKey: Data) {
+        crossCheckAgreementKey: Data? = nil,
+        crossCheckPQSigningKey: Data? = nil
+    ) throws -> (plaintext: Data, senderDID: String, senderAgreementPublicKey: Data, senderPQSigningPublicKey: Data) {
+        if let crossCheckPQSigningKey, crossCheckPQSigningKey != senderPQSigningPublicKey {
+            throw OneScanFirstContactError.senderPQSigningKeyMismatch
+        }
         let claimedDID = try unauthenticatedSenderDID()
-        let signingKey = try DIDKey.decode(claimedDID)
+        let signingKey = try CompositeVerifyingKey(did: claimedDID, mlDSA65PublicKey: senderPQSigningPublicKey)
         let sealed = try envelope.verifyAndExtract(with: signingKey)
         let senderAgreementKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: senderAgreementPublicKey)
-        let plaintext = try Envelope.open(
+        let plaintext = try Envelope.openBootstrap(
             sealed, with: myAgreementKey, senderAgreementKey: senderAgreementKey,
             pairId: pairId, expectedRecipientDID: expectedRecipientDID
         )
         if let crossCheckAgreementKey, crossCheckAgreementKey != senderAgreementPublicKey {
             throw OneScanFirstContactError.senderAgreementKeyMismatch
         }
-        return (plaintext, sealed.senderDID, senderAgreementPublicKey)
+        return (plaintext, sealed.senderDID, senderAgreementPublicKey, senderPQSigningPublicKey)
     }
 
     /// `open(with:pairId:expectedRecipientDID:)`, then decode the plaintext
@@ -1466,6 +1526,9 @@ public struct OneScanFirstContactMessage: Codable, Sendable, Equatable {
         }
         guard WireIdentifier.equal(deposit.responderDID, opened.senderDID) else {
             throw OneScanFirstContactError.responderDIDMismatch
+        }
+        guard deposit.responderPQSigningPublicKey == senderPQSigningPublicKey else {
+            throw OneScanFirstContactError.senderPQSigningKeyMismatch
         }
         return (deposit, opened.senderDID)
     }

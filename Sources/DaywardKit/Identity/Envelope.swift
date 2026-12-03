@@ -151,8 +151,22 @@ public enum EnvelopeError: Error, Equatable, Sendable {
     case degenerateAgreementKey
 }
 
-/// X25519 ECDH + HKDF-SHA256 + ChaCha20-Poly1305 E2E encryption for one
-/// pair's messages. A pure namespace.
+/// HKDF-SHA256 + ChaCha20-Poly1305 E2E encryption for one pair's messages.
+/// A pure namespace with TWO key sources (0.7):
+///
+///   * `seal(plaintext:from:to:pairSecret:pairId:)` / `open(_:pairSecret:...)`
+///     — EVERY message of an ACTIVE pair. The key is
+///     `HKDF-SHA256(IKM = PairSecret, salt = "dayward-v2",
+///     info = LP(["dayward/envelope/v2", pairId]))`, so it is hybrid
+///     post-quantum: it holds while either X25519 or ML-KEM-768 does (see
+///     `PairSecret`).
+///   * `sealBootstrap` / `openBootstrap` — ONLY the one-scan bootstrap
+///     mailbox (`pairId` = the mailbox id `mid`), before any `PairSecret`
+///     exists. X25519 alone, exactly the 0.6 derivation described below.
+///     Its plaintexts are the pairing messages themselves (public keys,
+///     hashes, a display name) — never user content.
+///
+/// The bootstrap derivation (unchanged from 0.6):
 /// DERIVATION: `sharedSecretFromKeyAgreement` (X25519) →
 /// `hkdfDerivedSymmetricKey(using: SHA256, salt: "rendezvous-v1",
 /// sharedInfo: pairId, outputByteCount: 32)`. The fixed salt
@@ -230,7 +244,7 @@ public enum Envelope {
     /// is what makes these two wire-visible fields tamper-evident.
     ///
     /// COMPATIBILITY: see this type's doc.
-    public static func seal(
+    public static func sealBootstrap(
         plaintext: Data,
         from identity: PairIdentity,
         to recipient: PairPublicIdentity,
@@ -297,7 +311,7 @@ public enum Envelope {
     ///   from, or an envelope sealed without this associated data — plus
     ///   `SealedBox.init(combined:)`'s error if `sealed.sealed` isn't even
     ///   shaped like a sealed box.
-    public static func open(
+    public static func openBootstrap(
         _ sealed: SealedEnvelope,
         with myAgreementKey: Curve25519.KeyAgreement.PrivateKey,
         senderAgreementKey: Curve25519.KeyAgreement.PublicKey,
@@ -315,6 +329,76 @@ public enum Envelope {
         let box = try ChaChaPoly.SealedBox(combined: sealed.sealed)
         return try ChaChaPoly.open(box, using: key, authenticating: aad)
     }
+
+    // MARK: Established pairs (PairSecret)
+
+    /// The v2 envelope label: `info = LP(["dayward/envelope/v2", pairId])`.
+    static let pairSecretInfoLabel = Data("dayward/envelope/v2".utf8)
+
+    /// Encrypts `plaintext` for `recipient` on an ACTIVE pair, under the key
+    /// derived from the pair's `PairSecret` (see this type's doc). Same AAD
+    /// (`senderDID`, `recipientDID`), same random-nonce ChaCha20-Poly1305 and
+    /// same `SealedEnvelope` wire shape as `sealBootstrap` — only the key
+    /// source differs, so the envelope does not grow.
+    ///
+    /// NONCE RANDOMNESS EXEMPTION: as `sealBootstrap`.
+    public static func seal(
+        plaintext: Data,
+        from identity: PairIdentity,
+        to recipient: PairPublicIdentity,
+        pairSecret: PairSecret,
+        pairId: String
+    ) throws -> SealedEnvelope {
+        let key = derivedKey(pairSecret: pairSecret, pairId: pairId)
+        let aad = additionalAuthenticatedData(senderDID: identity.did, recipientDID: recipient.did)
+        let box = try ChaChaPoly.seal(plaintext, using: key, authenticating: aad)
+        return try SealedEnvelope(
+            sealed: box.combined,
+            senderDID: identity.did,
+            recipientDID: recipient.did,
+            pairId: pairId
+        )
+    }
+
+    /// Decrypts a `SealedEnvelope` of an ACTIVE pair with the pair's
+    /// `PairSecret`, verifying the ChaCha20-Poly1305 tag. The same checks, in
+    /// the same order, as `openBootstrap`: `pairId` match, then the optional
+    /// recipient check, both before decryption.
+    ///
+    /// APPLICATION CONTRACT: `pairSecret` MUST be the secret stored with the
+    /// pair row of the VERIFIED sender DID (`SignedEnvelope.verifyAndExtract`
+    /// authenticated it), never one looked up from the unverified
+    /// `sealed.senderDID`.
+    ///
+    /// - Throws: `EnvelopeError.pairIdMismatch`,
+    ///   `EnvelopeError.recipientMismatch`, or CryptoKit's authentication
+    ///   failure (a wrong secret, a tampered blob or tampered AAD fields).
+    public static func open(
+        _ sealed: SealedEnvelope,
+        pairSecret: PairSecret,
+        pairId: String,
+        expectedRecipientDID: String? = nil
+    ) throws -> Data {
+        guard WireIdentifier.equal(sealed.pairId, pairId) else {
+            throw EnvelopeError.pairIdMismatch
+        }
+        if let expectedRecipientDID, sealed.recipientDID != expectedRecipientDID {
+            throw EnvelopeError.recipientMismatch
+        }
+        let key = derivedKey(pairSecret: pairSecret, pairId: pairId)
+        let aad = additionalAuthenticatedData(senderDID: sealed.senderDID, recipientDID: sealed.recipientDID)
+        let box = try ChaChaPoly.SealedBox(combined: sealed.sealed)
+        return try ChaChaPoly.open(box, using: key, authenticating: aad)
+    }
+
+    /// `HKDF-SHA256(PairSecret, salt "dayward-v2",
+    /// info LP(["dayward/envelope/v2", pairId]))`. `internal` so the vectors
+    /// and known-answer tests can pin it.
+    static func derivedKey(pairSecret: PairSecret, pairId: String) -> SymmetricKey {
+        pairSecret.subkey(info: ConnectKeyConfirmation.lengthPrefixed([pairSecretInfoLabel, Data(pairId.utf8)]))
+    }
+
+    // MARK: One-scan bootstrap (X25519)
 
     /// THE ONE degenerate-secret predicate, shared by the production
     /// derivation and its test seam so there is exactly one
@@ -509,7 +593,7 @@ public struct SignedEnvelope: Codable, Sendable, Equatable {
     /// `JWSPurpose.envelope` — see `MandateSigner.sign`'s doc for why
     /// canonical bytes matter, and `JWSPurpose`'s doc for why the purpose
     /// matters (domain separation).
-    public static func sign(_ sealed: SealedEnvelope, with signingKey: Curve25519.Signing.PrivateKey) throws -> SignedEnvelope {
+    public static func sign(_ sealed: SealedEnvelope, with signingKey: CompositeSigningKey) throws -> SignedEnvelope {
         let payload = try DaywardWireCoding.encoder().encode(sealed)
         return try SignedEnvelope(jws: try JWS.sign(payload: payload, with: signingKey, purpose: .envelope))
     }
@@ -533,7 +617,7 @@ public struct SignedEnvelope: Codable, Sendable, Equatable {
     ///   `DecodingError` if the authenticated payload isn't valid;
     ///   `SignedEnvelopeError.senderBindingMismatch` if the decoded
     ///   `senderDID` doesn't equal `signingKey`'s own `did:key`.
-    public func verifyAndExtract(with signingKey: Curve25519.Signing.PublicKey) throws -> SealedEnvelope {
+    public func verifyAndExtract(with signingKey: CompositeVerifyingKey) throws -> SealedEnvelope {
         let payload = try JWS.verify(jws, with: signingKey, purpose: .envelope)
         // §6.1 rule 16. These bytes are a PEER's, and the signature above
         // proves only that the peer authored them, not that they say one thing.
@@ -541,7 +625,7 @@ public struct SignedEnvelope: Codable, Sendable, Equatable {
         // gets to pick a winner; see `WireDuplicateKeys.swift` for the measured
         // first-wins/last-wins split this closes.
         let sealed = try DaywardWireCoding.decode(SealedEnvelope.self, from: payload)
-        guard DIDKey.encode(publicKey: signingKey) == sealed.senderDID else {
+        guard signingKey.did == sealed.senderDID else {
             throw SignedEnvelopeError.senderBindingMismatch
         }
         return sealed
@@ -620,6 +704,17 @@ public enum ConnectError: Error, Equatable, Sendable {
     /// `invalidAcceptHash`/`invalidQrPayloadHash`, kept separate for the
     /// same self-describing-error-case reason.
     case invalidDepositHash
+    /// A post-quantum signing key (`pq_signing_public_key` and its
+    /// one-scan siblings) was not exactly 1952 bytes or did not parse as an
+    /// ML-DSA-65 public key. Associated value: the byte count.
+    case invalidPQSigningKey(Int)
+    /// An X-Wing public key (`kem_public_key` /
+    /// `responder_kem_public_key`) was not exactly 1216 bytes or did not
+    /// parse. Associated value: the byte count.
+    case invalidKEMPublicKey(Int)
+    /// An X-Wing ciphertext (`kem_ciphertext`) was not exactly 1120 bytes.
+    /// Associated value: the byte count.
+    case invalidKEMCiphertext(Int)
 }
 
 /// Shared validation for `ConnectRequest`/`ConnectAccept`'s fields — this
@@ -741,6 +836,37 @@ enum ConnectValidation {
     /// this package has no concept of the pending pairing this session
     /// names, which is where the local identity and the peer material for
     /// the transcript's role slots live.
+    /// A 1952-byte ML-DSA-65 public key that parses. Length is checked
+    /// before the bytes reach the parser.
+    static func validatePQSigningPublicKey(_ value: Data) throws {
+        do {
+            _ = try CompositeVerifyingKey.parseMLDSA65(value)
+        } catch {
+            throw ConnectError.invalidPQSigningKey(value.count)
+        }
+    }
+
+    /// A 1216-byte X-Wing public key that parses.
+    static func validateKEMPublicKey(_ value: Data) throws {
+        guard value.count == PostQuantumSizes.kemPublicKey else {
+            throw ConnectError.invalidKEMPublicKey(value.count)
+        }
+        do {
+            _ = try XWingMLKEM768X25519.PublicKey(rawRepresentation: value)
+        } catch {
+            throw ConnectError.invalidKEMPublicKey(value.count)
+        }
+    }
+
+    /// An X-Wing ciphertext: exactly 1120 bytes. (There is no structural
+    /// check beyond the length; a garbled ciphertext decapsulates to an
+    /// unrelated secret and the key-confirmation tag refuses it.)
+    static func validateKEMCiphertext(_ value: Data) throws {
+        guard value.count == PostQuantumSizes.kemCiphertext else {
+            throw ConnectError.invalidKEMCiphertext(value.count)
+        }
+    }
+
     static func validateKeyConfirmation(_ value: Data) throws {
         guard value.count == ConnectKeyConfirmation.tagByteCount else {
             throw ConnectError.invalidKeyConfirmation(value.count)
@@ -919,16 +1045,35 @@ public struct ConnectRequest: Codable, Sendable, Equatable {
     /// layer).
     public let sessionId: String
 
-    public init(displayName: String, signingDID: String, agreementPublicKey: Data, sentAt: Date, sessionId: String) throws {
+    /// The initiator's ML-DSA-65 public key (1952 bytes). Covered by the
+    /// composite PoP signature, which is verified UNDER it together with
+    /// `signingDID`'s Ed25519 key — so it is bound to the DID — and pinned
+    /// by the responder for every later signature from this peer.
+    public let pqSigningPublicKey: Data
+
+    /// The initiator's X-Wing public key (1216 bytes). The responder
+    /// encapsulates to it (`PairSecret.encapsulate`) and returns the
+    /// ciphertext in `ConnectAccept.kemCiphertext`. Rides the connect link,
+    /// never the one-scan QR.
+    public let kemPublicKey: Data
+
+    public init(
+        displayName: String, signingDID: String, agreementPublicKey: Data, sentAt: Date, sessionId: String,
+        pqSigningPublicKey: Data, kemPublicKey: Data
+    ) throws {
         try ConnectValidation.validateDisplayName(displayName)
         try ConnectValidation.validateSigningDID(signingDID)
         try ConnectValidation.validateAgreementPublicKey(agreementPublicKey)
         try ConnectValidation.validateSessionId(sessionId)
+        try ConnectValidation.validatePQSigningPublicKey(pqSigningPublicKey)
+        try ConnectValidation.validateKEMPublicKey(kemPublicKey)
         self.displayName = displayName
         self.signingDID = signingDID
         self.agreementPublicKey = agreementPublicKey
         self.sentAt = Date(timeIntervalSince1970: sentAt.timeIntervalSince1970.rounded(.down))
         self.sessionId = sessionId
+        self.pqSigningPublicKey = pqSigningPublicKey
+        self.kemPublicKey = kemPublicKey
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -937,6 +1082,8 @@ public struct ConnectRequest: Codable, Sendable, Equatable {
         case agreementPublicKey = "agreement_public_key"
         case sentAt = "sent_at"
         case sessionId = "session_id"
+        case pqSigningPublicKey = "pq_signing_public_key"
+        case kemPublicKey = "kem_public_key"
     }
 
     /// Routes through `init` so a hand-crafted payload can't smuggle an
@@ -949,7 +1096,9 @@ public struct ConnectRequest: Codable, Sendable, Equatable {
             signingDID: try container.decode(String.self, forKey: .signingDID),
             agreementPublicKey: try container.decode(Data.self, forKey: .agreementPublicKey),
             sentAt: try container.decode(Date.self, forKey: .sentAt),
-            sessionId: try container.decode(String.self, forKey: .sessionId)
+            sessionId: try container.decode(String.self, forKey: .sessionId),
+            pqSigningPublicKey: try container.decode(Data.self, forKey: .pqSigningPublicKey),
+            kemPublicKey: try container.decode(Data.self, forKey: .kemPublicKey)
         )
     }
 }
@@ -1023,9 +1172,20 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
     /// without one.
     public let keyConfirmation: Data
 
+    /// The responder's ML-DSA-65 public key (1952 bytes) — bound and pinned
+    /// exactly as `ConnectRequest.pqSigningPublicKey` is.
+    public let pqSigningPublicKey: Data
+
+    /// The X-Wing ciphertext (1120 bytes) the responder encapsulated to
+    /// `ConnectRequest.kemPublicKey`. The initiator decapsulates it
+    /// (`PairSecret.decapsulate`) BEFORE checking `keyConfirmation`, which is
+    /// keyed from the resulting `PairSecret`.
+    public let kemCiphertext: Data
+
     public init(
         displayName: String, signingDID: String, agreementPublicKey: Data, sentAt: Date,
-        sessionId: String, requestHash: String, keyConfirmation: Data
+        sessionId: String, requestHash: String, keyConfirmation: Data,
+        pqSigningPublicKey: Data, kemCiphertext: Data
     ) throws {
         try ConnectValidation.validateDisplayName(displayName)
         try ConnectValidation.validateSigningDID(signingDID)
@@ -1033,6 +1193,10 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
         try ConnectValidation.validateSessionId(sessionId)
         try ConnectValidation.validateRequestHash(requestHash)
         try ConnectValidation.validateKeyConfirmation(keyConfirmation)
+        try ConnectValidation.validatePQSigningPublicKey(pqSigningPublicKey)
+        try ConnectValidation.validateKEMCiphertext(kemCiphertext)
+        self.pqSigningPublicKey = pqSigningPublicKey
+        self.kemCiphertext = kemCiphertext
         self.displayName = displayName
         self.signingDID = signingDID
         self.agreementPublicKey = agreementPublicKey
@@ -1050,6 +1214,8 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
         case sessionId = "session_id"
         case requestHash = "request_hash"
         case keyConfirmation = "key_confirmation"
+        case pqSigningPublicKey = "pq_signing_public_key"
+        case kemCiphertext = "kem_ciphertext"
     }
 
     /// `container.decode`, NEVER `decodeIfPresent`, for
@@ -1065,7 +1231,9 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
             sentAt: try container.decode(Date.self, forKey: .sentAt),
             sessionId: try container.decode(String.self, forKey: .sessionId),
             requestHash: try container.decode(String.self, forKey: .requestHash),
-            keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation)
+            keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation),
+            pqSigningPublicKey: try container.decode(Data.self, forKey: .pqSigningPublicKey),
+            kemCiphertext: try container.decode(Data.self, forKey: .kemCiphertext)
         )
     }
 }
@@ -1301,16 +1469,18 @@ public enum MandateSigner {
     /// - Throws: `MandateSignerError.signerNotIssuer` if
     ///   `DIDKey.encode(publicKey: signingKey.publicKey)` doesn't equal
     ///   `mandate.issuerDID`.
-    public static func sign(_ mandate: Mandate, with signingKey: Curve25519.Signing.PrivateKey) throws -> String {
-        guard DIDKey.encode(publicKey: signingKey.publicKey) == mandate.issuerDID else {
+    public static func sign(_ mandate: Mandate, with signingKey: CompositeSigningKey) throws -> String {
+        guard signingKey.did == mandate.issuerDID else {
             throw MandateSignerError.signerNotIssuer
         }
         let payload = try DaywardWireCoding.encoder().encode(mandate)
         return try JWS.sign(payload: payload, with: signingKey, purpose: .mandate)
     }
 
-    /// Verifies `jws` under the signing key EMBEDDED IN `expectedIssuerDID`
-    /// (via `DIDKey.decode`) AND `JWSPurpose.mandate` — never a key looked
+    /// Verifies `jws` under the composite key formed by the Ed25519 key
+    /// EMBEDDED IN `expectedIssuerDID` (via `DIDKey.decode`) and the issuer's
+    /// PINNED ML-DSA-65 key `issuerPQSigningPublicKey`, AND
+    /// `JWSPurpose.mandate` — never a key looked
     /// up some other way, never a different purpose's token (an
     /// `.envelope`-purpose JWS, e.g. one produced by `SignedEnvelope.sign`,
     /// fails here with `JWSError.invalidHeader` before signature
@@ -1322,15 +1492,18 @@ public enum MandateSigner {
     /// `issuerDID` is even compared.
     ///
     /// - Throws: `MandateSignerError.didMismatch` if `expectedIssuerDID`
-    ///   doesn't decode as a `did:key`; `JWSError` (propagated, not
+    ///   doesn't decode as a `did:key` or `issuerPQSigningPublicKey` is not
+    ///   a 1952-byte ML-DSA-65 key; `JWSError` (propagated, not
     ///   wrapped) if the signature doesn't verify (including
     ///   `.invalidHeader` for a wrong-purpose token); a `DecodingError`
     ///   if the payload isn't a valid `Mandate`;
     ///   `MandateSignerError.issuerMismatch` on issuer disagreement.
-    public static func verify(_ jws: String, expectedIssuerDID: String) throws -> Mandate {
-        let signingKey: Curve25519.Signing.PublicKey
+    public static func verify(
+        _ jws: String, expectedIssuerDID: String, issuerPQSigningPublicKey: Data
+    ) throws -> Mandate {
+        let signingKey: CompositeVerifyingKey
         do {
-            signingKey = try DIDKey.decode(expectedIssuerDID)
+            signingKey = try CompositeVerifyingKey(did: expectedIssuerDID, mlDSA65PublicKey: issuerPQSigningPublicKey)
         } catch {
             throw MandateSignerError.didMismatch
         }
