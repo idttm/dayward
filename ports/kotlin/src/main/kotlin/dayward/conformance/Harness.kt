@@ -66,7 +66,7 @@ fun checkManifest(sets: List<VectorSet>, digest: String, file: File): List<Strin
     return errors
 }
 fun validateInventory(sets: List<VectorSet>) {
-    val required = setOf("did_key","pair_id","jws","wire_encoding","envelope","key_confirmation","links","relay_http","one_scan","one_scan_receipt","timestamps","mailbox_address")
+    val required = setOf("did_key","pair_id","jws","wire_encoding","envelope","key_confirmation","links","relay_http","one_scan","one_scan_receipt","timestamps","mailbox_address","pair_secret","pq_carrier","pq_keys")
     val names = sets.map { it.name }
     require(names.toSet().size == names.size && names.none { it.isEmpty() } && names.containsAll(required)) { "incomplete or duplicate inventory" }
     for (set in sets) {

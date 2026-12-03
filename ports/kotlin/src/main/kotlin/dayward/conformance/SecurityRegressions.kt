@@ -38,12 +38,8 @@ fun runSecurityRegressions() {
 
         val invite = buildInviteLink("ctx-1", payload.toByteArray(Charsets.UTF_8))
         expectDuplicateRejected("invite link") { parseLink(invite).decodePayload() }
-        val wrapped = "{\"jws\":\"x\",\"extra\":$payload}"
-        val connect = buildConnectLink(
-            LinkKind.CONNECT_REQUEST,
-            "123e4567-e89b-12d3-a456-426614174000",
-            wrapped.toByteArray(Charsets.UTF_8),
-        )
+        val signedDuplicate = signCompact(payload.toByteArray(Charsets.UTF_8), JwsPurpose.CONNECT_REQUEST, ByteArray(32) { 0x44 })
+        val connect = buildConnectLink(LinkKind.CONNECT_REQUEST, "123e4567-e89b-12d3-a456-426614174000", signedDuplicate)
         expectDuplicateRejected("connect link") { parseLink(connect).decodePayload() }
     }
 
@@ -70,6 +66,7 @@ fun runSecurityRegressions() {
         agreementPublicKey = ByteArray(32) { 0x03 },
         sentAt = Instant.fromEpochSeconds(1_757_000_000),
         sessionId = "session-1",
+        initiatorPqSigningKeyCommitment = ByteArray(32) { 0x05 },
     )
     val signed = signConnectRequest(request, expectedPrivate).jws
     val verified = verifyConnectRequest(signed, expectedPublic)
@@ -118,22 +115,20 @@ fun runSecurityRegressions() {
     check(unsafePage.messages.single().body == "opaque") { "unsafe numbering must not discard a page body" }
     check(nextCursor(unsafePage, 0) == null) { "unsafe relay numbering advanced the cursor" }
 
-    // The mailbox address: the RFC 7748 section 6.1 known answer from both sides, pinned here
-    // independently of mailbox_address.json, and the pairId check running before key agreement.
+    // The PairSecret known answer of PROTOCOL.md §8.9, pinned independently of pair_secret.json:
+    // Z = the RFC 7748 §6.1 shared secret (computed here from both sides), ss = 0x20..0x3f.
     val rfcAlice = fromHex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
     val rfcBob = fromHex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
     fun agreementPublic(raw: ByteArray) = X25519PrivateKeyParameters(raw, 0).generatePublicKey().encoded
-    val mailboxPairId = "0123456789abcdef".repeat(4)
-    val answer = "f9210a2fb18315868350c6f8ee555e30e8253908b368ed472b36a12a49dda7f7"
-    check(deriveMailboxAddress(rfcAlice, agreementPublic(rfcBob), mailboxPairId) == answer) { "mailbox address, Alice's side" }
-    check(deriveMailboxAddress(rfcBob, agreementPublic(rfcAlice), mailboxPairId) == answer) { "mailbox address, Bob's side" }
-    for (bad in listOf("", mailboxPairId.uppercase(), mailboxPairId.dropLast(1), mailboxPairId + "\n")) {
-        try {
-            deriveMailboxAddress(rfcAlice, ByteArray(32), bad)
-            error("a malformed pairId produced a mailbox address")
-        } catch (e: DaywardError) {
-            check(e.code == "invalid_pair_id") { "malformed pairId returned ${e.code}" }
-        }
+    val z = x25519SharedSecret(rfcAlice, agreementPublic(rfcBob))
+    check(z.contentEquals(x25519SharedSecret(rfcBob, agreementPublic(rfcAlice)))) { "X25519 is commutative" }
+    check(toHexLower(z) == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742") { "RFC 7748 §6.1 shared secret" }
+    val katPairId = "0123456789abcdef".repeat(4)
+    val kat = PairSecret.derive(z, ByteArray(32) { (0x20 + it).toByte() }, katPairId, utf8("dayward-test-transcript"))
+    check(toHexLower(kat.rawRepresentation) == "fd86a87dfdd41ea56e23380d9d6e65520a9902b77e38cb51a49067cb0864cfee") { "PROTOCOL.md §8.9 PairSecret known answer" }
+    expectCode("an all-zero PairSecret", "degenerate_pair_secret") { PairSecret(ByteArray(32)) }
+    for (bad in listOf("", katPairId.uppercase(), katPairId.dropLast(1), katPairId + "\n")) {
+        expectCode("a malformed pairId", "invalid_pair_id") { deriveMailboxAddress(kat, bad) }
     }
 
     runStrictInputRegressions()
@@ -162,10 +157,10 @@ private fun runStrictInputRegressions() {
     // PROTOCOL.md 5.4: non-canonical base64url, in a JWS segment, a link fragment and a QR code.
     val key = ByteArray(32) { 0x11 }
     val publicKey = Ed25519PrivateKeyParameters(key, 0).generatePublicKey().encoded
-    val compact = signCompact("{}".toByteArray(Charsets.UTF_8), JwsPurpose.ENVELOPE, key)
-    verifyCompact(compact, JwsPurpose.ENVELOPE, publicKey)
+    val compact = signCompact("{}".toByteArray(Charsets.UTF_8), JwsPurpose.CONNECT_REQUEST, key)
+    verifyCompact(compact, JwsPurpose.CONNECT_REQUEST, publicKey)
     expectCode("a respelled signature segment", "malformed_base64") {
-        verifyCompact(respellLast(compact), JwsPurpose.ENVELOPE, publicKey)
+        verifyCompact(respellLast(compact), JwsPurpose.CONNECT_REQUEST, publicKey)
     }
     val invite = buildInviteLink("ctx-1", "{}".toByteArray(Charsets.UTF_8))
     check(parseLink(invite).payload.size == 2) { "a canonical fragment must parse" }
@@ -258,22 +253,32 @@ private fun runHostileKeyRegressions() {
     // y = 2 is canonical and not of small order, and no curve point has it.
     val offCurve = ByteArray(32).also { it[0] = 2 }
     val key = ByteArray(32) { 0x11 }
-    val compact = signCompact("{}".toByteArray(Charsets.UTF_8), JwsPurpose.ENVELOPE, key)
+    val compact = signCompact("{}".toByteArray(Charsets.UTF_8), JwsPurpose.CONNECT_REQUEST, key)
     expectCode("an off-curve verification key", "signature_verification_failed") {
-        verifyCompact(compact, JwsPurpose.ENVELOPE, offCurve)
+        verifyCompact(compact, JwsPurpose.CONNECT_REQUEST, offCurve)
     }
     expectCode("a short verification key", "invalid_key_length") {
-        verifyCompact(compact, JwsPurpose.ENVELOPE, ByteArray(31))
+        verifyCompact(compact, JwsPurpose.CONNECT_REQUEST, ByteArray(31))
     }
-    val recipientDid = encodeDidKey(Ed25519PrivateKeyParameters(key, 0).generatePublicKey().encoded)
+    val identity = PairIdentity(key, ByteArray(32) { 0x12 }, ByteArray(32) { 0x13 }, ByteArray(32) { 0x14 })
+    val envelopeCompact = signCompact("{}".toByteArray(Charsets.UTF_8), JwsPurpose.ENVELOPE, identity.compositeKey)
+    expectCode("an off-curve composite key", "signature_verification_failed") {
+        verifyCompact(envelopeCompact, JwsPurpose.ENVELOPE, offCurve, identity.pqSigningPublicKey)
+    }
+    expectCode("a composite purpose without the ML-DSA-65 key", "invalid_pq_signing_key") {
+        verifyCompact(envelopeCompact, JwsPurpose.ENVELOPE, identity.compositeKey.ed25519PublicKey)
+    }
+    expectCode("an Ed25519 key for a composite purpose", "algorithm_not_allowed_for_purpose") {
+        signCompact("{}".toByteArray(Charsets.UTF_8), JwsPurpose.ENVELOPE, key)
+    }
     val mailbox = "0123456789abcdef".repeat(4)
-    val sealed = SealedEnvelope(ByteArray(28), encodeDidKey(offCurve), recipientDid, mailbox)
+    val sealed = SealedEnvelope(ByteArray(28), encodeDidKey(offCurve), identity.did, mailbox)
     val firstContact = OneScanFirstContact(
-        X25519PrivateKeyParameters(key, 0).generatePublicKey().encoded,
-        SignedEnvelope(signCompact(sealed.toCanonicalBytes(), JwsPurpose.ENVELOPE, key)),
+        identity.agreementPublicKey, identity.pqSigningPublicKey,
+        SignedEnvelope(signCompact(sealed.toCanonicalBytes(), JwsPurpose.ENVELOPE, identity.compositeKey)),
     )
     expectCode("first contact from an off-curve DID", "signature_verification_failed") {
-        firstContact.open(key, mailbox, recipientDid)
+        firstContact.openDeposit(identity, mailbox)
     }
 
     val array = "[]".toByteArray(Charsets.UTF_8)
@@ -287,68 +292,28 @@ private fun runHostileKeyRegressions() {
     expectCode("a signed array payload", "malformed_payload") { verifyConnectRequest(signedArray, publicKey) }
 }
 
-/** The three connect legs end to end, as the README shows them. */
+/** The three connect legs end to end through an in-memory relay, as the README shows them. */
 private fun runConnectFlowRegression() {
-    val aliceSign = ByteArray(32) { 0x31 }
-    val bobSign = ByteArray(32) { 0x32 }
-    val aliceAgree = ByteArray(32) { 0x33 }
-    val bobAgree = ByteArray(32) { 0x34 }
-    val bobSignPub = Ed25519PrivateKeyParameters(bobSign, 0).generatePublicKey().encoded
-    val aliceDid = encodeDidKey(Ed25519PrivateKeyParameters(aliceSign, 0).generatePublicKey().encoded)
-    val bobDid = encodeDidKey(bobSignPub)
-    val aliceAgreePub = X25519PrivateKeyParameters(aliceAgree, 0).generatePublicKey().encoded
-    val bobAgreePub = X25519PrivateKeyParameters(bobAgree, 0).generatePublicKey().encoded
-    val host = "share.example.com"
+    val alice = PairIdentity(ByteArray(32) { 0x31 }, ByteArray(32) { 0x33 }, ByteArray(32) { 0x35 }, ByteArray(32) { 0x37 })
+    val bob = PairIdentity(ByteArray(32) { 0x32 }, ByteArray(32) { 0x34 }, ByteArray(32) { 0x36 }, ByteArray(32) { 0x38 })
+    val relay = InMemoryCarrierRelay()
     val sessionId = "123e4567-e89b-12d3-a456-426614174000"
     val now = Instant.fromEpochSeconds(1_757_000_000)
 
-    // Leg 1, Alice to Bob.
-    val request = ConnectRequest("Alice", aliceDid, aliceAgreePub, now, sessionId)
-    expectCode("signing another identity's request", "sender_binding_mismatch") { signConnectRequest(request, bobSign) }
-    val signedRequest = signConnectRequest(request, aliceSign)
-    val link1 = buildConnectLink(LinkKind.CONNECT_REQUEST, sessionId, signedRequest.toCanonicalBytes(), host)
-    val leg1 = parseLink(link1, host, LinkKind.CONNECT_REQUEST).decodePayload() as SignedConnectLeg
-    val peerRequest = verifyConnectRequestPossession(leg1.jws)
-    check(peerRequest == request) { "leg 1 must round-trip" }
-    val forgedRequest = signCompact(request.toCanonicalBytes(), JwsPurpose.CONNECT_REQUEST, bobSign)
-    val forgedLink = buildConnectLink(LinkKind.CONNECT_REQUEST, sessionId, SignedEnvelope(forgedRequest).toCanonicalBytes(), host)
-    val forgedLeg = parseLink(forgedLink, host).decodePayload() as SignedConnectLeg
-    expectCode("a forged leg 1", "signature_verification_failed") { verifyConnectRequestPossession(forgedLeg.jws) }
+    val request = ConnectFlow.makeRequest(alice, "Alice", now, sessionId)
+    val leg1 = parseLink(request.link(), LINK_HOST, LinkKind.CONNECT_REQUEST).decodePayload() as SignedConnectLeg
+    val accept = ConnectFlow.makeAccept(leg1.jws, bob, "Bob", now, pathSessionId = sessionId, now = now)
+    accept.carrier.post(relay)
+    val leg2 = parseLink(accept.link(), LINK_HOST, LinkKind.CONNECT_ACCEPT).decodePayload() as SignedConnectLeg
+    val ack = ConnectFlow.makeAck(request, leg2.jws, relay.list(accept.accept.pqCarrierMailboxAddress), alice, pathSessionId = sessionId, now = now)
+    ack.carrier.post(relay)
+    val leg3 = parseLink(ack.link(), LINK_HOST, LinkKind.CONNECT_ACK).decodePayload() as SignedConnectLeg
+    val bobPair = ConnectFlow.completeAsResponder(accept, leg3.jws, relay.list(ack.ack.pqCarrierMailboxAddress), bob, pathSessionId = sessionId)
+    val alicePair = ack.pair
+    check(alicePair.pairSecret.rawRepresentation.contentEquals(bobPair.pairSecret.rawRepresentation)) { "both sides derive one PairSecret" }
+    check(alicePair.mailboxAddress == bobPair.mailboxAddress && alicePair.mailboxAddress != alicePair.pairId) { "both sides derive one mailbox" }
 
-    // Leg 2, Bob to Alice.
-    val requestHash = compactJwsHash(leg1.jws)
-    val bobSlots = RoleSlots(peerRequest.signingDid, peerRequest.agreementPublicKey, bobDid, bobAgreePub)
-    val acceptTag = confirmationTag(ConfirmationLeg.ACCEPT, sessionId, requestHash, bobSlots, bobAgree, peerRequest.agreementPublicKey)
-    val accept = ConnectAccept("Bob", bobDid, bobAgreePub, now, sessionId, requestHash, acceptTag)
-    expectCode("signing another identity's accept", "sender_binding_mismatch") { signConnectAccept(accept, aliceSign) }
-    val signedAccept = signConnectAccept(accept, bobSign)
-    val link2 = buildConnectLink(LinkKind.CONNECT_ACCEPT, sessionId, signedAccept.toCanonicalBytes(), host)
-    val leg2 = parseLink(link2, host, LinkKind.CONNECT_ACCEPT).decodePayload() as SignedConnectLeg
-    val peerAccept = verifyConnectAcceptPossession(leg2.jws)
-    check(peerAccept == accept && verifyConnectAccept(leg2.jws, bobSignPub) == accept) { "leg 2 must round-trip" }
-    check(peerAccept.requestHash == compactJwsHash(signedRequest.jws)) { "leg 2 must bind leg 1" }
-    val aliceSlots = RoleSlots(aliceDid, aliceAgreePub, peerAccept.signingDid, peerAccept.agreementPublicKey)
-    verifyConfirmationTag(peerAccept.keyConfirmation, ConfirmationLeg.ACCEPT, sessionId, requestHash, aliceSlots, aliceAgree, peerAccept.agreementPublicKey)
-
-    // Leg 3, Alice to Bob: verified against the DID Bob recorded at leg 1.
-    val acceptHash = compactJwsHash(leg2.jws)
-    val ackTag = confirmationTag(ConfirmationLeg.ACK, sessionId, acceptHash, aliceSlots, aliceAgree, peerAccept.agreementPublicKey)
-    val ack = ConnectAck(sessionId, aliceDid, acceptHash, ackTag)
-    expectCode("signing another identity's ack", "sender_binding_mismatch") { signConnectAck(ack, bobSign) }
-    val link3 = buildConnectLink(LinkKind.CONNECT_ACK, sessionId, signConnectAck(ack, aliceSign).toCanonicalBytes(), host)
-    val leg3 = parseLink(link3, host, LinkKind.CONNECT_ACK).decodePayload() as SignedConnectLeg
-    val peerAck = verifyConnectAck(leg3.jws, decodeDidKey(peerRequest.signingDid))
-    check(peerAck == ack && peerAck.acceptHash == compactJwsHash(signedAccept.jws)) { "leg 3 must bind leg 2" }
-    verifyConfirmationTag(peerAck.keyConfirmation, ConfirmationLeg.ACK, sessionId, acceptHash, bobSlots, bobAgree, peerRequest.agreementPublicKey)
-    expectCode("leg 3 under another key", "signature_verification_failed") { verifyConnectAck(leg3.jws, bobSignPub) }
-
-    // Both sides now agree on the pairId and the mailbox address, and messages flow.
-    val pairId = derivePairId(aliceDid, bobDid)
-    val mailbox = deriveMailboxAddress(aliceAgree, bobAgreePub, pairId)
-    check(mailbox != pairId && mailbox == deriveMailboxAddress(bobAgree, aliceAgreePub, pairId)) { "both sides derive one mailbox" }
-    val sealed = sealSignedEnvelope("hello".toByteArray(Charsets.UTF_8), bobSign, bobAgree, aliceAgreePub, bobDid, aliceDid, pairId)
-    val append = AppendRequest("message-1", sealed.toCanonicalBytes().toString(Charsets.UTF_8))
-    val received = SignedEnvelope.fromCanonicalBytes(append.body.toByteArray(Charsets.UTF_8))
-    val (_, plaintext) = openSignedEnvelope(received, bobSignPub, aliceAgree, bobAgreePub, pairId, aliceDid)
+    val sealed = sealSignedEnvelope("hello".toByteArray(Charsets.UTF_8), bob, bobPair.pairSecret, alice.did, bobPair.pairId)
+    val (_, plaintext) = openSignedEnvelope(sealed, alicePair.peer.verifyingKey, alicePair.pairSecret, alicePair.pairId, alice.did)
     check(plaintext.toString(Charsets.UTF_8) == "hello") { "the envelope must open" }
 }

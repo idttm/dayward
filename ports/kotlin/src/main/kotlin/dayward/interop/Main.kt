@@ -2,7 +2,6 @@ package dayward.interop
 // Test-only adapter; synthetic keys only.
 import dayward.*
 import dayward.internal.*
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 
 fun run(r: JsonObject): ByteArray {
     fun s(k: String) = requireString(r, k)
@@ -22,15 +21,23 @@ fun run(r: JsonObject): ByteArray {
             utf8(oneScanMailbox(fromHex(requireString(invite, "capability"))))
         }
         "deposit_hash" -> utf8(OneScanFirstContact.decode(b("payload")).depositBindingHash())
+        // Wire 0.2: signing is composite, so a sealing request also names the ML-DSA-65 seed
+        // (`pq_seed`); an active pair's envelope is keyed from `pair_secret`.
         "seal", "first_seal" -> {
-            val did = encodeDidKey(Ed25519PrivateKeyParameters(b("signing"), 0).generatePublicKey().encoded)
-            if (s("op") == "first_seal") OneScanFirstContact.seal(b("payload"), b("signing"), b("private"), b("peer"), did, s("recipient"), s("mailbox")).toCanonicalBytes()
-            else canonicalBytes(jsonObjectOf("jws" to sealSignedEnvelope(b("payload"), b("signing"), b("private"), b("peer"), did, s("recipient"), s("mailbox")).jws))
+            val kemSeed = if (r.map.containsKey("kem_seed")) b("kem_seed") else ByteArray(32)
+            val me = PairIdentity(b("signing"), b("private"), b("pq_seed"), kemSeed)
+            if (s("op") == "first_seal") OneScanFirstContact.seal(b("payload"), me, b("peer"), s("recipient"), s("mailbox")).toCanonicalBytes()
+            else canonicalBytes(jsonObjectOf("jws" to sealSignedEnvelope(b("payload"), me, PairSecret(b("pair_secret")), s("recipient"), s("mailbox")).jws))
         }
-        "first_open" -> OneScanFirstContact.decode(b("payload")).open(b("private"), s("mailbox"), s("recipient")).first
+        "first_open" -> {
+            val wrapper = OneScanFirstContact.decode(b("payload"))
+            val senderDid = SealedEnvelope.fromCanonicalBytes(peekPayload(wrapper.envelope.jws, JwsPurpose.ENVELOPE)).senderDid
+            val peer = CompositeVerifyingKey.fromDid(senderDid, wrapper.senderPqSigningPublicKey)
+            openSignedBootstrapEnvelope(wrapper.envelope, peer, b("private"), wrapper.senderAgreementPublicKey, s("mailbox"), s("recipient")).second
+        }
         "open" -> {
             val signed = SignedEnvelope(requireString(asObject(parseJson(b("payload"))), "jws"))
-            openSignedEnvelope(signed, b("signing_public"), b("private"), b("peer"), s("mailbox"), s("recipient")).second
+            openSignedEnvelope(signed, CompositeVerifyingKey(b("signing_public"), b("signing_pq_public")), PairSecret(b("pair_secret")), s("mailbox"), s("recipient")).second
         }
         else -> error("unknown operation")
     }
