@@ -163,21 +163,31 @@ def test_legacy_eddsa_headers_are_refused_as_legacy(purpose: JWSPurpose) -> None
         assert caught.value.reason is JWSReason.LEGACY_PROTOCOL
 
 
-def test_a_legacy_connect_link_is_legacy_protocol_and_a_legacy_header_is_pop() -> None:
+def test_a_legacy_connect_link_and_a_legacy_header_in_a_link_are_legacy_protocol() -> None:
     session = "6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60"
     header = b64url_encode(LEGACY[JWSPurpose.CONNECT_REQUEST].encode())
     token = f"{header}.{b64url_encode(b'{}')}.{b64url_encode(bytes(64))}"
     url = build_connect_link(kind=LinkKind.CONNECT_REQUEST, session_id=session, compact_jws=token)
-    # A 0.6 header inside a 0.7 ``#j=`` fragment is a failure of the leg's pinned
-    # purpose header: a link parser collapses every JWS failure into
-    # proof_of_possession_failed (TRANSPORT.md §14.3 step 11; the JWS layer itself
-    # still says legacy_protocol, above).
+    # A 0.6 header inside a 0.7 ``#j=`` fragment: the one JWS failure a link parser
+    # does NOT collapse into proof_of_possession_failed — the JWS layer's
+    # legacy_protocol passes through (TRANSPORT.md §14.3 step 11; links.json
+    # reject_connect_link_with_v06_jws, rejected_at link_parse).
     with pytest.raises(LinkError) as caught:
         parse_link(url).decode_payload()
     assert (caught.value.reason, caught.value.stage) == (
-        LinkReason.PROOF_OF_POSSESSION_FAILED,
-        LinkStage.JWS_PURPOSE_CHECK,
+        LinkReason.LEGACY_PROTOCOL,
+        LinkStage.LINK_PARSE,
     )
+    # Another 0.7 leg's header under this prefix still collapses.
+    other = b64url_encode(b'{"alg":"EdDSA","typ":"rdv-connect-acc-v2+jws"}')
+    wrong_leg = build_connect_link(
+        kind=LinkKind.CONNECT_REQUEST,
+        session_id=session,
+        compact_jws=f"{other}.{b64url_encode(b'{}')}.{b64url_encode(bytes(64))}",
+    )
+    with pytest.raises(LinkError) as caught:
+        parse_link(wrong_leg).decode_payload()
+    assert caught.value.reason is LinkReason.PROOF_OF_POSSESSION_FAILED
     # The 0.6 grammar (#p=), what every 0.6 connect link carries, is refused before
     # any decode as legacy_protocol at link_parse (§14.2, §14.3 step 8).
     with pytest.raises(LinkError) as caught:

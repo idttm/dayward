@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"strings"
 	"testing"
@@ -176,6 +177,13 @@ func TestConnectLinkBuilderCapAndProofOfPossession(t *testing.T) {
 	wrongLeg, _ := cfg.BuildConnectLink(dayward.ConnectLegRequest, flowSession, r.accept.JWS)
 	_, _, err = cfg.VerifyConnectRequestLink(wrongLeg)
 	wantReason(t, "an accept under /connect/", err, dayward.ReasonProofOfPossessionFailed)
+	// The one exception (§14.3 step 11): a 0.6 header inside a #j= link is
+	// legacy_protocol, passed through from the JWS layer. The header is checked
+	// before the signature, so leg 1's own signature segment serves.
+	legacyHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"EdDSA","typ":"rdv-connect-req+jws"}`))
+	v06Link, _ := cfg.BuildConnectLink(dayward.ConnectLegRequest, flowSession, legacyHeader+"."+parts[1]+"."+parts[2])
+	_, _, err = cfg.VerifyConnectRequestLink(v06Link)
+	wantReason(t, "a 0.6 JWS in a #j= link", err, dayward.ReasonLegacyProtocol)
 	honest, _ := cfg.BuildConnectLink(dayward.ConnectLegRequest, flowSession, r.request.JWS)
 	if _, _, err := cfg.VerifyConnectRequestLink(honest); err != nil {
 		t.Fatalf("honest link: %v", err)

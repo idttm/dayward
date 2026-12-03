@@ -55,6 +55,7 @@ from ._base64 import B64Error, b64url_decode, b64url_encode
 from .errors import (
     CanonicalJSONError,
     JWSError,
+    JWSReason,
     LinkError,
     LinkReason,
     LinkStage,
@@ -198,12 +199,15 @@ class ParsedLink:
         assert purpose is not None
         compact = self.payload.decode("ascii")
         # 11. Proof of possession (TRANSPORT.md §14.3): EVERY failure of the
-        # leg's JWS — another leg's header, a 0.6 header, a malformed segment —
-        # is one reason at the link layer.  The signature itself is checked by
-        # :func:`dayward.connect.verify_connect_leg`, with the same reason.
+        # leg's JWS — another leg's header, a malformed segment — is one reason
+        # at the link layer, except a 0.6 header, which stays ``legacy_protocol``
+        # so the person learns the other device must update.  The signature
+        # itself is checked by :func:`dayward.connect.verify_connect_leg`.
         try:
             body_bytes = peek_payload(compact, purpose)
         except JWSError as exc:
+            if exc.reason is JWSReason.LEGACY_PROTOCOL:
+                raise LinkError(LinkReason.LEGACY_PROTOCOL) from exc
             raise LinkError(
                 LinkReason.PROOF_OF_POSSESSION_FAILED, LinkStage.JWS_PURPOSE_CHECK
             ) from exc

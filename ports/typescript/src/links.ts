@@ -2,7 +2,7 @@ import { fail, isDaywardError, type DaywardErrorCode } from './errors.ts';
 import { Instant } from './internal/time.ts';
 import { fromBase64Url, toBase64Url, utf8, utf8ByteLength } from './internal/bytes.ts';
 import { canonicalBytes } from './internal/json.ts';
-import { PINNED_PROTECTED_HEADERS } from './jws.ts';
+import { LEGACY_PROTECTED_HEADERS, PINNED_PROTECTED_HEADERS } from './jws.ts';
 import {
   verifyConnectAccept,
   verifyConnectAck,
@@ -232,7 +232,7 @@ const VERIFIERS = {
 /** The JWS layer's own reasons (§5, `jws.json`); a connect LINK collapses them all. */
 const JWS_FAILURES: ReadonlySet<DaywardErrorCode> = new Set<DaywardErrorCode>([
   'wrong_part_count', 'unexpected_padding', 'malformed_base64', 'invalid_header',
-  'invalid_signature_length', 'signature_verification_failed', 'legacy_protocol', 'sender_binding_mismatch',
+  'invalid_signature_length', 'signature_verification_failed', 'sender_binding_mismatch',
 ]);
 
 const PURPOSES = {
@@ -269,8 +269,14 @@ export function parseConnectLink<L extends ConnectLegName>(
   // signature, a signer that is not the advertised DID — is ONE reason at the link layer
   // (§14.3 step 11). A payload that verifies but is not the leg's type, or a field that fails
   // its own check, keeps its own reason (`malformed_payload`, `invalid_display_name`, …).
+  // The one exception: a 0.6 header is `legacy_protocol`, passed through, so the person learns
+  // the other phone needs an update.
   const expectedHeaderSegment = toBase64Url(utf8(PINNED_PROTECTED_HEADERS[PURPOSES[leg]]));
   if (!compactJws.startsWith(`${expectedHeaderSegment}.`)) {
+    const headerSegment = compactJws.split('.')[0] as string;
+    if (LEGACY_PROTECTED_HEADERS.some((legacy) => toBase64Url(utf8(legacy)) === headerSegment)) {
+      fail('legacy_protocol', 'a Dayward 0.6 JWS in a connect link: the other device must update');
+    }
     fail('proof_of_possession_failed', `this is not a ${leg} leg`);
   }
   let value: LegResult[L];

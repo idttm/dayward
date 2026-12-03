@@ -3409,6 +3409,15 @@ struct ConformanceVectorsTests {
                     testCase.optionalString("url") != nil || testCase.raw["url_repeat"] != nil,
                     "reject case carries neither url nor url_repeat: \(testCase.name)"
                 )
+                // A 0.6 JWS under a 0.7 connect link: the JWS layer itself must
+                // say legacy_protocol (the link parser passes that through).
+                if testCase.reason == "legacy_protocol",
+                   let url = testCase.optionalString("url"),
+                   let fragment = url.split(separator: "#", maxSplits: 1).last, fragment.hasPrefix("j=") {
+                    #expect(throws: JWSError.legacyProtocol) {
+                        _ = try SignedConnectRequest(jws: String(fragment.dropFirst(2))).verifyAndExtract()
+                    }
+                }
                 continue
             }
             let url = try testCase.string("url")
@@ -3741,6 +3750,21 @@ struct ConformanceVectorsTests {
             "0.7 round 2: a /connect* link whose fragment uses the 0.6 grammar '#p=<base64url of {\"jws\":...}>' instead of '#j=<compact JWS>'. Connect links accept only 'j='; '/i/' keeps 'p='. Refused at the grammar, before any decode, as legacy_protocol (TRANSPORT.md §14.2): every Dayward 0.6 connect link has this shape, so the person must learn that the other phone needs an update, not that the link is broken. RENAMED in the spec pass (2026-12-03): the reason was invalid_link.",
             expected: "reject", reason: "legacy_protocol", rejectedAt: "link_parse",
             url: "https://\(linkHost)/connect/\(Fx.sessionId)#p=\(b64u(try DaywardWireCoding.encoder().encode(signedRequest)))"
+        )
+        // A 0.6 JWS in a 0.7-shaped link: leg 1's exact signed payload,
+        // re-signed by alice under 0.6's leg-1 header literal.
+        let leg1PayloadSegment = try #require(signedRequest.jws.split(separator: ".").dropFirst().first.map(String.init))
+        let leg1Payload = try #require(b64uDecode(leg1PayloadSegment))
+        let v06RequestJWS = try JWS.signRaw(
+            payload: leg1Payload,
+            with: alice.signing,
+            headerJSON: Data(#"{"alg":"EdDSA","typ":"rdv-connect-req+jws"}"#.utf8)
+        )
+        emit(
+            "reject_connect_link_with_v06_jws",
+            "A /connect/ link in the 0.7 grammar ('#j=<compact JWS>') whose JWS is a well-formed 0.6 token: leg 1's exact signed payload, genuinely Ed25519-signed by alice, under 0.6's header literal {\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-req+jws\"} (one of the five 0.6 literals, jws.json reject_legacy_connect_request_header). The JWS layer reports legacy_protocol, and the link parser PASSES IT THROUGH instead of collapsing it into proof_of_possession_failed (TRANSPORT.md §14.3 step 11, decided 2026-12-03): the person must learn that the other phone needs an update. Every other JWS/PoP failure of a link leg still collapses. rejected_at is link_parse, as for every legacy_protocol in this file: the link parser refuses it, whichever layer named the reason. VERIFY-ONLY: hedged Ed25519.",
+            expected: "reject", reason: "legacy_protocol", rejectedAt: "link_parse",
+            url: "https://\(linkHost)/connect/\(Fx.sessionId)#j=\(v06RequestJWS)"
         )
         emit(
             "reject_connect_link_fragment_not_a_compact_jws",

@@ -139,6 +139,19 @@ describe('connect links: build and parse order (TRANSPORT.md §14.3–14.4)', ()
     throws(() => parseConnectLink(`${host}/connect/${sessionId}#j=${h}.${p}.${flipped}`, 'request'), code('proof_of_possession_failed'));
     throws(() => parseConnectLink(`${host}/connect/${sessionId}#j=${h}.${p}.${s.slice(4)}`, 'request'), code('proof_of_possession_failed'));
   });
+
+  it('a 0.6 JWS inside a #j= link is legacy_protocol, not collapsed (§14.3 step 11)', () => {
+    const a = PairIdentity.generate();
+    const request = makeConnectRequest({ initiator: a, displayName: 'Alex', sentAt: Instant.now(), sessionId });
+    const [, p] = request.compactJws.split('.') as [string, string, string];
+    const legacyHeader = Buffer.from('{"alg":"EdDSA","typ":"rdv-connect-req+jws"}').toString('base64url');
+    const input = `${legacyHeader}.${p}`;
+    const sig = Buffer.from(a.signing.ed25519.sign(Buffer.from(input, 'ascii'))).toString('base64url');
+    throws(() => parseConnectLink(`${host}/connect/${sessionId}#j=${input}.${sig}`, 'request'), code('legacy_protocol'));
+    // Another 0.7 leg's header under this prefix still collapses.
+    const accept = Buffer.from('{"alg":"EdDSA","typ":"rdv-connect-acc-v2+jws"}').toString('base64url');
+    throws(() => parseConnectLink(`${host}/connect/${sessionId}#j=${accept}.${p}.${sig}`, 'request'), code('proof_of_possession_failed'));
+  });
 });
 
 describe('the connect flow: self-connect, self-ack and key confirmation inside the flow', () => {

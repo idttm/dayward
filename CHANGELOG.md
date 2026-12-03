@@ -137,8 +137,13 @@ the post-quantum half holds ([SECURITY §15.7](Spec/SECURITY.md)). Wire protocol
   cryptography 51.0.0, x-wing 0.1.1), Go's crypto/hpke MLKEM768-X25519 vectors (KEM id `0x647a`), the
   FIPS 203 ML-KEM-768 and FIPS 204 ML-DSA-65 KATs (Python), and BouncyCastle bcprov-jdk18on 1.85
   reproduces every `pq_keys.json` value (Kotlin).
-- **Vectors:** 342 cases in 15 sets (was 330). `links.json` +3 (`accept_connect_accept_link_max_display_name`,
-  `reject_connect_link_fragment_not_a_compact_jws`, `reject_connect_link_over_1536_bytes`), the leg-3 case
+- **A 0.6 JWS inside a `#j=` connect link is `legacy_protocol`** (TRANSPORT §14.3 step 11, decided
+  2026-12-03): the link parser lets the JWS layer's `legacy_protocol` through instead of collapsing it
+  into `proof_of_possession_failed`, so the person learns the other phone needs an update. Every other
+  JWS/PoP failure of a link leg still collapses.
+- **Vectors:** 343 cases in 15 sets (was 330). `links.json` +4 (`accept_connect_accept_link_max_display_name`,
+  `reject_connect_link_fragment_not_a_compact_jws`, `reject_connect_link_over_1536_bytes`,
+  `reject_connect_link_with_v06_jws`), the leg-3 case
   carries `leg1_initiator_pq_signing_key_commitment_b64`, `reject_connect_link_with_p_fragment` now
   expects `legacy_protocol`; `wire_encoding.json` +2 and `one_scan.json` +1 (the byte cap);
   `key_confirmation.json` +1 (`reject_pair_secret_all_zero`) and K_conf fields on

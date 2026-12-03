@@ -392,8 +392,13 @@ func splitCompactShape(s string) ([]string, error) {
 // reports every JWS failure of a link leg — the pinned purpose header, the
 // signature, the signer binding — as proof_of_possession_failed, including
 // another leg's valid JWS under this leg's prefix. The JWS layer's own name
-// stays in the cause chain for diagnostics.
+// stays in the cause chain for diagnostics. The one exception is a 0.6 header
+// (legacy_protocol), passed through so the person learns that the other device
+// must update.
 func proofOfPossessionFailed(err error) error {
+	if ReasonOf(err) == ReasonLegacyProtocol {
+		return err
+	}
 	return failCause(ReasonProofOfPossessionFailed, "the link's JWS failed proof of possession", err)
 }
 

@@ -44,7 +44,7 @@ layer, are listed in
 | [SECURITY.md](SECURITY.md) | §15–§18 | Security considerations, conformance, versioning, known divergences |
 | [VECTOR_FORMAT.md](VECTOR_FORMAT.md) | — | The conformance-vector file format and the sets |
 
-The corpus has fifteen vector sets and 342 cases, pinned by
+The corpus has fifteen vector sets and 343 cases, pinned by
 [`vector_manifest.json`](vector_manifest.json). What each of the six implementations is checked
 against, and what that evidence does not cover, is in [docs/CONFORMANCE.md](../docs/CONFORMANCE.md).
 
@@ -1845,12 +1845,12 @@ and the link grammar ([TRANSPORT.md §14.3](TRANSPORT.md#143-connect-links)) sha
 | `wrong_scheme`, `wrong_host`, `unsupported_path` | link parse (TRANSPORT §14.3) | scheme not `https`; host off the allowlist; wrong path prefix for the expected leg (`links.json`) |
 | `invalid_link` | link parse | a connect path segment that is not a UUID; a space, control character, query, port, user info, percent-escape or dot segment in the raw link (`links.json`) |
 | `missing_fragment` | link parse | no `#`, or an empty fragment |
-| `legacy_protocol` | link parse; JWS; QR | a `#p=` fragment on a connect path (`links.json` `reject_connect_link_with_p_fragment`); one of the five 0.6 JWS headers (`jws.json`); a 0.6 one-scan QR without `initiator_pq_signing_key_commitment` (`one_scan.json`) |
+| `legacy_protocol` | link parse; JWS; QR | a `#p=` fragment on a connect path (`links.json` `reject_connect_link_with_p_fragment`); one of the five 0.6 JWS headers (`jws.json`), also inside a `#j=` connect link, where it is NOT collapsed into `proof_of_possession_failed` (TRANSPORT §14.3 step 11; `links.json` `reject_connect_link_with_v06_jws`); a 0.6 one-scan QR without `initiator_pq_signing_key_commitment` (`one_scan.json`) |
 | `invalid_fragment_payload` | link parse | a connect fragment that does not start with `j=` (and is not `p=`), is empty after it, or is not three base64url segments joined by two dots (`links.json`) |
 | `link_too_long` | link build (MUST); link parse (SHOULD) | a connect link over 1536 UTF-8 bytes (TRANSPORT §14.4; `links.json`, advisory on the receive side) |
 | `payload_too_large` | link parse | fragment over 32 768 UTF-8 bytes, or decoded payload over 24 576 bytes (TRANSPORT §14.4) |
 | `malformed_payload` | decode | a payload that is not valid canonical JSON of the expected type; a required field missing (e.g. `key_confirmation`, §8.2); a canonical one-scan invite MESSAGE without its commitment |
-| `proof_of_possession_failed` | connect link parse | ANY failure of the leg's JWS: wrong purpose header (including another leg's), bad signature, signer not the advertised DID (§8.3). The JWS layer itself names these `invalid_header` / `signature_verification_failed` (`jws.json`); a link parser collapses them (`links.json` `reject_connect_accept_on_connect_path`) |
+| `proof_of_possession_failed` | connect link parse | ANY failure of the leg's JWS except a 0.6 header (`legacy_protocol`, above): wrong purpose header (including another leg's), bad signature, signer not the advertised DID (§8.3). The JWS layer itself names these `invalid_header` / `signature_verification_failed` (`jws.json`); a link parser collapses them (`links.json` `reject_connect_accept_on_connect_path`) |
 | `session_mismatch` | link parse; connect flow; one-scan | the path's session id ≠ the signed `session_id`; two legs of one handshake name different sessions; a one-scan message's `session_id` ≠ the invite's |
 | `expired`, `sent_in_future` | connect legs 1–2; one-scan invite | freshness (§8.7): `sent_at` older than the maximum age, or ahead by more than the tolerance (reference `ConnectFreshnessError.expired` / `.sentInFuture`); a one-scan invite past its deadline is `expired` (TRANSPORT §13.10.5). No vector: the windows are policy |
 | `peer_mismatch` | connect flow | the ack is signed by another DID than the request; self-connect (an accept signed by the initiator's own DID) or self-ack (a request from the responder's own DID) |

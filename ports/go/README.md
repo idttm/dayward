@@ -174,7 +174,8 @@ Rules to know:
   pasted text before it parses a link. A connect link is parsed in the twelve steps of TRANSPORT.md
   §14.3: a 0.6 `#p=` fragment is `legacy_protocol`, a link over 1 536 UTF-8 bytes is
   `link_too_long` (builder and parser), and every JWS failure of a link leg is
-  `proof_of_possession_failed` (`VerifyConnect*JWS` below it keep the JWS layer's own names).
+  `proof_of_possession_failed` except a 0.6 header, which stays `legacy_protocol`
+  (`VerifyConnect*JWS` below it keep the JWS layer's own names).
 * **X-Wing.** A ciphertext whose X25519 part is one of the seven low-order points is refused
   (`decapsulation_failed`) by an explicit check before decapsulating; `crypto/ecdh` would refuse it
   too ("low order point"). A public key with an ML-KEM coefficient ≥ 3329 is refused

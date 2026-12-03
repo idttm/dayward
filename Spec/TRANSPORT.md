@@ -908,9 +908,13 @@ origin server. The link is fully self-contained and touches no server when opene
     one of these failures as `proof_of_possession_failed`** — including another leg's valid JWS under
     this leg's prefix (`links.json`, `reject_connect_accept_on_connect_path`). The JWS layer below keeps
     its own names (`invalid_header`, `signature_verification_failed`, `jws.json`); the link parser
-    collapses them because a caller's only correct response to any of them is to refuse the link. A
-    payload that verifies but is not the leg's type, or a field that fails its own check, reports
-    `malformed_payload` or that field's reason (`invalid_display_name`, …).
+    collapses them because a caller's only correct response to any of them is to refuse the link.
+    **One exception:** a JWS whose protected header is one of the five 0.6 literals (`JWSError`
+    `legacy_protocol`, [PROTOCOL.md §5.2](PROTOCOL.md#52-the-seven-pinned-purpose-headers))
+    is reported as **`legacy_protocol`**, not collapsed — the person must learn that the other phone
+    needs an update (`links.json`, `reject_connect_link_with_v06_jws`; §8.11 lists it under "link parse;
+    JWS"). A payload that verifies but is not the leg's type, or a field that fails its own check,
+    reports `malformed_payload` or that field's reason (`invalid_display_name`, …).
 12. The signed `session_id` equals the path segment: else `session_mismatch`.
 
 PQ **carriers** are not links: their JWS errors pass through unchanged

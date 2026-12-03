@@ -6,7 +6,7 @@
     "envelope": 16,
     "jws": 33,
     "key_confirmation": 15,
-    "links": 22,
+    "links": 23,
     "mailbox_address": 8,
     "one_scan": 30,
     "one_scan_receipt": 7,
@@ -18,5 +18,5 @@
     "timestamps": 58,
     "wire_encoding": 59
   },
-  "vectors_sha256": "c7c4068cf7bd46d718e27afe23cfbc8c6c46a3fc8d9d07bbbc5c93e8bbab10cb"
+  "vectors_sha256": "804cfb22e7a80cf2eaf292fa86cd3c8794747a73b06b758142f44b411f454d69"
 }
