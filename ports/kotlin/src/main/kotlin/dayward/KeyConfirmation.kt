@@ -35,6 +35,20 @@ enum class ConfirmationLeg(val label: String) {
         }
     }
     fun bindingHashReason(): String = if (this == ACCEPT) "invalid_request_hash" else "invalid_accept_hash"
+    /** Wire 0.2 (§8.5.2): leg 3 and the one-scan claim are keyed from the PairSecret, every other leg from X25519. */
+    val usesPairSecret: Boolean get() = this == ACK || this == ONE_SCAN_CLAIM
+}
+
+/** Wire 0.2 PairSecret-keyed confirmation (§8.5.2): info = LP32(["dayward/kc/v2", session_id]). */
+const val PAIR_SECRET_KC_INFO_LABEL = "dayward/kc/v2"
+
+/** Where a leg's K_conf comes from; a leg accepts exactly one source (§8.5.2). */
+sealed class ConfirmationKeySource {
+    class Agreement(myAgreementPrivateKey: ByteArray, peerAgreementPublicKey: ByteArray) : ConfirmationKeySource() {
+        val myAgreementPrivateKey = myAgreementPrivateKey.copyOf()
+        val peerAgreementPublicKey = peerAgreementPublicKey.copyOf()
+    }
+    class Secret(val pairSecret: PairSecret) : ConfirmationKeySource()
 }
 
 data class RoleSlots(
@@ -120,18 +134,50 @@ fun confirmationKey(myAgreementPrivateKey: ByteArray, peerAgreementPublicKey: By
     }
 }
 
-fun confirmationTag(leg: ConfirmationLeg, sessionId: String, bindingHash: String, slots: RoleSlots, myAgreementPrivateKey: ByteArray, peerAgreementPublicKey: ByteArray): ByteArray {
+/** K_conf = HKDF-SHA256(PairSecret, salt "dayward-v2", info LP32(["dayward/kc/v2", session_id])). */
+fun confirmationKey(pairSecret: PairSecret, sessionId: String): ByteArray {
+    validateSessionId(sessionId)
+    return hkdfSha256(pairSecret.rawRepresentation, utf8(PAIR_SECRET_SALT), pairSecretConfirmationInfo(sessionId))
+}
+
+fun pairSecretConfirmationInfo(sessionId: String): ByteArray = lp32(listOf(utf8(PAIR_SECRET_KC_INFO_LABEL), utf8(sessionId)))
+
+/** The tag for [leg], keyed from the one source the leg allows. */
+fun confirmationTag(leg: ConfirmationLeg, sessionId: String, bindingHash: String, slots: RoleSlots, source: ConfirmationKeySource): ByteArray {
     val transcript = confirmationTranscript(leg, sessionId, bindingHash, slots)
-    val key = confirmationKey(myAgreementPrivateKey, peerAgreementPublicKey, sessionId)
+    val key = when (source) {
+        is ConfirmationKeySource.Agreement -> {
+            if (leg.usesPairSecret) throw DaywardError("leg_requires_pair_secret", "${leg.name} is keyed from the PairSecret")
+            confirmationKey(source.myAgreementPrivateKey, source.peerAgreementPublicKey, sessionId)
+        }
+        is ConfirmationKeySource.Secret -> {
+            if (!leg.usesPairSecret) throw DaywardError("leg_requires_agreement_keys", "${leg.name} is keyed from X25519")
+            confirmationKey(source.pairSecret, sessionId)
+        }
+    }
     val mac = Mac.getInstance("HmacSHA256")
     mac.init(SecretKeySpec(key, "HmacSHA256"))
     return mac.doFinal(transcript)
 }
 
-fun verifyConfirmationTag(tag: ByteArray, leg: ConfirmationLeg, sessionId: String, bindingHash: String, slots: RoleSlots, myAgreementPrivateKey: ByteArray, peerAgreementPublicKey: ByteArray) {
-    val expected = confirmationTag(leg, sessionId, bindingHash, slots, myAgreementPrivateKey, peerAgreementPublicKey)
-    if (!constantTimeEqual(tag, expected)) throw DaywardError("tag_mismatch", "tag mismatch")
+fun confirmationTag(leg: ConfirmationLeg, sessionId: String, bindingHash: String, slots: RoleSlots, myAgreementPrivateKey: ByteArray, peerAgreementPublicKey: ByteArray): ByteArray =
+    confirmationTag(leg, sessionId, bindingHash, slots, ConfirmationKeySource.Agreement(myAgreementPrivateKey, peerAgreementPublicKey))
+
+fun confirmationTag(leg: ConfirmationLeg, sessionId: String, bindingHash: String, slots: RoleSlots, pairSecret: PairSecret): ByteArray =
+    confirmationTag(leg, sessionId, bindingHash, slots, ConfirmationKeySource.Secret(pairSecret))
+
+/** Constant-time check of a received tag (§8.5.2). */
+fun verifyConfirmationTag(tag: ByteArray, leg: ConfirmationLeg, sessionId: String, bindingHash: String, slots: RoleSlots, source: ConfirmationKeySource) {
+    val expected = confirmationTag(leg, sessionId, bindingHash, slots, source)
+    // one_scan_receipt.json names this refusal `key_confirmation_mismatch`; every other set says `tag_mismatch`.
+    if (!constantTimeEqual(tag, expected)) throw DaywardError(if (leg == ConfirmationLeg.ONE_SCAN_RECEIPT) "key_confirmation_mismatch" else "tag_mismatch", "tag mismatch")
 }
+
+fun verifyConfirmationTag(tag: ByteArray, leg: ConfirmationLeg, sessionId: String, bindingHash: String, slots: RoleSlots, myAgreementPrivateKey: ByteArray, peerAgreementPublicKey: ByteArray) =
+    verifyConfirmationTag(tag, leg, sessionId, bindingHash, slots, ConfirmationKeySource.Agreement(myAgreementPrivateKey, peerAgreementPublicKey))
+
+fun verifyConfirmationTag(tag: ByteArray, leg: ConfirmationLeg, sessionId: String, bindingHash: String, slots: RoleSlots, pairSecret: PairSecret) =
+    verifyConfirmationTag(tag, leg, sessionId, bindingHash, slots, ConfirmationKeySource.Secret(pairSecret))
 
 fun roleKeyedInputs(leg: ConfirmationLeg, sessionId: String, bindingHash: String, myRole: String, meDid: String, meAgreementPublicKey: ByteArray, peerDid: String, peerAgreementPublicKey: ByteArray, myAgreementPrivateKey: ByteArray): Triple<ConfirmationLeg, RoleSlots, ByteArray> {
     // helper to build slots keyed by role, mirroring TS roleKeyedInputs

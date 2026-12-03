@@ -2,7 +2,7 @@ package dayward
 
 import dayward.internal.*
 
-const val PROTOCOL_VERSION = "0.1"
+const val PROTOCOL_VERSION = "0.2"
 
 enum class Intent(val wire: String) {
     MEET_INVITE("meet.invite.v1"),
