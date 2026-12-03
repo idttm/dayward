@@ -411,17 +411,26 @@ Since Dayward 0.7 an identity holds two more private keys, and every secret and 
 | X-Wing | X25519 + ML-KEM-768 (`draft-connolly-cfrg-xwing-kem`) | 1216 bytes | the 32-byte seed | the KEM step of pairing (§8.9); ciphertext 1120 bytes |
 
 * **The DID does not change.** It stays the Ed25519 `did:key` of §3.2: the DID is the name. The
-  ML-DSA-65 public key is **advertised in the signed handshake** (`pq_signing_public_key`, §8.2), bound
-  to the DID by the composite proof of possession (§8.3), and **pinned per pair**: every later
-  signature from that DID is verified against the DID's Ed25519 key AND the pinned ML-DSA-65 key. A
-  client stores the pinned key with the pair row; a different key on a later message is a different
-  peer.
-* **The X-Wing key is used once per pairing**, never per message. Its public half rides the first
-  message of the handshake that a peer sends (leg 1 `ConnectRequest`, or the one-scan `OneScanDeposit`);
-  the reply carries the ciphertext (leg 2 `ConnectAccept`, or `OneScanConfirm`). **Neither key is ever
-  in the one-scan QR**, whose payload is byte-for-byte the 0.6 one (TRANSPORT.md §13.10).
+  ML-DSA-65 public key is **advertised in a composite-signed handshake message** (`pq_signing_public_key`
+  in leg 2 `ConnectAccept` and leg 3 `ConnectAck`, §8.2, or the one-scan deposit and first-contact
+  messages), bound to the DID by the composite proof of possession (§8.3), and **pinned per pair**:
+  every later signature from that DID is verified against the DID's Ed25519 key AND the pinned
+  ML-DSA-65 key. A client stores the pinned key with the pair row; a different key on a later message
+  is a different peer.
+* **The initiator's key is committed to before it is shown.** Leg 1 (`ConnectRequest`) and the
+  one-scan QR carry only `initiator_pq_signing_key_commitment` = SHA-256 of the initiator's ML-DSA-65
+  public key (32 bytes). The key itself arrives later (leg 3, or the one-scan first-contact message)
+  and the receiver **MUST** refuse it unless its SHA-256 equals the commitment
+  (`pq_signing_key_commitment_mismatch`). In the one-scan flow this gives the QR's out-of-band channel
+  real post-quantum authentication of the shower; in the link flow it keeps leg 1 near 1 KB.
+* **The X-Wing key is used once per pairing**, never per message, and it is always the
+  **responder's** key that is encapsulated to. The responder advertises it (leg 2 `ConnectAccept.kem_public_key`,
+  or `OneScanDeposit.responder_kem_public_key`); the initiator encapsulates and returns the ciphertext
+  (leg 3 `ConnectAck.kem_ciphertext`, or `OneScanConfirm.kem_ciphertext`). **No full post-quantum key is
+  ever in the one-scan QR or the `/connect` link**; the QR grows over 0.6 by the 32-byte commitment
+  only (TRANSPORT.md §13.10).
 * A key of any other length is refused at decode (`invalid_pq_signing_key`, `invalid_kem_public_key`,
-  `invalid_kem_ciphertext`).
+  `invalid_kem_ciphertext`, `invalid_pq_signing_key_commitment`).
 * **Randomness.** X-Wing encapsulation and ML-DSA-65 signing (hedged, FIPS 204 §3.4) draw fresh
   entropy, like the Ed25519 signing and AEAD nonces before them, so ciphertexts and signatures are not
   reproducible; vectors that contain them are verify-only ([VECTOR_FORMAT.md](VECTOR_FORMAT.md)).
@@ -516,11 +525,20 @@ the QR code, so holding it means much less than holding a pair's address; see
 
 ### 5.1 The profile
 
-Dayward uses RFC 7515 JWS **compact serialization** with ONE algorithm, the composite
-**`ML-DSA-65-Ed25519`** (named after `draft-ietf-jose-pq-composite-sigs`; wire 0.2). No other algorithm
-exists in this protocol — in particular `EdDSA`, the only algorithm of wire 0.1, **MUST** be refused:
-there is no downgrade path. There is no JWK, no `kid`, no unprotected header, no JSON serialization,
-no critical-header extension.
+Dayward uses RFC 7515 JWS **compact serialization** with the composite algorithm
+**`DW-MLDSA65-Ed25519-v1`** (wire 0.2) for every purpose except one. **`DW-MLDSA65-Ed25519-v1` is
+Dayward's own construction. It is NOT the IETF `draft-ietf-jose-pq-composite-sigs` algorithm**: the
+message representative, the domain label and the context differ, and a token from one does not verify
+under the other. The `DW-` prefix and `-v1` suffix say so in the header.
+
+**The one classical purpose.** Leg 1 of the three-leg connect (`ConnectRequest`, §8.2) is signed with
+plain RFC 8037 **`EdDSA`** (Ed25519 over the signing input, 64-byte signature) under its own header
+`{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}`. This keeps the `/connect` link near 1 KB; the
+request commits to the initiator's ML-DSA-65 key, which is composite-proven on leg 3. The cost is
+stated in [SECURITY.md §15.7](SECURITY.md). No purpose accepts the other algorithm: a composite
+signature under the leg-1 header, or an EdDSA signature under a composite header, is refused. There is
+no downgrade path. There is no JWK, no `kid`, no unprotected header, no JSON serialization, no
+critical-header extension.
 
 ```
 compact = B64URL(protectedHeader) ‖ "." ‖ B64URL(payload) ‖ "." ‖ B64URL(signature)
@@ -549,9 +567,10 @@ signature = ML-DSA-65.Sign(mldsaKey, M') (3309 bytes) ‖ Ed25519.Sign(edKey, M'
   ML-DSA-only (3309) one — **MUST** be refused (`invalid_signature_length`).
 * `LP32` is the length-prefixed encoding of §8.5.3. Binding both public keys into `M'` defeats
   key-substitution and stripping: neither half can be lifted into a token for another key pair.
-* `M'` is a Dayward construction, deliberately not byte-identical to the draft's message
-  representative, whose details are still moving; the algorithm NAME follows the draft so a reader
-  knows what family this is. ML-DSA-65 is used in its pure form with an empty context string.
+* `M'` is a Dayward construction, deliberately not byte-identical to the IETF draft's message
+  representative. ML-DSA-65 is used in its pure form with the **context string
+  `"dayward-composite-v1"`** (the same domain label as in `M'`, FIPS 204 `ctx`). A verifier **MUST**
+  pass it: an ML-DSA half made with an empty context does not verify.
 
 ### 5.2 The five pinned purpose headers
 
@@ -561,19 +580,24 @@ a JSON encoder.
 
 | Purpose | Protected header bytes (exact) | Signs |
 |---|---|---|
-| envelope | `{"alg":"ML-DSA-65-Ed25519","typ":"rdv-env+jws"}` | a `SealedEnvelope` (§7.5) |
-| mandate | `{"alg":"ML-DSA-65-Ed25519","typ":"rdv-mnd+jws"}` | a `Mandate` ([MESSAGES.md §12](MESSAGES.md#12-consent-and-delegation-l4--defined-not-deliverable)) |
-| connect request | `{"alg":"ML-DSA-65-Ed25519","typ":"rdv-connect-req+jws"}` | a `ConnectRequest` (§8.2) |
-| connect accept | `{"alg":"ML-DSA-65-Ed25519","typ":"rdv-connect-acc+jws"}` | a `ConnectAccept` (§8.2) |
-| connect ack | `{"alg":"ML-DSA-65-Ed25519","typ":"rdv-connect-ack+jws"}` | a `ConnectAck` (§8.2) |
+| envelope | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-env+jws"}` | a `SealedEnvelope` (§7.5) |
+| mandate | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-mnd+jws"}` | a `Mandate` ([MESSAGES.md §12](MESSAGES.md#12-consent-and-delegation-l4--defined-not-deliverable)) |
+| connect request | `{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}` (classical, see §5.1) | a `ConnectRequest` (§8.2) |
+| connect accept | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-acc+jws"}` | a `ConnectAccept` (§8.2) |
+| connect ack | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-ack+jws"}` | a `ConnectAck` (§8.2) |
 
 No spaces, no reordering, no extra members. `alg` precedes `typ`. A verifier **MUST** compare the
 decoded header to the expected purpose's bytes **for byte equality** — not by parsing the JSON and
 comparing fields. There is no legitimate reason to accept any other spelling.
 
 The bare header `{"alg":"EdDSA"}` (used by RFC 8037's own Appendix A.4 test vector, and by an
-earlier revision of this protocol) and every wire-0.1 header `{"alg":"EdDSA","typ":…}` **MUST be
-rejected** by every purpose-based verification path (`invalid_header`).
+earlier revision of this protocol) and every other header **MUST be rejected** by every purpose-based
+verification path (`invalid_header`). **Legacy headers are reported apart.** The five exact Dayward 0.6
+header literals `{"alg":"EdDSA","typ":"rdv-env+jws"}`, `…"rdv-mnd+jws"}`, `…"rdv-connect-req+jws"}`,
+`…"rdv-connect-acc+jws"}` and `…"rdv-connect-ack+jws"}` are recognised **before** the purpose check
+and refused as `legacy_protocol` (still a refusal, never a fallback), so an app can tell its user that
+the other phone must update. A one-scan QR without `initiator_pq_signing_key_commitment` is refused
+the same way.
 
 ### 5.3 The ordering rule, and why it is load-bearing
 
@@ -1098,13 +1122,16 @@ are the only ways a pair comes into existence; there is no cold outreach and no 
  row: pending                                     verify PoP, session_id, freshness
                                                   human sees display_name, accepts
                                                   mint pair identity
-                                    ◄─── human ─── leg 2: SignedConnectAccept  (+ key_confirmation)
+                                    ◄─── human ─── leg 2: SignedConnectAccept  (+ ML-DSA pk,
+                                                  X-Wing pk, X25519-keyed key_confirmation)
  verify PoP, session_id, freshness,
- request_hash, key_confirmation
+ request_hash, key_confirmation (rdv-kc-v1)
+ encapsulate to B's X-Wing pk → PairSecret
  row: pending → ACTIVE
  leg 3: SignedConnectAck ─────────── human ──────►
- (+ key_confirmation)                             verify PoP, session_id, signer,
-                                                  accept_hash, key_confirmation
+ (+ ML-DSA pk, X-Wing ct,                         check ML-DSA pk against leg-1 commitment,
+  PairSecret-keyed key_confirmation)              verify PoP, session_id, signer, accept_hash,
+                                                  decapsulate → PairSecret, key_confirmation
                                                   row: awaitingInitiatorAck → ACTIVE
 ```
 
@@ -1124,17 +1151,17 @@ leg 3.
 | `agreement_public_key` | `B64(32 bytes)` | MUST be 32 bytes and canonical (§3.5) |
 | `sent_at` | timestamp | whole-second, floored at construction and decode |
 | `session_id` | string | non-empty after trimming (same 26-scalar set); no ASCII control character and no `Bidi_Control=Yes` scalar; ≤ 256 Unicode scalars |
-| `pq_signing_public_key` | `B64(1952 bytes)` | the sender's ML-DSA-65 public key (§3.6); MUST be 1952 bytes; MUST be the key the composite signature verifies under |
-| `kem_public_key` | `B64(1216 bytes)` | the initiator's X-Wing public key (§8.9); MUST be 1216 bytes |
+| `initiator_pq_signing_key_commitment` | `B64(32 bytes)` | SHA-256 of the initiator's ML-DSA-65 public key (§3.6); MUST be 32 bytes. Leg 1 carries no post-quantum key and is signed classically (EdDSA, §5.1) |
 
-**`ConnectAccept`** — signed under purpose **connect accept**. The first six of the above
-(everything but `kem_public_key`), **plus**:
+**`ConnectAccept`** — signed under purpose **connect accept** (composite). The first five of the
+above (everything but the commitment), **plus**:
 
 | Key | Type | Validation |
 |---|---|---|
 | `request_hash` | string | exactly 64 characters, each `0-9` or lowercase `a-f` |
-| `key_confirmation` | `B64(32 bytes)` | MUST be exactly 32 bytes |
-| `kem_ciphertext` | `B64(1120 bytes)` | the X-Wing ciphertext the responder encapsulated to `kem_public_key` (§8.9); MUST be 1120 bytes |
+| `key_confirmation` | `B64(32 bytes)` | MUST be exactly 32 bytes; X25519-keyed (rdv-kc-v1, §8.5) |
+| `pq_signing_public_key` | `B64(1952 bytes)` | the responder's ML-DSA-65 public key (§3.6); MUST be 1952 bytes; MUST be the key the composite signature verifies under |
+| `kem_public_key` | `B64(1216 bytes)` | the responder's X-Wing public key (§8.9); MUST be 1216 bytes |
 
 **`ConnectAck`** — signed under purpose **connect ack**. A deliberately small, distinct shape — an
 ack conveys no new identity, so there is nothing in it for a role-confusion attack to reuse.
@@ -1144,7 +1171,9 @@ ack conveys no new identity, so there is nothing in it for a role-confusion atta
 | `session_id` | string | as above |
 | `signing_did` | string | MUST decode as a `did:key`; A's own DID |
 | `accept_hash` | string | exactly 64 lowercase hex characters |
-| `key_confirmation` | `B64(32 bytes)` | MUST be exactly 32 bytes |
+| `key_confirmation` | `B64(32 bytes)` | MUST be exactly 32 bytes; PairSecret-keyed (dayward/kc/v2, §8.5) |
+| `pq_signing_public_key` | `B64(1952 bytes)` | the initiator's ML-DSA-65 public key; MUST be 1952 bytes; its SHA-256 MUST equal leg 1's `initiator_pq_signing_key_commitment`, checked BEFORE the composite signature (`pq_signing_key_commitment_mismatch`) |
+| `kem_ciphertext` | `B64(1120 bytes)` | the X-Wing ciphertext the initiator encapsulated to `ConnectAccept.kem_public_key` (§8.9); MUST be 1120 bytes |
 
 > **On every field in this specification validated as "non-empty after trimming whitespace"**
 > (`display_name`, `session_id` here; `title` in
@@ -1286,8 +1315,12 @@ CDH on Curve25519.
 
 #### 8.5.2 The confirmation key
 
-**Wire 0.2: legs 2 and 3 (and the one-scan claim leg) key from the `PairSecret`** (§8.9), so a valid
-tag also proves both sides derived the same KEM secret:
+**Wire 0.2: leg 3 (`ConnectAck`) and the one-scan claim leg key from the `PairSecret`** (§8.9), so a
+valid tag also proves the sender derived the same KEM secret. **Leg 2 (`ConnectAccept`) is
+X25519-keyed (the `rdv-kc-v1` derivation below)**: the responder sends it before the initiator has
+encapsulated, so no PairSecret exists yet. Consequence: in the link flow only the responder receives a
+PairSecret-keyed tag; the initiator goes active on an X25519-keyed tag, a composite signature and
+its own encapsulation ([SECURITY.md §15.7](SECURITY.md)).
 
 ```
 K_conf = HKDF-SHA256( IKM  = PairSecret,
@@ -1298,8 +1331,9 @@ K_conf = HKDF-SHA256( IKM  = PairSecret,
 
 The transcript (§8.5.3) and the tag (`HMAC-SHA256(K_conf, transcript)`) are unchanged.
 `key_confirmation.json` pins this derivation from a given pair secret. The X25519 derivation below is
-kept for the one-scan bootstrap legs that run before a pair secret exists (deposit, check code,
-decline, lock receipt — TRANSPORT.md §13.10); a leg is keyed one way or the other, never both, and
+used for leg 2 and for the one-scan bootstrap legs that run before a pair secret exists (deposit,
+check code, decline, lock receipt — TRANSPORT.md §13.10); a leg is keyed one way or the other, never
+both, and
 the reference refuses the wrong key source (`leg_requires_pair_secret`,
 `leg_requires_agreement_keys`).
 
@@ -1569,34 +1603,36 @@ envelope key (§7.2), the confirmation key (§8.5.2) and the mailbox address
 
 ```
 parties     = (initiatorDID, initiatorAgreementKey, initiatorMLDSAKey,
-               responderDID, responderAgreementKey, responderMLDSAKey, kemPublicKey)
-(ct, ss)    = XWing.Encapsulate(kemPublicKey)                  — by the encapsulating side
-ss          = XWing.Decapsulate(kemPrivateKey, ct)             — by the KEM-key owner
+               responderDID, responderAgreementKey, responderMLDSAKey, responderKEMPublicKey)
+commitment  = SHA256(initiatorMLDSAKey)                         — §3.6
+(ct, ss)    = XWing.Encapsulate(responderKEMPublicKey)          — by the INITIATOR
+ss          = XWing.Decapsulate(responderKEMPrivateKey, ct)     — by the RESPONDER
 Z           = X25519( myAgreementPrivateKey , peerAgreementPublicKey )
 transcript  = LP32([ UTF8("dayward/pair-secret-transcript/v2"),
-                     UTF8(initiatorDID), initiatorAgreementKey, initiatorMLDSAKey,
+                     UTF8(initiatorDID), initiatorAgreementKey, initiatorMLDSAKey, commitment,
                      UTF8(responderDID), responderAgreementKey, responderMLDSAKey,
-                     kemPublicKey, ct ])
+                     responderKEMPublicKey, ct ])
 PairSecret  = HKDF-SHA256( IKM  = Z ‖ ss,
                            salt = UTF8("dayward-v2"),
                            info = LP32([ UTF8("dayward/pair-secret/v2"), UTF8(pairId), SHA256(transcript) ]),
                            L    = 32 )
 ```
 
-| Flow | Advertises `kemPublicKey` | Encapsulates, sends `ct` | Decapsulates |
+| Flow | Advertises the X-Wing key (responder) | Encapsulates, sends `ct` (initiator) | Decapsulates (responder) |
 |---|---|---|---|
-| three-leg connect (§8.2) | initiator, in leg 1 `ConnectRequest.kem_public_key` | responder, in leg 2 `ConnectAccept.kem_ciphertext` | initiator, on leg 2 |
+| three-leg connect (§8.2) | B, in leg 2 `ConnectAccept.kem_public_key` | A, in leg 3 `ConnectAck.kem_ciphertext` | B, on leg 3 |
 | one-scan (TRANSPORT.md §13.10) | scanner, in `OneScanDeposit.responder_kem_public_key` | shower, in `OneScanConfirm.kem_ciphertext` | scanner, on the confirm |
 
 * `Z` is the static-static X25519 secret (§7.2): it is all-zero-checked exactly as §8.5.2 says.
 * Both IKM halves are 32 bytes; `Z` comes first. HKDF over the concatenation is a dual-PRF combiner:
   the output is pseudorandom if EITHER half is.
-* The transcript binds both identities in role order, both ML-DSA keys, the KEM public key and the
-  ciphertext, so a substituted key or ciphertext yields a different `PairSecret` — and therefore a
+* The transcript binds both identities in role order, both ML-DSA keys, the initiator's key
+  commitment, the KEM public key and the ciphertext, so a substituted key or ciphertext yields a different `PairSecret` — and therefore a
   `key_confirmation` tag (§8.5.2) the other side refuses. ML-KEM decapsulation never fails outright
   for a well-formed but wrong ciphertext (implicit rejection); the tag is what catches it.
 * A `ct` or key of the wrong length is refused before any KEM work.
-* The `PairSecret` is never on the wire and has no JSON form.
+* The `PairSecret` is never on the wire and has no JSON form. `pair_secret.json` publishes `Z`, `ss`,
+  every transcript field, the transcript, its SHA-256 and the `PairSecret` in hex.
 
 Known answers (computed independently, pinned in `PostQuantumTests`): with `Z` = the RFC 7748 §6.1
 shared secret, `ss` = bytes `0x20…0x3f`, `pairId` = `"0123456789abcdef"`×4 and

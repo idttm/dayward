@@ -648,8 +648,8 @@ ciphertext today and decrypt it once a large quantum computer exists. Signatures
 from that day forward, but the bodies of today's messages are at risk from today. Wire 0.2 therefore
 keys every active pair from a `PairSecret` that mixes the X25519 secret with an X-Wing (X25519 +
 ML-KEM-768) secret ([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-02)), and
-signs everything with a composite ML-DSA-65 + Ed25519 signature
-([PROTOCOL.md §5.1](PROTOCOL.md#51-the-profile)).
+signs everything but leg 1 of the link flow with the composite `DW-MLDSA65-Ed25519-v1` signature
+([PROTOCOL.md §5.1](PROTOCOL.md#51-the-profile)) — Dayward's own construction, not the IETF draft's.
 
 **Why hybrid, not a replacement.** Each half guards against the other failing. ML-KEM and ML-DSA are
 standardized (FIPS 203/204) but young, and their implementations even younger; X25519 and Ed25519 are
@@ -666,31 +666,61 @@ long-term agreement keys the handshake key-confirms.
 | ML-DSA-65 public key / signature | 1952 / 3309 |
 | composite signature (`mldsa ‖ ed25519`) | 3373 |
 | a signed envelope with a 4 KB body | about 12 KB (relay cap 64 KiB) |
-| `/connect/` and `/connect-accept/` link payload | about 10.7 KB decoded, 14.3 KB URL (cap 24 576 decoded); 0.6 links were under 1 KB |
-| one-scan QR (`rdv1p:`) | unchanged — no PQ material in it |
+| `/connect/` link (leg 1) | about 0.9 KB URL (888 bytes for the vector in `links.json`; tests cap it at 1.5 KB) — the DID, the X25519 key, the session id and a 32-byte commitment |
+| `/connect-accept/` and `/connect-ack/` links (legs 2, 3) | about 14 KB URL each (cap 24 576 decoded): an ML-DSA-65 key, an X-Wing key or ciphertext, a composite signature |
+| one-scan QR (`rdv1p:`) | the 0.6 payload plus the 32-byte commitment (85 canonical bytes, about 113 QR characters more) |
 
-Envelopes grow only by the signature; there is no per-message KEM. The connect links grow because leg 1
-carries two PQ public keys and leg 2 a PQ key and the ciphertext. They stay under the link cap, but a
-14 KB URL can be truncated by some chat apps; the one-scan flow carries the same material over the relay
-instead.
+Envelopes grow only by the signature; there is no per-message KEM. Leg 1 — the link a person pastes
+first, into a chat with someone who has not yet agreed to anything — stays near its 0.6 size: it
+carries only a SHA-256 commitment to the initiator's ML-DSA-65 key, and it is signed classically.
+Legs 2 and 3 carry the PQ keys, the ciphertext and composite signatures; a 14 KB URL can be truncated
+by some chat apps, and the one-scan flow carries the same material over the relay instead.
+
+**What the small leg 1 costs, stated plainly.**
+
+* **The leg-1 signature is classical.** `ConnectRequest` is signed with Ed25519 alone
+  (`{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}`). A future quantum forger can produce a leg 1 in
+  anyone's name. It gains nothing it can finish: the commitment in that leg 1 must match the ML-DSA-65
+  key that leg 3 proves possession of under a composite signature, and the responder pins that key.
+  Forging leg 1 for a victim's DID therefore also requires forging the victim's composite leg 3 — that
+  is, breaking ML-DSA-65.
+* **The initiator gets no PairSecret confirmation back.** Leg 2's key confirmation is X25519-keyed
+  (rdv-kc-v1), because the responder has no PairSecret until the initiator encapsulates on leg 3. Only
+  the responder receives a PairSecret-keyed tag (leg 3). The initiator goes active trusting its own
+  encapsulation to the X-Wing key in a composite-signed leg 2; if the responder's decapsulation fails
+  or is tampered with, the responder refuses leg 3 and the initiator learns of it only when no traffic
+  arrives. Nothing is ever decrypted under a mismatched secret: every envelope's AEAD fails.
 
 **Residuals, stated plainly.**
 
-* **One-scan first contact is classical-only.** The deposit (with the scanner's display name and
-  keys), the check code, the decline and the lock receipt are sealed with the X25519 bootstrap key
-  ([PROTOCOL.md §7.2](PROTOCOL.md#72-key-derivation)) because no `PairSecret` exists yet. A
-  harvest-now adversary who later breaks X25519 learns those few bootstrap messages (a display name and
-  public keys), never an active pair's traffic. The claim leg and everything after are hybrid.
-* **The PQ keys are trusted on first use, like the DID.** They are bound to the DID by the composite
-  proof of possession and pinned; first-contact MITM remains out of scope (§15.2).
+* **Confidentiality of all one-scan legs is classical (bootstrap envelope); the key schedule is
+  hybrid.** The deposit, the first-contact confirm, the check code, the decline and the lock receipt
+  are all sealed with the X25519 bootstrap key
+  ([PROTOCOL.md §7.2](PROTOCOL.md#72-key-derivation)) because no `PairSecret` exists while they travel.
+  The `PairSecret` those legs establish is hybrid, and so is everything sealed after it. The link
+  flow's legs are not encrypted at all (they ride a URL fragment). A harvest-now-decrypt-later
+  attacker who records the pairing and later breaks X25519 **learns**: both display names, both DIDs,
+  every public key (X25519, ML-DSA-65, X-Wing), the session id, the deposit hash, the X-Wing
+  ciphertext and a claim tag. It **never learns** the `PairSecret` (that needs the X-Wing shared
+  secret, i.e. breaking ML-KEM-768 as well) and therefore never any active-pair traffic.
+* **The QR authenticates the shower post-quantum.** The one-scan QR carries
+  `initiator_pq_signing_key_commitment`; the scanner checks the ML-DSA-65 key in the first-contact
+  message against it before pinning anything
+  (`OneScanFirstContactMessage.openFirstContact(…senderPQSigningKeyCommitment:)`). The out-of-band
+  scan, not trust on first use, binds that key.
+* **The link flow's PQ keys are trusted on first use, like the DID.** They are bound to the DID by the
+  composite proof of possession (and, for the initiator, the leg-1 commitment) and pinned;
+  first-contact MITM remains out of scope (§15.2).
 * **No forward secrecy, as before.** A stolen `PairSecret` (or both the X25519 and the X-Wing private
   keys) decrypts the pair's history. Store the `PairSecret` and the seeds like the other private keys.
 * **Randomness.** X-Wing encapsulation and hedged ML-DSA-65 signing draw from the platform RNG, like
   Ed25519 signing and the AEAD nonce. A broken RNG at encapsulation weakens only the KEM half.
 
-**Downgrade.** There is none to attempt: `EdDSA` tokens and `protocol_version` `"0.1"` are refused, and
-the connect legs require the new fields. A 0.6 peer cannot pair with a 0.7 peer at all — both devices
-upgrade together (§17).
+**Downgrade.** There is none to attempt: every purpose accepts exactly one algorithm (composite, or
+EdDSA for leg 1 only, under a header no 0.6 build emits), `protocol_version` `"0.1"` is refused, and
+the connect legs and the QR require the new fields. A 0.6 peer cannot pair with a 0.7 peer at all —
+both devices upgrade together (§17). The exact 0.6 header literals and a 0.6 QR are refused as
+`legacy_protocol`, a distinct refusal so an app can say "the other phone must update".
 
 ---
 
@@ -845,8 +875,9 @@ Cheap tests that catch the §15.3 failures:
      sender/recipient AAD (each presents as "this message could not be read");
    * the one-scan lock receipt became a required leg
      ([§15.4d](#154d-the-one-scan-lock-receipt--why-a-checkcode-needs-prior-commitment));
-   * v0.7.0 changes the JWS algorithm to the composite `ML-DSA-65-Ed25519`, adds required PQ fields to
-     the connect legs and the one-scan messages, and keys envelopes, key confirmation and the mailbox
+   * v0.7.0 changes the JWS algorithm to the composite `DW-MLDSA65-Ed25519-v1` (leg 1 of the link
+     flow stays EdDSA under a new header), adds required PQ fields to the connect legs, the QR and the
+     one-scan messages, and keys envelopes, key confirmation and the mailbox
      address from the hybrid `PairSecret` (§15.7). This one IS detectable as a version difference on
      the L2 path (`protocol_version` `"0.2"`), and every 0.6 signature fails at its header;
    * v0.6.0 addresses a pair's mailbox by the derived address

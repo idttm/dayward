@@ -12,31 +12,63 @@ the post-quantum half holds ([SECURITY §15.7](Spec/SECURITY.md)). Wire protocol
 ### Breaking
 
 - **Wire protocol `0.2`. A 0.6 peer cannot pair or talk with a 0.7 peer.** A `0.1` message is refused with
-  `ProtocolVersionError.unsupportedProtocolVersion`; a 0.6 connect leg or envelope is refused because its
-  JWS says `EdDSA`. No migration: existing pairs must pair again.
-- **One pair secret.** Pairing now derives a 32-byte `PairSecret` = HKDF-SHA256(X25519 Z ‖ X-Wing shared
+  `ProtocolVersionError.unsupportedProtocolVersion`. A 0.6 connect leg or envelope (one of the five exact
+  0.6 JWS header literals) is refused as `JWSError.legacyProtocol`, and a 0.6 QR as
+  `OneScanQRCodeError.legacyProtocol` — distinct refusals so an app can say "the other phone must
+  update". No migration: existing pairs must pair again.
+- **Platforms: iOS 26 and macOS 26 minimum.** CryptoKit's `MLDSA65` and `XWingMLKEM768X25519` exist only
+  there, so the package no longer builds for older Apple deployment targets. **This is a breaking change
+  for every consumer, not just for wire peers.** swift-crypto 4.3 elsewhere.
+- **One pair secret.** Pairing derives a 32-byte `PairSecret` = HKDF-SHA256(X25519 Z ‖ X-Wing shared
   secret, salt `dayward-v2`, info bound to the pair id and a transcript of both DIDs, both X25519 keys, both
-  ML-DSA-65 keys, the X-Wing public key and ciphertext) ([PROTOCOL §8.9](Spec/PROTOCOL.md)). The envelope
-  key, the mailbox address and the pairing key-confirmation key derive from it with `v2` labels. The
-  X-Wing public key rides the first relay message (`connect_request`, the one-scan deposit) and the
-  ciphertext rides the reply (`connect_accept`, the one-scan confirm). The QR and the one-scan link do
-  not grow; connect links do (about 14 KB, [TRANSPORT §14.4](Spec/TRANSPORT.md)).
-- **Composite signatures.** Every JWS is `alg: "ML-DSA-65-Ed25519"` (after
-  draft-ietf-jose-pq-composite-sigs): ML-DSA-65 ‖ Ed25519 over one domain-separated message, both must
-  verify. `EdDSA` and every other `alg` are refused. The DID stays `did:key` Ed25519; the ML-DSA-65 key is
-  advertised in the handshake under the composite proof of possession and pinned per pair.
-- **New wire fields.** `connect_request`: `pq_signing_public_key`, `kem_public_key`. `connect_accept`:
-  `pq_signing_public_key`, `kem_ciphertext`. One-scan deposit: `responder_pq_signing_public_key`,
-  `responder_kem_public_key`; confirm: `kem_ciphertext`; every one-scan first-contact body is wrapped with
-  `sender_pq_signing_public_key`. The one-scan claim key confirmation is keyed from the pair secret.
-- **Swift API.** `PairIdentity` holds an ML-DSA-65 and an X-Wing key and its persisted representation
-  gains both seeds. `PairPublicIdentity` carries the peer's pinned ML-DSA-65 key. `JWS`, `SignedEnvelope`,
+  ML-DSA-65 keys, the initiator's key commitment, the responder's X-Wing public key and the ciphertext)
+  ([PROTOCOL §8.9](Spec/PROTOCOL.md)). The envelope key, the mailbox address and the leg-3/claim
+  key-confirmation key derive from it with `v2` labels. In both flows the RESPONDER advertises the X-Wing
+  key (`connect_accept`, the one-scan deposit) and the INITIATOR encapsulates (`connect_ack`, the one-scan
+  confirm).
+- **Composite signatures, Dayward's own.** Every JWS but leg 1 is `alg: "DW-MLDSA65-Ed25519-v1"`:
+  ML-DSA-65 (context `dayward-composite-v1`) ‖ Ed25519 over one domain-separated message, both must
+  verify. This is NOT the IETF draft-ietf-jose-pq-composite-sigs algorithm. Leg 1 (`connect_request`) is
+  plain `EdDSA` under `{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}`, so the `/connect` link stays
+  under 1 KB (888 bytes measured); its cost is in [SECURITY §15.7](Spec/SECURITY.md). The DID stays
+  `did:key` Ed25519; the ML-DSA-65 key is proven under a composite signature and pinned per pair.
+- **New wire fields.** `connect_request`: `initiator_pq_signing_key_commitment` (SHA-256 of the
+  initiator's ML-DSA-65 key). `connect_accept`: `pq_signing_public_key`, `kem_public_key`; its
+  `key_confirmation` is X25519-keyed (`rdv-kc-v1`). `connect_ack`: `pq_signing_public_key` (must match
+  the leg-1 commitment), `kem_ciphertext`; its `key_confirmation` is PairSecret-keyed. One-scan QR:
+  `initiator_pq_signing_key_commitment` (the QR grows by 85 canonical bytes, 556 characters for the test
+  invite). One-scan deposit: `responder_pq_signing_public_key`, `responder_kem_public_key`; confirm:
+  `kem_ciphertext`; every first-contact body is wrapped with `sender_pq_signing_public_key`.
+- **Swift API.** `PairIdentity` holds an ML-DSA-65 and an X-Wing key; its `PersistedRepresentation` gains
+  both seeds. `PairPublicIdentity` carries the peer's pinned ML-DSA-65 key. `JWS`, `SignedEnvelope`,
   `MandateSigner`, `MandateAuthorizer` and the signed connect legs take composite keys. `Envelope.seal` /
   `open` / `openMessage`, `MailboxAddress.derive` and `ConnectKeyConfirmation` take a `PairSecret`; the
   old X25519 envelope functions are `sealBootstrap` / `openBootstrap` and serve one-scan first contact
-  only. New: `PairSecret`, `PairSecretParties`, `CompositeSigningKey`, `CompositeVerifyingKey`.
-- **Platforms.** iOS 26 and macOS 26 (CryptoKit `MLDSA65` and
-  `XWingMLKEM768X25519`); swift-crypto 4.3 elsewhere.
+  only. New: `PairSecret`, `PairSecretParties`, `CompositeSigningKey`, `CompositeVerifyingKey`,
+  `PQSigningKeyCommitment`.
+- **Changed again in the review fix round (for the app team; every item is source-breaking against the
+  first 0.7 draft):**
+  - `ConnectRequest.init(displayName:signingDID:agreementPublicKey:sentAt:sessionId:initiatorPQSigningKeyCommitment:)`
+    replaces the `pqSigningPublicKey:kemPublicKey:` form; `SignedConnectRequest.sign` signs Ed25519 only.
+  - `ConnectAccept.init(…keyConfirmation:pqSigningPublicKey:kemPublicKey:)` (was `kemCiphertext:`); its
+    tag comes from `ConnectKeyConfirmation.tag(for:myAgreementPrivateKey:peerAgreementPublicKey:)`.
+  - `ConnectAck.init(sessionId:signingDID:acceptHash:keyConfirmation:pqSigningPublicKey:kemCiphertext:)`.
+  - `SignedConnectAck.verifyAndExtract(initiatorPQSigningKeyCommitment:)` (was no argument).
+  - `PairSecretParties.init(…responderKEMPublicKey:)` (was `kemPublicKey:`); new
+    `initiatorPQSigningKeyCommitment`; `PairSecret.encapsulate` is now the initiator's call and
+    `decapsulate` the responder's.
+  - `ConnectConfirmationLeg.accept.usesPairSecret` is now `false`.
+  - `OneScanInvite.init(…initiatorAgreementPublicKey:initiatorPQSigningKeyCommitment:sessionId:expiresAt:)`.
+  - `OneScanFirstContactMessage.open(…)` is replaced by `openFirstContact(with:pairId:expectedRecipientDID:crossCheckAgreementKey:)`,
+    `openFirstContact(with:pairId:expectedRecipientDID:senderAgreementPublicKey:senderPQSigningKeyCommitment:)`
+    and `openPinned(with:pairId:expectedRecipientDID:senderAgreementPublicKey:senderPQSigningPublicKey:)`.
+  - New: `PairIdentity.pqSigningKeyCommitment`, `JWSPurpose.isComposite`, `JWS.compositeAlgorithm`
+    (`"DW-MLDSA65-Ed25519-v1"`).
+  - New errors: `JWSError.legacyProtocol`, `JWSError.algorithmNotAllowedForPurpose`,
+    `OneScanQRCodeError.legacyProtocol`, `OneScanFirstContactError.senderPQSigningKeyCommitmentMismatch`,
+    `SignedConnectError.pqSigningKeyCommitmentMismatch`, `ConnectError.invalidPQSigningKeyCommitment`,
+    `PairSecretError.degenerateSecret` (`PairSecret(rawRepresentation:)` refuses 32 zero bytes).
+  - `PairSecret` holds its key as a `SymmetricKey`; `rawRepresentation` is the persistence boundary.
 
 ### Ports
 
@@ -46,9 +78,13 @@ against the frozen 0.6 corpus in `Spec/v0.6/` and lets them fail until they are 
 
 ### Vectors
 
-`Spec/vectors` is regenerated for wire 0.2 (291 cases). ML-DSA signatures and X-Wing ciphertexts are
-random, so signature vectors are verify-only and the key-schedule sets take the pair secret as an input
-([VECTOR_FORMAT](Spec/VECTOR_FORMAT.md)).
+`Spec/vectors` is regenerated for wire 0.2 (311 cases in 14 sets). ML-DSA signatures and X-Wing
+ciphertexts are random, so signature vectors are verify-only and the key-schedule sets take the pair
+secret as an input ([VECTOR_FORMAT](Spec/VECTOR_FORMAT.md)). New sets: `pair_secret.json` (Z, ss and
+every transcript field to the PairSecret, all hex) and `pq_keys.json` (ML-DSA-65 and X-Wing keygen
+from seeds, X-Wing decapsulation, one composite signature with M'). `pq_keys.json` is generated by
+CryptoKit, not copied from the X-Wing draft's published vectors (the draft text could not be fetched
+verbatim); one keygen case reuses the draft's vector-1 seed for a manual cross-check.
 
 ## 0.6.0 — 2026-11-30
 

@@ -436,6 +436,7 @@ and in the other tables of this section, in canonical order.
 | `initiator_agreement_public_key` | `B64(32 bytes)` | MUST be 32 bytes and canonical ([§3.5](PROTOCOL.md#35-the-x25519-agreement-key--and-why-its-rule-is-inverted)) |
 | `initiator_did` | string | MUST decode as a `did:key` ([§3.3](PROTOCOL.md#33-decoding-a-didkey--the-required-order-of-checks)) |
 | `initiator_display_name` | string | as `display_name` in [§8.2](PROTOCOL.md#82-the-three-message-types) |
+| `initiator_pq_signing_key_commitment` | `B64(32 bytes)` | SHA-256 of the shower's ML-DSA-65 public key ([PROTOCOL.md §3.6](PROTOCOL.md#36-the-post-quantum-keys-wire-02)); MUST be 32 bytes. Since 0.7 the only PQ material in the QR, which grows by 85 canonical bytes (about 113 characters) |
 | `session_id` | string | as `session_id` in [§8.2](PROTOCOL.md#82-the-three-message-types) |
 
 The text inside the QR code is:
@@ -448,7 +449,8 @@ A scanner **MUST**, in this order: require the exact prefix `rdv1p:`; require th
 prefix included, to be at most **8192** characters, before any base64 or JSON work; decode strict,
 unpadded, canonical base64url ([§5.4](PROTOCOL.md#54-base64url-decoding-and-a-known-malleability));
 apply [§6.1 rules 1 and 16](PROTOCOL.md#61-the-rules-exhaustively) to the decoded bytes; and decode
-and validate the invite.
+and validate the invite. An invite with every 0.6 field but no `initiator_pq_signing_key_commitment`
+is a Dayward 0.6 QR and **MUST** be refused as `legacy_protocol` (not `malformed_payload`).
 
 ```
 qr_payload_hash = HEX( SHA256( the raw bytes decoded from the base64url part of qr_text ) )
@@ -543,7 +545,7 @@ signature without its ML-DSA-65 key, so the wrapper carries both in the clear:
 |---|---|---|
 | `envelope` | object | a `SignedEnvelope`, `{"jws":"…"}` ([§7.1](PROTOCOL.md#71-shape)) |
 | `sender_agreement_public_key` | `B64(32 bytes)` | MUST be 32 bytes and canonical; unsigned |
-| `sender_pq_signing_public_key` | `B64(1952 bytes)` | the sender's ML-DSA-65 key; unsigned, but the composite signature of `envelope` only verifies under the right one. The shower MUST require it to equal the deposit's `responder_pq_signing_public_key`; the scanner MUST pin the key from the first shower message it opens and refuse any later message carrying a different one |
+| `sender_pq_signing_public_key` | `B64(1952 bytes)` | the sender's ML-DSA-65 key; unsigned, but the composite signature of `envelope` only verifies under the right one. The shower MUST require it to equal the deposit's `responder_pq_signing_public_key`. The scanner MUST require its SHA-256 to equal the QR's `initiator_pq_signing_key_commitment` before verifying or pinning anything (`pq_signing_key_commitment_mismatch`), then pin it and refuse any later message carrying a different one. This is what gives the QR channel post-quantum authentication of the shower |
 
 ```
 deposit_binding_hash = HEX( SHA256( UTF8( envelope.jws ) ) )
@@ -826,9 +828,10 @@ The two numbers are chosen so they never disagree about where "too large" starts
 24576` exactly, so a fragment exactly at its cap decodes to bytes exactly at the other cap. A typical
 invite is well under 2 KB. The largest `title`, `location` and `note` together are 2700 Unicode scalars,
 at most 10 800 bytes of UTF-8, so even an invite with every capped field at its maximum leaves about
-half of both caps unused. Since wire 0.2 the `/connect/` and `/connect-accept/` payloads carry
-post-quantum keys and a composite signature: about 10.7 KB decoded (14.3 KB of URL), still under both
-caps ([SECURITY.md §15.7](SECURITY.md#157-post-quantum-hybrid-wire-02)). The identifiers have no cap of their own
+half of both caps unused. Since wire 0.2 the `/connect-accept/` and `/connect-ack/` payloads carry
+post-quantum keys (or the X-Wing ciphertext) and a composite signature: about 10.7 KB decoded (about
+14 KB of URL), still under both caps. The `/connect/` link (leg 1) carries only a 32-byte commitment
+and an Ed25519 signature and stays under 1 KB (888 bytes for the `links.json` vector) ([SECURITY.md §15.7](SECURITY.md#157-post-quantum-hybrid-wire-02)). The identifiers have no cap of their own
 ([MESSAGES.md §9.2](MESSAGES.md#92-daywardmessageheader)); these two bounds are what limits them.
 
 The caps exist because a link's payload is self-contained with no server to pre-validate it, and

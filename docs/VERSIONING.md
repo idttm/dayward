@@ -12,7 +12,9 @@ Dayward has three kinds of version. They move independently.
 (hybrid post-quantum pairing and composite signatures, [SECURITY §15.7](../Spec/SECURITY.md)). A 0.2
 receiver refuses a `0.1` message with the existing version error. The three connect legs carry no
 version field and nothing negotiates a version ([SECURITY §17](../Spec/SECURITY.md#17-versioning)); a 0.6
-connect leg is refused because its JWS header says `EdDSA`, not `ML-DSA-65-Ed25519`. The frozen 0.1
+connect leg is refused as `legacy_protocol` because its JWS header is one of the exact 0.6 literals
+(the 0.7 headers say `DW-MLDSA65-Ed25519-v1`, or `EdDSA` under the new `rdv-connect-req-v2+jws` type
+for leg 1). The frozen 0.1
 vectors are kept in `Spec/v0.6/` for the ports, which still implement wire 0.1.
 [`proposals/0001-connect-version.md`](proposals/0001-connect-version.md) is a draft for changing that;
 it is not implemented.
