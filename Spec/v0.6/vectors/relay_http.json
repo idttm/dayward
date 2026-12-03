@@ -1,0 +1,379 @@
+{
+  "vector_set": "relay_http",
+  "spec_version": "0.1",
+  "generated_from": "DaywardKit 0.0.1 @ 7930d46",
+  "description": "A port proves it speaks the mailbox binding: camelCase DTOs, the maximum-seq-in-page cursor rule, the error-code-over-status mapping with its 429 fail-safe, and the client-side preflight that matches the server's own limits rather than being more lenient than them. `cases` holds only executable, checkable content; see `documented_endpoints` for the transcribed, non-executable HTTP surface.",
+  "value_repeat_rule": "A preflight case carries either `value` (a literal) or `value_repeat: {unit, count}`, whose input is `unit` repeated `count` times. Used only for the size-boundary cases, whose literals would be tens of kilobytes. The case remains self-contained — no other case is referenced.",
+  "expected_field_semantics": {
+    "preflight": "ordinary sense: accept = RelayPreflight accepted the input; reject = it refused, with `reason` naming why.",
+    "append_request_encode": "always \"accept\" — proves an encode round-trip only; there is no reject variant in this kind.",
+    "append_response_decode": "always \"accept\" — decode round-trip only; no reject variant.",
+    "cursor": "always \"accept\" — cursor arithmetic only; no invalid-cursor case exists in this set.",
+    "error_mapping": "always \"accept\" — proves the HTTP status/body maps to the expected typed RelayError; \"accept\" means the MAPPING ran and matched, not that the underlying HTTP call succeeded (most rows here, e.g. error_not_found, ARE errors)."
+  },
+  "documented_endpoints_note": "endpoint_append/endpoint_list are transcribed from RelayDTOs.swift's wire contract, not executed by this generator (see `provenance`), and are published in `documented_endpoints` rather than `cases` — nothing in `cases` invites being scored as a pass for content this package never touched.",
+  "documented_endpoints": [
+    {
+      "name": "endpoint_append",
+      "note": "First write of a messageId answers 201; an at-least-once retry of the SAME messageId answers 200 with duplicate=true and the original seq. Dedupe is first-writer-wins, which is also why messageId must be unpredictable — a guessable one is squattable by whoever writes it first.",
+      "method": "POST",
+      "path_template": "/pair/{pairId}/messages",
+      "status_first_write": 201,
+      "status_duplicate": 200,
+      "request_body_shape": "{\"messageId\":\"<string>\",\"body\":\"<string>\"}"
+    },
+    {
+      "name": "endpoint_list",
+      "note": "`since` is EXCLUSIVE. `latest` is a high-water mark that survives garbage collection and MAY exceed the last row actually returned — it is a gap signal, never a cursor.",
+      "method": "GET",
+      "path_template": "/pair/{pairId}/messages?since={cursor}&limit={n}",
+      "status_ok": 200,
+      "since_semantics": "exclusive",
+      "response_body_shape": "{\"messages\":[{\"seq\":<int64>,\"messageId\":\"<string>\",\"body\":\"<string>\",\"receivedAt\":<unix seconds>}],\"latest\":<int64>}"
+    }
+  ],
+  "retry_after_client_side_handling": {
+    "note": "TRANSPORT.md §13.4 rule 2: a client MUST clamp an absurd Retry-After value (reference ceiling 3600s) and MUST treat a non-positive or unparseable value as absent, falling back to the 60s default. This is implemented in the client application's header reader, NOT inside RelayError.from — the function every error_mapping case in `cases` exercises. RelayError.from receives retryAfterSeconds only after it has already been parsed AND sanitized by that header reader; it performs no clamping or sign check itself. A port that folds header-parsing and error-mapping into one function should still implement both rules — this note is normative guidance from TRANSPORT.md — but no case here can PROVE a port did, because doing so from inside DaywardKit would require asserting a clamped/defaulted output from a call to RelayError.from that the real function does not produce.",
+    "max_retry_after_seconds": 3600,
+    "negative_retry_after_seconds_treated_as": "absent — falls back to RelayError.defaultRetryAfterSeconds (60)",
+    "implemented_in": "a client application, not part of this package",
+    "executed_by_generator": false
+  },
+  "provenance": {
+    "executed_by_generator": [
+      "append_request_encode",
+      "append_response_decode",
+      "cursor",
+      "error_mapping",
+      "preflight"
+    ],
+    "transcribed_not_executed": [
+      "documented_endpoints",
+      "retry_after_client_side_handling"
+    ],
+    "transcription_source": "Sources/DaywardKit/Transport/RelayDTOs.swift header — a relay is not exercised by this package's tests. `retry_after_client_side_handling` describes the HTTP client of a client application, not part of this package."
+  },
+  "cases": [
+    {
+      "name": "append_request_camel_case",
+      "kind": "append_request_encode",
+      "note": "The relay wire is camelCase — a DIFFERENT convention from the Dayward protocol wire's snake_case. A port that applies one key strategy globally gets `message_id` here and is rejected by the server.",
+      "expected": "accept",
+      "message_id": "7a0f8f10-2b3c-4d5e-8f90-a1b2c3d4e5f6",
+      "body": "eyJhbGciOiJFZERTQSJ9.e30.AA",
+      "json_utf8": "{\"body\":\"eyJhbGciOiJFZERTQSJ9.e30.AA\",\"messageId\":\"7a0f8f10-2b3c-4d5e-8f90-a1b2c3d4e5f6\"}"
+    },
+    {
+      "name": "append_response_first_write",
+      "kind": "append_response_decode",
+      "note": "201 body.",
+      "expected": "accept",
+      "json_utf8": "{\"duplicate\":false,\"seq\":1}",
+      "expected_seq": 1,
+      "expected_duplicate": false
+    },
+    {
+      "name": "append_response_duplicate",
+      "kind": "append_response_decode",
+      "note": "200 body for a retry. duplicate=true is a SUCCESS, not an error — a port that treats it as a failure retries forever.",
+      "expected": "accept",
+      "json_utf8": "{\"duplicate\":true,\"seq\":1}",
+      "expected_seq": 1,
+      "expected_duplicate": true
+    },
+    {
+      "name": "cursor_dense_page",
+      "kind": "cursor",
+      "note": "Next cursor is the MAXIMUM returned seq, not `latest`.",
+      "expected": "accept",
+      "json_utf8": "{\"latest\":3,\"messages\":[{\"body\":\"a\",\"messageId\":\"m1\",\"receivedAt\":1785866728,\"seq\":1},{\"body\":\"b\",\"messageId\":\"m2\",\"receivedAt\":1785866729,\"seq\":2},{\"body\":\"c\",\"messageId\":\"m3\",\"receivedAt\":1785866730,\"seq\":3}]}",
+      "current_cursor": 0,
+      "expected_next_cursor": 3
+    },
+    {
+      "name": "cursor_page_with_gaps_and_higher_latest",
+      "kind": "cursor",
+      "note": "Rows 2 and 4-6 were garbage-collected and `latest` is 9, ahead of everything returned. The next cursor is 7 — the highest seq actually delivered. A port that resumes from `latest` silently skips messages 8 and 9 forever, and the loss is invisible.",
+      "expected": "accept",
+      "json_utf8": "{\"latest\":9,\"messages\":[{\"body\":\"a\",\"messageId\":\"m1\",\"receivedAt\":1785866728,\"seq\":1},{\"body\":\"c\",\"messageId\":\"m3\",\"receivedAt\":1785866730,\"seq\":3},{\"body\":\"g\",\"messageId\":\"m7\",\"receivedAt\":1785866740,\"seq\":7}]}",
+      "current_cursor": 0,
+      "expected_next_cursor": 7
+    },
+    {
+      "name": "cursor_empty_page",
+      "kind": "cursor",
+      "note": "Caught up. The answer is null — hold the previous cursor. Returning `latest` here would jump the cursor past rows that have not been read.",
+      "expected": "accept",
+      "json_utf8": "{\"latest\":42,\"messages\":[]}",
+      "current_cursor": 12,
+      "expected_next_cursor": null
+    },
+    {
+      "name": "error_not_found",
+      "kind": "error_mapping",
+      "note": "The `error` STRING is the source of truth, not the HTTP status.",
+      "expected": "accept",
+      "status_code": 404,
+      "body_json_utf8": "{\"error\":\"not_found\",\"message\":\"detail\"}",
+      "retry_after_seconds": null,
+      "expected_case": "not_found"
+    },
+    {
+      "name": "error_method_not_allowed",
+      "kind": "error_mapping",
+      "note": "The `error` STRING is the source of truth, not the HTTP status.",
+      "expected": "accept",
+      "status_code": 405,
+      "body_json_utf8": "{\"error\":\"method_not_allowed\",\"message\":\"detail\"}",
+      "retry_after_seconds": null,
+      "expected_case": "method_not_allowed"
+    },
+    {
+      "name": "error_bad_request",
+      "kind": "error_mapping",
+      "note": "The `error` STRING is the source of truth, not the HTTP status.",
+      "expected": "accept",
+      "status_code": 400,
+      "body_json_utf8": "{\"error\":\"bad_request\",\"message\":\"detail\"}",
+      "retry_after_seconds": null,
+      "expected_case": "bad_request"
+    },
+    {
+      "name": "error_bad_message_id",
+      "kind": "error_mapping",
+      "note": "The `error` STRING is the source of truth, not the HTTP status.",
+      "expected": "accept",
+      "status_code": 400,
+      "body_json_utf8": "{\"error\":\"bad_message_id\",\"message\":\"detail\"}",
+      "retry_after_seconds": null,
+      "expected_case": "bad_message_id"
+    },
+    {
+      "name": "error_bad_cursor",
+      "kind": "error_mapping",
+      "note": "The `error` STRING is the source of truth, not the HTTP status.",
+      "expected": "accept",
+      "status_code": 400,
+      "body_json_utf8": "{\"error\":\"bad_cursor\",\"message\":\"detail\"}",
+      "retry_after_seconds": null,
+      "expected_case": "bad_cursor"
+    },
+    {
+      "name": "error_body_too_large",
+      "kind": "error_mapping",
+      "note": "The `error` STRING is the source of truth, not the HTTP status.",
+      "expected": "accept",
+      "status_code": 413,
+      "body_json_utf8": "{\"error\":\"body_too_large\",\"message\":\"detail\"}",
+      "retry_after_seconds": null,
+      "expected_case": "body_too_large"
+    },
+    {
+      "name": "error_mailbox_full",
+      "kind": "error_mapping",
+      "note": "The `error` STRING is the source of truth, not the HTTP status.",
+      "expected": "accept",
+      "status_code": 507,
+      "body_json_utf8": "{\"error\":\"mailbox_full\",\"message\":\"detail\"}",
+      "retry_after_seconds": null,
+      "expected_case": "mailbox_full"
+    },
+    {
+      "name": "error_internal_error",
+      "kind": "error_mapping",
+      "note": "The `error` STRING is the source of truth, not the HTTP status.",
+      "expected": "accept",
+      "status_code": 500,
+      "body_json_utf8": "{\"error\":\"internal_error\",\"message\":\"detail\"}",
+      "retry_after_seconds": null,
+      "expected_case": "internal_error"
+    },
+    {
+      "name": "error_code_disagrees_with_status",
+      "kind": "error_mapping",
+      "note": "`not_found` riding a 500. The typed error follows the code string; the status is only consulted when there is no usable code. A port that switches on the status code gets this backwards.",
+      "expected": "accept",
+      "status_code": 500,
+      "body_json_utf8": "{\"error\":\"not_found\"}",
+      "retry_after_seconds": null,
+      "expected_case": "not_found"
+    },
+    {
+      "name": "error_rate_limited_with_header",
+      "kind": "error_mapping",
+      "note": "Retry-After comes from the HTTP header, not the body.",
+      "expected": "accept",
+      "status_code": 429,
+      "body_json_utf8": "{\"error\":\"rate_limited\",\"message\":\"slow down\"}",
+      "retry_after_seconds": 30,
+      "expected_case": "rate_limited",
+      "expected_retry_after_seconds": 30
+    },
+    {
+      "name": "error_rate_limited_without_header",
+      "kind": "error_mapping",
+      "note": "No parseable Retry-After: fall back to 60 seconds rather than retrying immediately.",
+      "expected": "accept",
+      "status_code": 429,
+      "body_json_utf8": "{\"error\":\"rate_limited\"}",
+      "retry_after_seconds": null,
+      "expected_case": "rate_limited",
+      "expected_retry_after_seconds": 60
+    },
+    {
+      "name": "error_429_with_undecodable_body",
+      "kind": "error_mapping",
+      "note": "A 429 from an intermediary with no usable JSON body still yields rate_limited, because the backoff signal is a header. Every OTHER status with no usable body becomes undecodable.",
+      "expected": "accept",
+      "status_code": 429,
+      "body_json_utf8": null,
+      "retry_after_seconds": 15,
+      "expected_case": "rate_limited",
+      "expected_retry_after_seconds": 15
+    },
+    {
+      "name": "error_429_with_unrecognised_code",
+      "kind": "error_mapping",
+      "note": "Same fail-safe for a 429 carrying a code this build does not know.",
+      "expected": "accept",
+      "status_code": 429,
+      "body_json_utf8": "{\"error\":\"edge_throttled\"}",
+      "retry_after_seconds": null,
+      "expected_case": "rate_limited",
+      "expected_retry_after_seconds": 60
+    },
+    {
+      "name": "error_unrecognised_code_on_500",
+      "kind": "error_mapping",
+      "note": "Unrecognised code on any status other than 429 falls to undecodable, carrying the status for diagnosis.",
+      "expected": "accept",
+      "status_code": 500,
+      "body_json_utf8": "{\"error\":\"teapot\"}",
+      "retry_after_seconds": null,
+      "expected_case": "undecodable",
+      "expected_undecodable_status": 500
+    },
+    {
+      "name": "error_no_body_on_404",
+      "kind": "error_mapping",
+      "note": "No decodable body, not a 429.",
+      "expected": "accept",
+      "status_code": 404,
+      "body_json_utf8": null,
+      "retry_after_seconds": null,
+      "expected_case": "undecodable",
+      "expected_undecodable_status": 404
+    },
+    {
+      "name": "preflight_pair_id_valid",
+      "kind": "preflight",
+      "note": "64 lowercase hex.",
+      "expected": "accept",
+      "field": "pair_id",
+      "value": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    {
+      "name": "preflight_pair_id_uppercase",
+      "kind": "preflight",
+      "note": "Uppercase hex is valid hex and is still REJECTED: the server's pattern is ^[a-f0-9]{64}$, so a client that sends uppercase gets a bad_request round trip. Being more lenient than the server is a bug here.",
+      "expected": "reject",
+      "field": "pair_id",
+      "value": "A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1",
+      "reason": "bad_pair_id"
+    },
+    {
+      "name": "preflight_pair_id_63_chars",
+      "kind": "preflight",
+      "note": "One character short.",
+      "expected": "reject",
+      "field": "pair_id",
+      "value": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+      "reason": "bad_pair_id"
+    },
+    {
+      "name": "preflight_pair_id_65_chars",
+      "kind": "preflight",
+      "note": "One character too many — the bound is exact (== 64), not a maximum.",
+      "expected": "reject",
+      "field": "pair_id",
+      "value": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+      "reason": "bad_pair_id"
+    },
+    {
+      "name": "preflight_pair_id_non_hex_character",
+      "kind": "preflight",
+      "note": "64 characters, right length, but the last one ('g') is outside [a-f0-9]. Length alone is not the check — every character must be lowercase hex.",
+      "expected": "reject",
+      "field": "pair_id",
+      "value": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1ag",
+      "reason": "bad_pair_id"
+    },
+    {
+      "name": "preflight_message_id_empty",
+      "kind": "preflight",
+      "note": "1...256 UTF-8 bytes; empty is out of range.",
+      "expected": "reject",
+      "field": "message_id",
+      "value": "",
+      "reason": "bad_message_id"
+    },
+    {
+      "name": "preflight_message_id_257_bytes",
+      "kind": "preflight",
+      "note": "One byte over the cap.",
+      "expected": "reject",
+      "field": "message_id",
+      "value_repeat": {
+        "unit": "m",
+        "count": 257
+      },
+      "reason": "bad_message_id"
+    },
+    {
+      "name": "preflight_message_id_at_cap",
+      "kind": "preflight",
+      "note": "Exactly 256 bytes is accepted — the bound is inclusive.",
+      "expected": "accept",
+      "field": "message_id",
+      "value_repeat": {
+        "unit": "m",
+        "count": 256
+      }
+    },
+    {
+      "name": "preflight_body_at_cap",
+      "kind": "preflight",
+      "note": "65536 UTF-8 bytes is accepted.",
+      "expected": "accept",
+      "field": "body",
+      "value_repeat": {
+        "unit": "x",
+        "count": 65536
+      }
+    },
+    {
+      "name": "preflight_body_over_cap",
+      "kind": "preflight",
+      "note": "65537 is refused.",
+      "expected": "reject",
+      "field": "body",
+      "value_repeat": {
+        "unit": "x",
+        "count": 65537
+      },
+      "reason": "body_too_large"
+    },
+    {
+      "name": "preflight_body_multibyte_counted_in_bytes",
+      "kind": "preflight",
+      "note": "16385 four-byte characters is 65540 UTF-8 BYTES but only 16385 characters. A port that counts characters — or UTF-16 units — lets this through; the cap is on BYTES.",
+      "expected": "reject",
+      "field": "body",
+      "value_repeat": {
+        "unit": "𝄞",
+        "count": 16385
+      },
+      "reason": "body_too_large"
+    }
+  ]
+}

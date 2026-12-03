@@ -36,7 +36,7 @@ Example skeleton (whitespace added here only for readability — the wire form h
 
 | Key | Type | Rule |
 |---|---|---|
-| `protocol_version` | string | **MUST** be `"0.1"`. See [SECURITY.md §17](SECURITY.md#17-versioning) |
+| `protocol_version` | string | **MUST** be `"0.2"` (Dayward 0.7; `"0.1"` was Dayward 0.6 and earlier). See [SECURITY.md §17](SECURITY.md#17-versioning) |
 | `context_id` | string | scopes one negotiation thread end to end; every message in the exchange shares it |
 | `message_id` | string | unique within the sender's namespace |
 | `causation_id` | string, **optional** | the `message_id` this message answers. **Omitted entirely when absent — never `null`** |
@@ -179,15 +179,18 @@ Practical guidance for the application layer:
 
 > **A receiver MUST check `protocol_version` on every path that decodes a message — a relay envelope
 > and an `/i/` link alike — and MUST check it before the message can consume a dedupe key or be
-> durably stored.** A header that does not say exactly `"0.1"` is refused with the distinct reason
-> `unsupported_protocol_version`.
+> durably stored.** A header that does not say exactly `"0.2"` is refused with the distinct reason
+> `unsupported_protocol_version`. In particular a Dayward 0.6 message (`"0.1"`) is refused this way:
+> wire 0.2 changed the envelope key source and the signature algorithm
+> ([SECURITY.md §15.7](SECURITY.md#157-post-quantum-hybrid-wire-02)), so a 0.1 body could not be
+> trusted under 0.2 rules even if its envelope happened to open.
 
 The check runs while a `DaywardProtocolMessage` is decoded: after `header` decodes, and **before
 `intent` and `body_type` are read**. A message from another version most likely carries an intent or a
 body type this version does not know, and `unsupported_protocol_version` is the reason that says so. A
 decoder for a bare header does not apply the check. The reference and all five ports enforce it in
 their protocol-message decoders. Without it a message stamped with a later version would be
-interpreted under v0.1 rules, silently, because
+interpreted under v0.2 rules, silently, because
 [§6.1 rule 13](PROTOCOL.md#61-the-rules-exhaustively) makes unknown keys invisible.
 
 Two pieces belong to the application layer. Reach this check and
@@ -750,7 +753,9 @@ building against it.
 from `id`.
 
 Verification order is: signature and purpose, then issuer agreement, then subject, then `pair_id`,
-then revocation and expiry. **An unauthenticated mandate is never inspected.**
+then revocation and expiry. Since wire 0.2 the signature is the composite ML-DSA-65 + Ed25519 one
+([§5.1](PROTOCOL.md#51-the-profile)), so the verifier takes the issuer's DID **and** the issuer's
+ML-DSA-65 key pinned for the pair. **An unauthenticated mandate is never inspected.**
 
 ### 12.2 Why it is undeliverable, and what that means
 

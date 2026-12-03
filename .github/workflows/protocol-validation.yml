@@ -26,7 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        # macOS 26: CryptoKit's MLDSA65 and XWingMLKEM768X25519 need it (Package.swift platforms).
+        os: [ubuntu-24.04, macos-26]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -52,7 +53,7 @@ jobs:
           summary = json.load(open(sys.argv[1]))
           print(json.dumps(summary, indent=2))
           # The inventory is PINNED: a test added or lost changes this number on purpose.
-          EXPECTED_TOTAL = 749
+          EXPECTED_TOTAL = 774
           # No test may be skipped.
           ALLOWED_SKIPS = set()
           skipped = []
@@ -72,11 +73,21 @@ jobs:
           PY
       - name: Ensure tests did not regenerate vectors
         run: git diff --exit-code -- Spec/vectors
+      # Enforced here because the port jobs, which also run it, may fail while their 0.7 port is pending.
+      - name: Pinned vector manifest matches Spec/vectors
+        run: python3 tools/interop/pin_vectors.py --check
 
   rust:
     name: Rust port (fmt, clippy, tests, audit)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    # 0.6 wire; 0.7 port pending. The ports implement wire 0.1 (Dayward 0.6). They are checked against the
+    # frozen 0.6 corpus in Spec/v0.6/ and may not fail the build until their 0.7 port lands
+    # (ports/README.md). Remove continue-on-error and the DAYWARD_VECTORS pin with that port.
+    continue-on-error: true
+    env:
+      DAYWARD_VECTORS: ${{ github.workspace }}/Spec/v0.6/vectors
+      DAYWARD_VECTOR_MANIFEST: ${{ github.workspace }}/Spec/v0.6/vector_manifest.json
     defaults:
       run:
         working-directory: ports/rust
@@ -107,6 +118,13 @@ jobs:
     name: Go port on the minimum Go version
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # 0.6 wire; 0.7 port pending. The ports implement wire 0.1 (Dayward 0.6). They are checked against the
+    # frozen 0.6 corpus in Spec/v0.6/ and may not fail the build until their 0.7 port lands
+    # (ports/README.md). Remove continue-on-error and the DAYWARD_VECTORS pin with that port.
+    continue-on-error: true
+    env:
+      DAYWARD_VECTORS: ${{ github.workspace }}/Spec/v0.6/vectors
+      DAYWARD_VECTOR_MANIFEST: ${{ github.workspace }}/Spec/v0.6/vector_manifest.json
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -127,6 +145,14 @@ jobs:
     name: Full SDK conformance and direct six-runtime matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # 0.6 wire; 0.7 port pending. The ports implement wire 0.1 (Dayward 0.6). They are checked against the
+    # frozen 0.6 corpus in Spec/v0.6/ and may not fail the build until their 0.7 port lands
+    # (ports/README.md). Remove continue-on-error and the DAYWARD_VECTORS pin with that port.
+    # The Swift interop binary in the matrix is wire 0.2, so its pairs with the ports fail too.
+    continue-on-error: true
+    env:
+      DAYWARD_VECTORS: ${{ github.workspace }}/Spec/v0.6/vectors
+      DAYWARD_VECTOR_MANIFEST: ${{ github.workspace }}/Spec/v0.6/vector_manifest.json
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -157,7 +183,7 @@ jobs:
       - name: Pinned vector manifest matches Spec/vectors
         run: python tools/interop/pin_vectors.py --check
       - run: python -m pytest -q ports/python/tests
-      - run: python -m dayward.conformance --profile full --json
+      - run: python -m dayward.conformance --profile full --json --vectors Spec/v0.6/vectors
       - run: npm ci && npm test && npm run typecheck && npm run build
         working-directory: ports/typescript
       - run: go test -count=1 ./... && go vet ./... && go test -count=1 -race ./...
@@ -166,10 +192,10 @@ jobs:
           DAYWARD_REQUIRE_FULL: '1'
       - run: gradle --no-daemon installDist
         working-directory: ports/kotlin
-      - run: java -cp 'ports/kotlin/build/install/dayward-kotlin/lib/*' dayward.conformance.MainKt Spec/vectors
+      - run: java -cp 'ports/kotlin/build/install/dayward-kotlin/lib/*' dayward.conformance.MainKt Spec/v0.6/vectors
       - run: cargo build --locked --release --bins --manifest-path ports/rust/Cargo.toml
       - name: Rust conformance gate
-        run: ports/rust/target/release/dayward-conformance Spec/vectors
+        run: ports/rust/target/release/dayward-conformance Spec/v0.6/vectors
         env:
           DAYWARD_REQUIRE_FULL: '1'
       - run: swift build -j 4 --product DaywardInterop

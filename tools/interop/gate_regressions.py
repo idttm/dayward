@@ -35,13 +35,16 @@ def main():
     if set(commands) != {'python', 'typescript', 'go', 'kotlin', 'rust'}:
         raise SystemExit('All five port gates are required')
     results = []
-    pinned = ROOT / 'Spec' / 'vector_manifest.json'
+    # The ports implement wire 0.1 until their 0.7 port lands, so CI points them at the frozen
+    # corpus with DAYWARD_VECTORS / DAYWARD_VECTOR_MANIFEST (Spec/v0.6/). Default: the current corpus.
+    source = Path(os.environ.get('DAYWARD_VECTORS', ROOT / 'Spec' / 'vectors'))
+    pinned = Path(os.environ.get('DAYWARD_VECTOR_MANIFEST', ROOT / 'Spec' / 'vector_manifest.json'))
     modes = ['control', 'missing_set', 'empty_set', 'partial_set', 'duplicate_case', 'duplicate_set',
              'unknown_set', 'missing_manifest']
     for mode in modes:
         with tempfile.TemporaryDirectory(prefix='dayward-gate-') as tmp:
             vectors = Path(tmp) / 'vectors'
-            shutil.copytree(ROOT / 'Spec/vectors', vectors)
+            shutil.copytree(source, vectors)
             path = vectors / 'one_scan.json'
             document = json.loads(path.read_text())
             # Every gate compares with the COMMITTED pins, wherever the vectors are.

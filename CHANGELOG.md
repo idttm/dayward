@@ -4,6 +4,52 @@ Releases cover the whole repository. See [`docs/VERSIONING.md`](docs/VERSIONING.
 dates. Versions before 0.6.0 were developed in a private repository and have no tags here; they are listed
 because peers running them exist.
 
+## 0.7.0 — unreleased
+
+Hybrid post-quantum cryptography. Pairing and every signature stay secure while EITHER the classical OR
+the post-quantum half holds ([SECURITY §15.7](Spec/SECURITY.md)). Wire protocol `0.2`.
+
+### Breaking
+
+- **Wire protocol `0.2`. A 0.6 peer cannot pair or talk with a 0.7 peer.** A `0.1` message is refused with
+  `ProtocolVersionError.unsupportedProtocolVersion`; a 0.6 connect leg or envelope is refused because its
+  JWS says `EdDSA`. No migration: existing pairs must pair again.
+- **One pair secret.** Pairing now derives a 32-byte `PairSecret` = HKDF-SHA256(X25519 Z ‖ X-Wing shared
+  secret, salt `dayward-v2`, info bound to the pair id and a transcript of both DIDs, both X25519 keys, both
+  ML-DSA-65 keys, the X-Wing public key and ciphertext) ([PROTOCOL §8.9](Spec/PROTOCOL.md)). The envelope
+  key, the mailbox address and the pairing key-confirmation key derive from it with `v2` labels. The
+  X-Wing public key rides the first relay message (`connect_request`, the one-scan deposit) and the
+  ciphertext rides the reply (`connect_accept`, the one-scan confirm). The QR and the one-scan link do
+  not grow; connect links do (about 14 KB, [TRANSPORT §14.4](Spec/TRANSPORT.md)).
+- **Composite signatures.** Every JWS is `alg: "ML-DSA-65-Ed25519"` (after
+  draft-ietf-jose-pq-composite-sigs): ML-DSA-65 ‖ Ed25519 over one domain-separated message, both must
+  verify. `EdDSA` and every other `alg` are refused. The DID stays `did:key` Ed25519; the ML-DSA-65 key is
+  advertised in the handshake under the composite proof of possession and pinned per pair.
+- **New wire fields.** `connect_request`: `pq_signing_public_key`, `kem_public_key`. `connect_accept`:
+  `pq_signing_public_key`, `kem_ciphertext`. One-scan deposit: `responder_pq_signing_public_key`,
+  `responder_kem_public_key`; confirm: `kem_ciphertext`; every one-scan first-contact body is wrapped with
+  `sender_pq_signing_public_key`. The one-scan claim key confirmation is keyed from the pair secret.
+- **Swift API.** `PairIdentity` holds an ML-DSA-65 and an X-Wing key and its persisted representation
+  gains both seeds. `PairPublicIdentity` carries the peer's pinned ML-DSA-65 key. `JWS`, `SignedEnvelope`,
+  `MandateSigner`, `MandateAuthorizer` and the signed connect legs take composite keys. `Envelope.seal` /
+  `open` / `openMessage`, `MailboxAddress.derive` and `ConnectKeyConfirmation` take a `PairSecret`; the
+  old X25519 envelope functions are `sealBootstrap` / `openBootstrap` and serve one-scan first contact
+  only. New: `PairSecret`, `PairSecretParties`, `CompositeSigningKey`, `CompositeVerifyingKey`.
+- **Platforms.** iOS 26 and macOS 26 (CryptoKit `MLDSA65` and
+  `XWingMLKEM768X25519`); swift-crypto 4.3 elsewhere.
+
+### Ports
+
+**0.6 wire; 0.7 port pending.** The five ports are unchanged and implement wire 0.1. CI checks them
+against the frozen 0.6 corpus in `Spec/v0.6/` and lets them fail until they are ported
+([ports/README.md](ports/README.md)).
+
+### Vectors
+
+`Spec/vectors` is regenerated for wire 0.2 (291 cases). ML-DSA signatures and X-Wing ciphertexts are
+random, so signature vectors are verify-only and the key-schedule sets take the pair secret as an input
+([VECTOR_FORMAT](Spec/VECTOR_FORMAT.md)).
+
 ## 0.6.0 — 2026-11-30
 
 First public release.

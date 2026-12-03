@@ -8,7 +8,7 @@ Every vector file lives in `Spec/vectors/`, is UTF-8 JSON, and has this envelope
 ```json
 {
   "vector_set": "did_key",
-  "spec_version": "0.1",
+  "spec_version": "0.2",
   "generated_from": "DaywardKit 0.0.1 @ 7930d46",
   "description": "One sentence: what a port proves by passing these.",
   "cases": [ { "name": "...", "...": "..." } ]
@@ -17,6 +17,10 @@ Every vector file lives in `Spec/vectors/`, is UTF-8 JSON, and has this envelope
 
 `generated_from` is a fixed historical label. It does not name a release or a commit in this
 repository, and it is kept because rewriting it would rewrite every file.
+
+**Wire 0.2 (Dayward 0.7).** `spec_version` is `"0.2"`. The frozen wire-0.1 corpus (Dayward 0.6) is kept
+in `Spec/v0.6/vectors/` with its own `Spec/v0.6/vector_manifest.json`; the ports under `ports/` are
+checked against it until their 0.7 port lands.
 
 ## Rules that make a vector usable from another language
 
@@ -28,8 +32,20 @@ repository, and it is kept because rewriting it would rewrite every file.
 2. **Every case is self-contained.** All inputs needed to compute the output are in the case. No
    cross-references, no "same key as above". A port must be able to run one case in isolation.
 3. **Deterministic only.** No vector may depend on a clock, a random draw, or a hash-map ordering.
-   Ed25519 signing in CryptoKit is *hedged* (non-deterministic), so signature vectors are
-   **verify-only**: they carry a signature to check, never a signature to reproduce. A set that
+   Ed25519 signing in CryptoKit is *hedged* (non-deterministic), and so are ML-DSA-65 signing
+   (FIPS 204 hedged mode) and X-Wing encapsulation, so signature and ciphertext vectors are
+   **verify-only**: they carry a signature or ciphertext to check, never one to reproduce.
+   **The 0.2 choice for the post-quantum material:** (a) every composite signature is verify-only
+   (`jws.json`, `links.json`, `envelope.json`), each case carrying the signer's ML-DSA-65 public key
+   (`pq_public_key_b64`) beside the DID; (b) the sets that pin a KEY SCHEDULE take the 32-byte
+   `pair_secret_b64` as a given input (`key_confirmation.json`, `mailbox_address.json`,
+   `envelope.json`'s `pair_secret` cases, the one-scan claim leg), so they stay deterministic and
+   byte-compared; (c) the step that MAKES the pair secret (X25519 ‖ X-Wing → HKDF) is pinned by
+   known-answer values in `PostQuantumTests` and in PROTOCOL.md §8.9, computed independently of the
+   reference; (d) where a message must carry a ciphertext in a deterministic set
+   (`wire_encoding.json`, `one_scan.json`), it is fixed filler of the right length (1120 bytes of
+   `0x42`), never a real one. Deterministic ML-DSA keys come from fixed 32-byte seeds
+   (`seedRepresentation`). A set that
    MIXES reproducible and hedged-signature content (e.g. `links.json`, whose `/i/` case carries no
    signature but its three `/connect*` cases do) marks reproducibility PER CASE, with a
    `signature_reproducibility` field (`"full"` or `"verify_only"`) on every accept case — the
@@ -56,16 +72,16 @@ repository, and it is kept because rewriting it would rewrite every file.
 |---|---|
 | `did_key.json` | `did:key` encode/decode, multicodec framing, base58btc, and the **rejection** of small-order and non-canonical Ed25519 points |
 | `pair_id.json` | `pairId` derivation is byte-identical, including the sorted-DID rule; the envelope key, deduplication and the mailbox address depend on it |
-| `jws.json` | Compact JWS shape, the five pinned purpose headers, verification, and the rejection of a wrong-purpose header |
+| `jws.json` | Compact JWS shape, the five pinned purpose headers (alg `ML-DSA-65-Ed25519`), composite verification against the DID's Ed25519 key and the given ML-DSA-65 key, and the rejection of a wrong-purpose header, a legacy `EdDSA` header, an Ed25519-only or ML-DSA-only or one-byte-short signature, a wrong key for either half, and a tampered half |
 | `wire_encoding.json` | Canonical JSON: key ordering, whole-second dates, `nil`-omission, solidus escaping, standard-vs-base64url flavour, raw-UTF-8 non-ASCII (with `\uXXXX` reader-leniency), the `body_type` and intent closed sets, `unpair_notice`, `ask` and `tell`, and the character classes a peer-supplied field refuses ([SECURITY.md §15.4](SECURITY.md#154-text-you-render-is-attacker-controlled)), including the ZWJ/ZWNJ cases that must be accepted. Two ports must produce the same bytes or every signature and hash diverges |
-| `envelope.json` | X25519 → HKDF → ChaCha20-Poly1305 including the AAD binding; open-only, since sealing draws a random nonce |
-| `key_confirmation.json` | The `rdv-kc-v1` transcript encoding and the confirmation tag — the construction that closes the unknown-key-share |
+| `envelope.json` | HKDF → ChaCha20-Poly1305 including the AAD binding; open-only, since sealing draws a random nonce. `key_source` names the key: `pair_secret` (an active pair, wire 0.2: `pair_secret_b64`) or `bootstrap_x25519` (one-scan first contact: X25519 then HKDF) |
+| `key_confirmation.json` | The `.accept`/`.ack` transcript encoding and the confirmation tag keyed from a given `pair_secret_b64` (`dayward/kc/v2`) — the construction that closes the unknown-key-share and proves both sides hold the same hybrid secret; includes a wrong-secret refusal (what a swapped KEM ciphertext produces) |
 | `links.json` | The `/i/` and `/connect*` link shapes: host, path, fragment, size caps |
 | `relay_http.json` | The mailbox binding: paths, status codes, error codes, cursor semantics |
-| `one_scan.json` | One-scan pairing: `mid` derivation from a capability, the QR payload's canonical encoding and scannable-string form, the deposit/confirm/decline messages' canonical encoding, and four `rdv-kc-v1` legs (`.oneScanDeposit`/`.oneScanClaim`/`.checkCode`/`.oneScanDecline`) — additive to `key_confirmation.json`'s `.accept`/`.ack` coverage; `.checkCode` also pins the digit-rendering step (`check_code_digits` cases) that turns its tag into the human-compared CheckCode ([SECURITY.md §15.4a](SECURITY.md#154a-the-one-scan-checkcode--specter--msc4388)); the `deposit_binding_hash` case pins that `deposit_hash` covers the SIGNED `envelope.jws` and not the unsigned wrapper that carries it, by hashing the same message twice — canonical and reserialized ([SECURITY.md §15.4c](SECURITY.md#154c-the-deposit-binding-hash-covers-the-signed-jws-never-the-wrapper)); `decline_canonical_encoding` pins that a confirm's canonical bytes do not decode as a decline ([SECURITY.md §15.4b](SECURITY.md#154b-the-one-scan-decline--what-a-no-does-and-does-not-guarantee)); `reject_bidi_control_display_name` pins that an `initiator_display_name` carrying a `Bidi_Control=Yes` scalar is refused as `invalid_display_name`. The messages are defined in [TRANSPORT.md §13.10](TRANSPORT.md#1310-the-one-scan-bootstrap-mailbox--a-capability-not-a-pairid) |
+| `one_scan.json` | One-scan pairing: `mid` derivation from a capability, the QR payload's canonical encoding and scannable-string form, the deposit/confirm/decline messages' canonical encoding, and four key-confirmation legs (`.oneScanDeposit`/`.checkCode`/`.oneScanDecline` on `rdv-kc-v1` X25519, `.oneScanClaim` on the PairSecret, given as `pair_secret_b64`) — additive to `key_confirmation.json`'s `.accept`/`.ack` coverage; `.checkCode` also pins the digit-rendering step (`check_code_digits` cases) that turns its tag into the human-compared CheckCode ([SECURITY.md §15.4a](SECURITY.md#154a-the-one-scan-checkcode--specter--msc4388)); the `deposit_binding_hash` case pins that `deposit_hash` covers the SIGNED `envelope.jws` and not the unsigned wrapper that carries it, by hashing the same message twice — canonical and reserialized ([SECURITY.md §15.4c](SECURITY.md#154c-the-deposit-binding-hash-covers-the-signed-jws-never-the-wrapper)); `decline_canonical_encoding` pins that a confirm's canonical bytes do not decode as a decline ([SECURITY.md §15.4b](SECURITY.md#154b-the-one-scan-decline--what-a-no-does-and-does-not-guarantee)); `reject_bidi_control_display_name` pins that an `initiator_display_name` carrying a `Bidi_Control=Yes` scalar is refused as `invalid_display_name`. The messages are defined in [TRANSPORT.md §13.10](TRANSPORT.md#1310-the-one-scan-bootstrap-mailbox--a-capability-not-a-pairid) |
 | `timestamps.json` | The one [PROTOCOL.md §6.1 rule 7](PROTOCOL.md#61-the-rules-exhaustively) timestamp receive grammar: every accepted form with the whole-second Unix time it decodes to (`epoch_seconds`), and every edge refused with `invalid_timestamp` — leap second, hour 24, `+02`/`+0200`, out-of-range offsets, lowercase `z`/`t`, more than nine fraction digits, non-ASCII digits, trailing bytes, and instants outside years 0001–9999. Input is the decoded string (`input`) |
 | `one_scan_receipt.json` | Additive to `one_scan.json` (which is unchanged), with the same case kinds: the `rdv-kc-v1` `.oneScanReceipt` leg (and its refusal under a substituted key or a claim tag presented as a receipt), the `OneScanLockReceipt` canonical encoding and an uppercase-hash refusal, and the `OneScanFirstContactMessage` wrapper's canonical encoding with an opaque `jws` (a hedged signature cannot sit in a reproducible set), and its refusal without an envelope |
-| `mailbox_address.json` | The secret long-term mailbox address of an active pair ([TRANSPORT.md §13.11](TRANSPORT.md#1311-the-long-term-mailbox-address--derived-from-the-shared-secret-not-from-the-pairid)). Two case kinds, named by `kind`: `key_agreement` (`my_agreement_private_key_b64`, `peer_agreement_public_key_b64`, `pair_id`) runs X25519 then HKDF, and `shared_secret` (`shared_secret_b64`, `pair_id`) runs the HKDF step alone. Accept cases give `mailbox_address` (64 lowercase hex, the protocol's own encoding) and, as intermediates, `hkdf_info_utf8` and — on `key_agreement` cases — the X25519 output `shared_secret_b64`. The RFC 7748 §6.1 key pair from both sides, a second key pair from both sides, the same keys under another `pairId`, and refusals: an all-zero shared secret and a low-order peer key (`degenerate_agreement_key`), and an uppercase, short, newline-terminated or empty `pairId` (`invalid_pair_id`) |
+| `mailbox_address.json` | The secret long-term mailbox address of an active pair ([TRANSPORT.md §13.11](TRANSPORT.md#1311-the-long-term-mailbox-address--derived-from-the-shared-secret-not-from-the-pairid)), from a given 32-byte `pair_secret_b64` and `pair_id` (HKDF-SHA256, salt `dayward-v2`, info `"dayward/mailbox-address/v2|" ‖ pair_id`). Accept cases give `mailbox_address` (64 lowercase hex) and `hkdf_info_utf8`; refusals: a 31-byte secret (`invalid_pair_secret_length`) and an uppercase, short, newline-terminated or empty `pairId` (`invalid_pair_id`). Both peers hold the same secret, so there is no per-side case |
 
 ## The pinned manifest
 

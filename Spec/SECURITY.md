@@ -626,11 +626,71 @@ Recorded so a reviewer does not mistake silence for confidence.
 * **Small-order X25519 points are not rejected at the wire boundary.** They are caught at ECDH time,
   and on one platform that behaviour is undocumented library behaviour rather than a specified check
   ([§8.5.2](PROTOCOL.md#852-the-confirmation-key)).
+* **The hybrid relies on ML-DSA-65 and ML-KEM-768 implementations that are young.** CryptoKit (iOS 26 /
+  macOS 26) and swift-crypto 4.3 provide them; neither has the deployment history of X25519/Ed25519.
+  That is the reason for the hybrid rather than a replacement (§15.7).
 * **A finalize has no identity component of its own.** A client that records a handled finalize under
   (`context_id`, `proposal_id`, `nonce`) records "this finalize message" rather than "this meeting",
   and over an `/i/` link all three values come from an unsigned peer-authored payload. Two negotiations
   that reuse a `context_id`/`proposal_id` cannot be distinguished by them. Nonce randomness makes this
   negligible in practice; namespace the key by pair anyway.
+
+### 15.7 Post-quantum hybrid (wire 0.2)
+
+**Why.** The 2026-12-02 ONCD/NSA/CISA statement asks for expeditious post-quantum upgrades. Dayward's
+only public-key cryptography was X25519 (pair key, envelope key, mailbox address, key confirmation) and
+Ed25519 (identity, every signature). Shor's algorithm breaks both. The symmetric parts — ChaCha20-Poly1305
+with 256-bit keys, HKDF/HMAC-SHA-256, SHA-256 identifiers — keep a comfortable margin against Grover and
+are unchanged.
+
+**Harvest now, decrypt later is the urgent threat.** A relay operator or network observer can store
+ciphertext today and decrypt it once a large quantum computer exists. Signatures are only at risk
+from that day forward, but the bodies of today's messages are at risk from today. Wire 0.2 therefore
+keys every active pair from a `PairSecret` that mixes the X25519 secret with an X-Wing (X25519 +
+ML-KEM-768) secret ([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-02)), and
+signs everything with a composite ML-DSA-65 + Ed25519 signature
+([PROTOCOL.md §5.1](PROTOCOL.md#51-the-profile)).
+
+**Why hybrid, not a replacement.** Each half guards against the other failing. ML-KEM and ML-DSA are
+standardized (FIPS 203/204) but young, and their implementations even younger; X25519 and Ed25519 are
+mature but not quantum-safe. The `PairSecret` HKDF over `Z_x25519 ‖ ss_xwing` is pseudorandom if
+EITHER input is; a composite signature verifies only if BOTH halves do, so a forger must break both.
+X-Wing itself is already a hybrid; the extra static X25519 term keeps the pair secret bound to the
+long-term agreement keys the handshake key-confirms.
+
+**Sizes, and what they cost.**
+
+| Item | Bytes |
+|---|---|
+| X-Wing public key / ciphertext | 1216 / 1120 |
+| ML-DSA-65 public key / signature | 1952 / 3309 |
+| composite signature (`mldsa ‖ ed25519`) | 3373 |
+| a signed envelope with a 4 KB body | about 12 KB (relay cap 64 KiB) |
+| `/connect/` and `/connect-accept/` link payload | about 10.7 KB decoded, 14.3 KB URL (cap 24 576 decoded); 0.6 links were under 1 KB |
+| one-scan QR (`rdv1p:`) | unchanged — no PQ material in it |
+
+Envelopes grow only by the signature; there is no per-message KEM. The connect links grow because leg 1
+carries two PQ public keys and leg 2 a PQ key and the ciphertext. They stay under the link cap, but a
+14 KB URL can be truncated by some chat apps; the one-scan flow carries the same material over the relay
+instead.
+
+**Residuals, stated plainly.**
+
+* **One-scan first contact is classical-only.** The deposit (with the scanner's display name and
+  keys), the check code, the decline and the lock receipt are sealed with the X25519 bootstrap key
+  ([PROTOCOL.md §7.2](PROTOCOL.md#72-key-derivation)) because no `PairSecret` exists yet. A
+  harvest-now adversary who later breaks X25519 learns those few bootstrap messages (a display name and
+  public keys), never an active pair's traffic. The claim leg and everything after are hybrid.
+* **The PQ keys are trusted on first use, like the DID.** They are bound to the DID by the composite
+  proof of possession and pinned; first-contact MITM remains out of scope (§15.2).
+* **No forward secrecy, as before.** A stolen `PairSecret` (or both the X25519 and the X-Wing private
+  keys) decrypts the pair's history. Store the `PairSecret` and the seeds like the other private keys.
+* **Randomness.** X-Wing encapsulation and hedged ML-DSA-65 signing draw from the platform RNG, like
+  Ed25519 signing and the AEAD nonce. A broken RNG at encapsulation weakens only the KEM half.
+
+**Downgrade.** There is none to attempt: `EdDSA` tokens and `protocol_version` `"0.1"` are refused, and
+the connect legs require the new fields. A 0.6 peer cannot pair with a 0.7 peer at all — both devices
+upgrade together (§17).
 
 ---
 
@@ -764,7 +824,8 @@ Cheap tests that catch the §15.3 failures:
 
 ### 17.1 The truth, stated plainly
 
-* **`protocol_version` is pinned to the string `"0.1"`.** It appears in exactly one place: the L2
+* **`protocol_version` is pinned to the string `"0.2"`** (Dayward 0.7; `"0.1"` was Dayward 0.6 and
+  earlier, and is refused). It appears in exactly one place: the L2
   message header. A receiver rejects anything else outright, on the human-carried path and on the
   relay path alike ([MESSAGES.md §9.6](MESSAGES.md#96-version-enforcement)). It is not the release
   number of the packages; [docs/VERSIONING.md](../docs/VERSIONING.md) relates the two.
@@ -784,6 +845,10 @@ Cheap tests that catch the §15.3 failures:
      sender/recipient AAD (each presents as "this message could not be read");
    * the one-scan lock receipt became a required leg
      ([§15.4d](#154d-the-one-scan-lock-receipt--why-a-checkcode-needs-prior-commitment));
+   * v0.7.0 changes the JWS algorithm to the composite `ML-DSA-65-Ed25519`, adds required PQ fields to
+     the connect legs and the one-scan messages, and keys envelopes, key confirmation and the mailbox
+     address from the hybrid `PairSecret` (§15.7). This one IS detectable as a version difference on
+     the L2 path (`protocol_version` `"0.2"`), and every 0.6 signature fails at its header;
    * v0.6.0 addresses a pair's mailbox by the derived address
      ([TRANSPORT.md §13.11](TRANSPORT.md#1311-the-long-term-mailbox-address--derived-from-the-shared-secret-not-from-the-pairid)),
      so a peer on an earlier release reads and writes a different mailbox.

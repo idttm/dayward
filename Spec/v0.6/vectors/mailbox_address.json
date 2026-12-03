@@ -1,0 +1,140 @@
+{
+  "vector_set": "mailbox_address",
+  "spec_version": "0.1",
+  "generated_from": "DaywardKit 0.0.1 @ 7930d46",
+  "description": "A port proves it derives an active pair's secret long-term mailbox address byte-identically from both sides (X25519, then HKDF-SHA256 with the envelope salt and a distinct info), and refuses an all-zero shared secret, a low-order peer key and a malformed pairId.",
+  "hkdf_salt_utf8": "rendezvous-v1",
+  "hkdf_info_rule": "UTF-8 bytes of \"dayward/mailbox-address/v1|\" immediately followed by pair_id. No length prefix, no terminator.",
+  "pair_id_rule": "exactly 64 lowercase ASCII hex characters, checked before key agreement",
+  "output_rule": "lowercase hex of the 32-byte HKDF output: 64 characters",
+  "cases": [
+    {
+      "name": "accept_rfc7748_alice_side",
+      "kind": "key_agreement",
+      "note": "RFC 7748 section 6.1: my key is Alice's private key, the peer key is Bob's public key. X25519 gives the RFC's shared secret K; the address is lowercase hex of HKDF-SHA256(IKM: K, salt: \"rendezvous-v1\", info: \"dayward/mailbox-address/v1|\" followed by pair_id, L: 32).",
+      "expected": "accept",
+      "my_agreement_private_key_b64": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo",
+      "peer_agreement_public_key_b64": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+      "pair_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "shared_secret_b64": "Sl2dW6TOLeFyjjv0gDUPJeB-IclH0Z4zdvCbPB4WF0I",
+      "hkdf_info_utf8": "dayward/mailbox-address/v1|0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "mailbox_address": "f9210a2fb18315868350c6f8ee555e30e8253908b368ed472b36a12a49dda7f7"
+    },
+    {
+      "name": "accept_rfc7748_bob_side",
+      "kind": "key_agreement",
+      "note": "The same pair from the other side: Bob's private key, Alice's public key. Both peers must derive the identical address with no negotiation.",
+      "expected": "accept",
+      "my_agreement_private_key_b64": "XasIfmJKikt54X-Lg4AO5m87sSkmGLb9HC-LJ_-I4Os",
+      "peer_agreement_public_key_b64": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+      "pair_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "shared_secret_b64": "Sl2dW6TOLeFyjjv0gDUPJeB-IclH0Z4zdvCbPB4WF0I",
+      "hkdf_info_utf8": "dayward/mailbox-address/v1|0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "mailbox_address": "f9210a2fb18315868350c6f8ee555e30e8253908b368ed472b36a12a49dda7f7"
+    },
+    {
+      "name": "accept_rfc7748_from_shared_secret",
+      "kind": "shared_secret",
+      "note": "The RFC 7748 section 6.1 shared secret K given directly. Pins the HKDF step alone, so a port whose X25519 disagrees can tell which half is wrong.",
+      "expected": "accept",
+      "shared_secret_b64": "Sl2dW6TOLeFyjjv0gDUPJeB-IclH0Z4zdvCbPB4WF0I",
+      "pair_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "hkdf_info_utf8": "dayward/mailbox-address/v1|0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "mailbox_address": "f9210a2fb18315868350c6f8ee555e30e8253908b368ed472b36a12a49dda7f7"
+    },
+    {
+      "name": "accept_second_pair_alice_side",
+      "kind": "key_agreement",
+      "note": "A second key pair (the agreement keys of envelope.json's alice and bob) with their real pairId, from alice's side.",
+      "expected": "accept",
+      "my_agreement_private_key_b64": "ogAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKI",
+      "peer_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "pair_id": "05db6f1bd5f48a8a624c3bb734788a6e19541d1df7f36b938c2986e8f8777e60",
+      "shared_secret_b64": "rNRorHwcLXkSoA8MGgFdtXD8GhwqlXwtu7BYzeKWky8",
+      "hkdf_info_utf8": "dayward/mailbox-address/v1|05db6f1bd5f48a8a624c3bb734788a6e19541d1df7f36b938c2986e8f8777e60",
+      "mailbox_address": "3f15715be6749aeed8055622b2147ecb20be9d7280c104dbfe98efc27a695db7"
+    },
+    {
+      "name": "accept_second_pair_bob_side",
+      "kind": "key_agreement",
+      "note": "The second pair from bob's side.",
+      "expected": "accept",
+      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
+      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "pair_id": "05db6f1bd5f48a8a624c3bb734788a6e19541d1df7f36b938c2986e8f8777e60",
+      "shared_secret_b64": "rNRorHwcLXkSoA8MGgFdtXD8GhwqlXwtu7BYzeKWky8",
+      "hkdf_info_utf8": "dayward/mailbox-address/v1|05db6f1bd5f48a8a624c3bb734788a6e19541d1df7f36b938c2986e8f8777e60",
+      "mailbox_address": "3f15715be6749aeed8055622b2147ecb20be9d7280c104dbfe98efc27a695db7"
+    },
+    {
+      "name": "accept_rfc7748_keys_other_pair_id",
+      "kind": "key_agreement",
+      "note": "The RFC 7748 keys under a different pairId give a different address: the pairId is bound in through the HKDF info.",
+      "expected": "accept",
+      "my_agreement_private_key_b64": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo",
+      "peer_agreement_public_key_b64": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+      "pair_id": "05db6f1bd5f48a8a624c3bb734788a6e19541d1df7f36b938c2986e8f8777e60",
+      "shared_secret_b64": "Sl2dW6TOLeFyjjv0gDUPJeB-IclH0Z4zdvCbPB4WF0I",
+      "hkdf_info_utf8": "dayward/mailbox-address/v1|05db6f1bd5f48a8a624c3bb734788a6e19541d1df7f36b938c2986e8f8777e60",
+      "mailbox_address": "87636cb19f4867142c73c3672ac8cd819c0295c697007539cb6d84dcbb41541e"
+    },
+    {
+      "name": "reject_zero_shared_secret",
+      "kind": "shared_secret",
+      "note": "An all-zero shared secret (what a low-order peer key produces where X25519 does not refuse it) must be refused, never turned into an address: HKDF over zeros is computable by anyone who knows the pairId.",
+      "expected": "reject",
+      "shared_secret_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "pair_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "reason": "degenerate_agreement_key"
+    },
+    {
+      "name": "reject_low_order_peer_key",
+      "kind": "key_agreement",
+      "note": "The peer agreement key is the all-zero u-coordinate, a low-order point. Whether the X25519 implementation refuses it or returns zeros, the derivation must refuse with degenerate_agreement_key.",
+      "expected": "reject",
+      "my_agreement_private_key_b64": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo",
+      "peer_agreement_public_key_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "pair_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "reason": "degenerate_agreement_key"
+    },
+    {
+      "name": "reject_uppercase_pair_id",
+      "kind": "key_agreement",
+      "note": "The pairId must be exactly 64 lowercase hex characters, checked before key agreement. Uppercase is refused, not normalised.",
+      "expected": "reject",
+      "my_agreement_private_key_b64": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo",
+      "peer_agreement_public_key_b64": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+      "pair_id": "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+      "reason": "invalid_pair_id"
+    },
+    {
+      "name": "reject_short_pair_id",
+      "kind": "key_agreement",
+      "note": "63 characters.",
+      "expected": "reject",
+      "my_agreement_private_key_b64": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo",
+      "peer_agreement_public_key_b64": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+      "pair_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde",
+      "reason": "invalid_pair_id"
+    },
+    {
+      "name": "reject_pair_id_trailing_newline",
+      "kind": "key_agreement",
+      "note": "64 hex characters followed by a line feed. A pattern whose end anchor also matches before a final newline accepts this; the derivation must not.",
+      "expected": "reject",
+      "my_agreement_private_key_b64": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo",
+      "peer_agreement_public_key_b64": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+      "pair_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
+      "reason": "invalid_pair_id"
+    },
+    {
+      "name": "reject_empty_pair_id",
+      "kind": "shared_secret",
+      "note": "An empty pairId, with a valid shared secret.",
+      "expected": "reject",
+      "shared_secret_b64": "Sl2dW6TOLeFyjjv0gDUPJeB-IclH0Z4zdvCbPB4WF0I",
+      "pair_id": "",
+      "reason": "invalid_pair_id"
+    }
+  ]
+}

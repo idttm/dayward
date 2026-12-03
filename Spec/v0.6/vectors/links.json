@@ -1,0 +1,210 @@
+{
+  "vector_set": "links",
+  "spec_version": "0.1",
+  "generated_from": "DaywardKit 0.0.1 @ 7930d46",
+  "description": "A port proves it builds and parses the carried-link shapes: https-only, one fixed host, three connect path prefixes plus /i/, the payload in the FRAGMENT as unpadded base64url of canonical wire JSON, and a byte-counted size cap enforced before any decode.",
+  "host": "share.example.com",
+  "invite_path_prefix": "/i/",
+  "connect_path_prefixes": {
+    "leg1_request": "/connect/",
+    "leg2_accept": "/connect-accept/",
+    "leg3_ack": "/connect-ack/"
+  },
+  "fragment_prefix": "p=",
+  "max_fragment_utf8_bytes": 32768,
+  "max_decoded_payload_bytes": 24576,
+  "max_decoded_payload_bytes_note": "Equal to max_fragment_utf8_bytes * 3/4 (32768 * 3/4 = 24576) — the two caps coincide by construction, so this cap cannot independently bind for any well-formed base64url fragment. reject_fragment_at_cap_but_not_a_message sits on this boundary deliberately, not by accident.",
+  "rejected_at_values": {
+    "link_parse": "the URL grammar itself refuses it",
+    "payload_decode": "the URL is well-formed; the fragment's decoded bytes are not a valid message",
+    "jws_purpose_check": "the URL AND the payload are both well-formed; only the pinned JWS purpose header refuses it — note this names the GATE, not the caller-facing reason string; see reason_string_renames below",
+    "session_id_binding_check": "the URL, the payload, and the JWS purpose are all well-formed and correctly signed; only the comparison between the path's session id and the SIGNED session_id inside the payload refuses it (PROTOCOL.md §8.4, transcript binding)"
+  },
+  "reason_string_renames": [
+    {
+      "case": "reject_connect_accept_on_connect_path",
+      "field": "reason",
+      "old_value": "wrong_jws_purpose",
+      "new_value": "proof_of_possession_failed",
+      "changed": "2026-08-09",
+      "why": "wrong_jws_purpose was the one reason string in this file that the link layer does not report. At this layer a bad signature, a wrong JWS purpose and a PoP signer mismatch are ONE reason, proof_of_possession_failed: a caller's only correct response to any of them is to reject the link. jws.json's invalid_header, tested one layer down against the real JWSError enum, is UNCHANGED — it is the correct, more general name for that lower layer and also covers three non-purpose header malformations this file does not exercise. A port that already matches on the string wrong_jws_purpose for this one case needs to accept proof_of_possession_failed instead; nothing else about the case (its name, URL, or rejected_at value) changed."
+    }
+  ],
+  "url_repeat_rule": "A case carries either `url` (a literal) or `url_repeat: {prefix, unit, count}`, whose URL is `prefix` followed by `unit` repeated `count` times. Used only for the two fragment size-boundary cases, whose literals would be 32 KB each. The case remains self-contained.",
+  "provenance": {
+    "warning": "THE LINK GRAMMAR IS NOT IMPLEMENTED IN THE SWIFT PACKAGE. It lives in a client application; these constants and reject reasons are transcribed from it, not executed by the generator. The host is the one these vectors use; a client sets its own.",
+    "grammar_source": [
+      "a client application, not part of this package"
+    ],
+    "executed_by_generator": [
+      "the fragment payload bytes (canonical DaywardKit wire JSON)",
+      "unpadded base64url encoding of that payload"
+    ],
+    "not_executed_by_generator": [
+      "reject reason strings",
+      "the order in which the parser applies its checks"
+    ]
+  },
+  "cases": [
+    {
+      "name": "accept_invite_link",
+      "note": "https://<host>/i/<contextId>#p=<base64url, UNPADDED, of the canonical wire JSON>. The whole message rides the FRAGMENT, which browsers never send to a server — opening this link performs no network request, and the payload never touches the host named in it. FULLY reproducible: a meet.invite message carries no signature at this layer, so a port building this URL from the same inputs gets these exact bytes.",
+      "expected": "accept",
+      "url": "https://share.example.com/i/ctx-vector-0001#p=eyJib2R5Ijp7InByb3Bvc2FsX2lkIjoicC0xIiwic2xvdHMiOlt7ImVuZCI6IjIwMjYtMDgtMDJUMTM6MzQ6NTZaIiwic3RhcnQiOiIyMDI2LTA4LTAyVDEyOjM0OjU2WiJ9XSwidGl0bGUiOiJDb2ZmZWUifSwiYm9keV90eXBlIjoicHJvcG9zYWwiLCJoZWFkZXIiOnsiY29udGV4dF9pZCI6ImN0eC12ZWN0b3ItMDAwMSIsIm1lc3NhZ2VfaWQiOiJtLTEiLCJwcm90b2NvbF92ZXJzaW9uIjoiMC4xIiwic2VudF9hdCI6IjIwMjYtMDgtMDJUMTI6MzQ6NTZaIn0sImludGVudCI6Im1lZXQuaW52aXRlLnYxIn0",
+      "payload_json_b64": "eyJib2R5Ijp7InByb3Bvc2FsX2lkIjoicC0xIiwic2xvdHMiOlt7ImVuZCI6IjIwMjYtMDgtMDJUMTM6MzQ6NTZaIiwic3RhcnQiOiIyMDI2LTA4LTAyVDEyOjM0OjU2WiJ9XSwidGl0bGUiOiJDb2ZmZWUifSwiYm9keV90eXBlIjoicHJvcG9zYWwiLCJoZWFkZXIiOnsiY29udGV4dF9pZCI6ImN0eC12ZWN0b3ItMDAwMSIsIm1lc3NhZ2VfaWQiOiJtLTEiLCJwcm90b2NvbF92ZXJzaW9uIjoiMC4xIiwic2VudF9hdCI6IjIwMjYtMDgtMDJUMTI6MzQ6NTZaIn0sImludGVudCI6Im1lZXQuaW52aXRlLnYxIn0",
+      "payload_type": "dayward_protocol_message",
+      "signature_reproducibility": "full"
+    },
+    {
+      "name": "accept_connect_link_leg1",
+      "note": "Leg 1. The path segment is the session id and MUST be a UUID; the fragment carries the canonical JSON of the SignedConnectRequest, i.e. {\"jws\":\"<compact JWS>\"}. The session id also appears INSIDE the signed payload — a receiver must compare the two and refuse a mismatch, or an accept can be replayed under a different session's path. VERIFY-ONLY: the fragment embeds a hedged Ed25519 JWS (JWSPurpose.connectRequest) a port cannot reproduce byte-for-byte from `request`'s fields — it can decode the fragment, canonicalize the payload, and verify the JWS against alice's public key, but not rebuild this exact `url`.",
+      "expected": "accept",
+      "url": "https://share.example.com/connect/6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60#p=eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWpiMjV1WldOMExYSmxjU3RxZDNNaWZRLmV5SmhaM0psWlcxbGJuUmZjSFZpYkdsalgydGxlU0k2SWxCS2NtMXlTbGhrUVZoUmNrNVNSRkZIWm5GSFRVOVpPRmRhTURaVVRuZzBZWFZLYUdONFJuYzVkMDA5SWl3aVpHbHpjR3hoZVY5dVlXMWxJam9pUVd4cFkyVWlMQ0p6Wlc1MFgyRjBJam9pTWpBeU5pMHdPQzB3TWxReE1qb3pORG8xTmxvaUxDSnpaWE56YVc5dVgybGtJam9pTm1ZeFpEVmlNbU10TUdFek5DMDBaamRsTFRsak1URXRPR0l5WkRObE5HWTFZVFl3SWl3aWMybG5ibWx1WjE5a2FXUWlPaUprYVdRNmEyVjVPbm8yVFd0MlJsaDVORmc1V0dKME5tWm5iM2hGVkcwMmMybEtZbWhaYWtST2EzSmhSM2xTWldseGFVWjFkalJITnlKOS5CUjN1NEVhZGRNU0t5akc4dmtpcXBMcm1vcDdPR0syYXNOeElfeGVUM09JVGNPWGRMU2taTWNBaXpQblp1ZDZkVlVZT2NmLXVWWEZfQjVrektacjRCdyJ9",
+      "payload_json_b64": "eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWpiMjV1WldOMExYSmxjU3RxZDNNaWZRLmV5SmhaM0psWlcxbGJuUmZjSFZpYkdsalgydGxlU0k2SWxCS2NtMXlTbGhrUVZoUmNrNVNSRkZIWm5GSFRVOVpPRmRhTURaVVRuZzBZWFZLYUdONFJuYzVkMDA5SWl3aVpHbHpjR3hoZVY5dVlXMWxJam9pUVd4cFkyVWlMQ0p6Wlc1MFgyRjBJam9pTWpBeU5pMHdPQzB3TWxReE1qb3pORG8xTmxvaUxDSnpaWE56YVc5dVgybGtJam9pTm1ZeFpEVmlNbU10TUdFek5DMDBaamRsTFRsak1URXRPR0l5WkRObE5HWTFZVFl3SWl3aWMybG5ibWx1WjE5a2FXUWlPaUprYVdRNmEyVjVPbm8yVFd0MlJsaDVORmc1V0dKME5tWm5iM2hGVkcwMmMybEtZbWhaYWtST2EzSmhSM2xTWldseGFVWjFkalJITnlKOS5CUjN1NEVhZGRNU0t5akc4dmtpcXBMcm1vcDdPR0syYXNOeElfeGVUM09JVGNPWGRMU2taTWNBaXpQblp1ZDZkVlVZT2NmLXVWWEZfQjVrektacjRCdyJ9",
+      "payload_type": "signed_connect_request",
+      "signature_reproducibility": "verify_only"
+    },
+    {
+      "name": "accept_connect_accept_link_leg2",
+      "note": "Leg 2 travels on its own path prefix, /connect-accept/. request_hash inside the payload is the SHA-256 of the exact leg-1 compact JWS string as transmitted — never recomputed from a re-serialized request. VERIFY-ONLY: same reason as leg 1 — the fragment embeds a hedged Ed25519 JWS (JWSPurpose.connectAccept) a port cannot reproduce byte-for-byte.",
+      "expected": "accept",
+      "url": "https://share.example.com/connect-accept/6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60#p=eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWpiMjV1WldOMExXRmpZeXRxZDNNaWZRLmV5SmhaM0psWlcxbGJuUmZjSFZpYkdsalgydGxlU0k2SWpaUWJXZExiM05aYUVOY0wyNXNaMmRZV2t4S2JWd3ZhbTF0T1dab2QwTk9ZaloxYUVscmIweEliMDR4V1QwaUxDSmthWE53YkdGNVgyNWhiV1VpT2lKQ2IySWlMQ0pyWlhsZlkyOXVabWx5YldGMGFXOXVJam9pZGxsS0swUmlkRmh0U1ZWT00xSkVURUpyTWtkNGJESmNMMFl3ZVVkeVVtSkdUREI2Y1dveWVWWnNaV005SWl3aWNtVnhkV1Z6ZEY5b1lYTm9Jam9pTkdJMU5HSTBORFF4T1dRek9UUmxZalJpTm1Wak16Y3hZbVJqTVRneU9URTVZV1l5T0dGaE5EZGlNelF5TkRNM1ptVmxOMlU1WlRCaVlqZ3paalV5WmlJc0luTmxiblJmWVhRaU9pSXlNREkyTFRBNExUQXlWREV5T2pNME9qVTJXaUlzSW5ObGMzTnBiMjVmYVdRaU9pSTJaakZrTldJeVl5MHdZVE0wTFRSbU4yVXRPV014TVMwNFlqSmtNMlUwWmpWaE5qQWlMQ0p6YVdkdWFXNW5YMlJwWkNJNkltUnBaRHByWlhrNmVqWk5hM1JZTlhwVVIybHpkSGd5ZGpOcVRqTlZPVlYyWm1VMmJuWlRWRTVxUmpoMFIxbDZRbWh3UVRodlNFSk9JbjAuM0VCSDlMdXhySXM0U0VWaEQzTjVhX1lwT0J2cVdFN2E2MFM5WkxTLUhVdzdVWU5GbllVWU1qWUdhekdEcGoydGVPbGIzTXdWcUk3cC1hNENNSzRlREEifQ",
+      "payload_json_b64": "eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWpiMjV1WldOMExXRmpZeXRxZDNNaWZRLmV5SmhaM0psWlcxbGJuUmZjSFZpYkdsalgydGxlU0k2SWpaUWJXZExiM05aYUVOY0wyNXNaMmRZV2t4S2JWd3ZhbTF0T1dab2QwTk9ZaloxYUVscmIweEliMDR4V1QwaUxDSmthWE53YkdGNVgyNWhiV1VpT2lKQ2IySWlMQ0pyWlhsZlkyOXVabWx5YldGMGFXOXVJam9pZGxsS0swUmlkRmh0U1ZWT00xSkVURUpyTWtkNGJESmNMMFl3ZVVkeVVtSkdUREI2Y1dveWVWWnNaV005SWl3aWNtVnhkV1Z6ZEY5b1lYTm9Jam9pTkdJMU5HSTBORFF4T1dRek9UUmxZalJpTm1Wak16Y3hZbVJqTVRneU9URTVZV1l5T0dGaE5EZGlNelF5TkRNM1ptVmxOMlU1WlRCaVlqZ3paalV5WmlJc0luTmxiblJmWVhRaU9pSXlNREkyTFRBNExUQXlWREV5T2pNME9qVTJXaUlzSW5ObGMzTnBiMjVmYVdRaU9pSTJaakZrTldJeVl5MHdZVE0wTFRSbU4yVXRPV014TVMwNFlqSmtNMlUwWmpWaE5qQWlMQ0p6YVdkdWFXNW5YMlJwWkNJNkltUnBaRHByWlhrNmVqWk5hM1JZTlhwVVIybHpkSGd5ZGpOcVRqTlZPVlYyWm1VMmJuWlRWRTVxUmpoMFIxbDZRbWh3UVRodlNFSk9JbjAuM0VCSDlMdXhySXM0U0VWaEQzTjVhX1lwT0J2cVdFN2E2MFM5WkxTLUhVdzdVWU5GbllVWU1qWUdhekdEcGoydGVPbGIzTXdWcUk3cC1hNENNSzRlREEifQ",
+      "payload_type": "signed_connect_accept",
+      "signature_reproducibility": "verify_only"
+    },
+    {
+      "name": "accept_connect_ack_link_leg3",
+      "note": "Leg 3, /connect-ack/. Three legs, three path prefixes, three distinct JWS purposes — nothing here is interchangeable with anything else. VERIFY-ONLY: same reason as legs 1 and 2 — the fragment embeds a hedged Ed25519 JWS (JWSPurpose.connectAck) a port cannot reproduce byte-for-byte.",
+      "expected": "accept",
+      "url": "https://share.example.com/connect-ack/6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60#p=eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWpiMjV1WldOMExXRmpheXRxZDNNaWZRLmV5SmhZMk5sY0hSZmFHRnphQ0k2SW1SbE1tWXpPRGsyTVdWbE5Ea3pZMkV3WWpJeE5UazVPV05oTkdRMk5tTXhaV00xWVRnNU5XVTFNVGN4TmpObU1Ea3pZVGcwTUdJeE9USmtPV0U0TVRNaUxDSnJaWGxmWTI5dVptbHliV0YwYVc5dUlqb2lUR05jTHpWTFdubGFOa2xDYlZ3dlpsd3ZjVGRQWm5OU04ySm9YQzlESzJKMlNVbGxhRGwxYWxWaVRuWklXR3M5SWl3aWMyVnpjMmx2Ymw5cFpDSTZJalptTVdRMVlqSmpMVEJoTXpRdE5HWTNaUzA1WXpFeExUaGlNbVF6WlRSbU5XRTJNQ0lzSW5OcFoyNXBibWRmWkdsa0lqb2laR2xrT210bGVUcDZOazFyZGtaWWVUUllPVmhpZERabVoyOTRSVlJ0Tm5OcFNtSm9XV3BFVG10eVlVZDVVbVZwY1dsR2RYWTBSemNpZlEubkd3a0FUekI1UzBSN01OTktWOE8zMWIwRjRfbXFkUnVrdWVYYlR1MnZaLVdMMFNXTTVYT281YzhoLUZDTUZxSm1YUzZ6cEdIRlZhaXdHUUcxeEVsRGcifQ",
+      "payload_json_b64": "eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWpiMjV1WldOMExXRmpheXRxZDNNaWZRLmV5SmhZMk5sY0hSZmFHRnphQ0k2SW1SbE1tWXpPRGsyTVdWbE5Ea3pZMkV3WWpJeE5UazVPV05oTkdRMk5tTXhaV00xWVRnNU5XVTFNVGN4TmpObU1Ea3pZVGcwTUdJeE9USmtPV0U0TVRNaUxDSnJaWGxmWTI5dVptbHliV0YwYVc5dUlqb2lUR05jTHpWTFdubGFOa2xDYlZ3dlpsd3ZjVGRQWm5OU04ySm9YQzlESzJKMlNVbGxhRGwxYWxWaVRuWklXR3M5SWl3aWMyVnpjMmx2Ymw5cFpDSTZJalptTVdRMVlqSmpMVEJoTXpRdE5HWTNaUzA1WXpFeExUaGlNbVF6WlRSbU5XRTJNQ0lzSW5OcFoyNXBibWRmWkdsa0lqb2laR2xrT210bGVUcDZOazFyZGtaWWVUUllPVmhpZERabVoyOTRSVlJ0Tm5OcFNtSm9XV3BFVG10eVlVZDVVbVZwY1dsR2RYWTBSemNpZlEubkd3a0FUekI1UzBSN01OTktWOE8zMWIwRjRfbXFkUnVrdWVYYlR1MnZaLVdMMFNXTTVYT281YzhoLUZDTUZxSm1YUzZ6cEdIRlZhaXdHUUcxeEVsRGcifQ",
+      "payload_type": "signed_connect_ack",
+      "signature_reproducibility": "verify_only"
+    },
+    {
+      "name": "reject_http_scheme",
+      "note": "Scheme is checked FIRST, before host or path, so a link no conformant client mints is refused before any of its other components are trusted.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url": "http://share.example.com/i/ctx-vector-0001#p=eyJib2R5Ijp7InByb3Bvc2FsX2lkIjoicC0xIiwic2xvdHMiOlt7ImVuZCI6IjIwMjYtMDgtMDJUMTM6MzQ6NTZaIiwic3RhcnQiOiIyMDI2LTA4LTAyVDEyOjM0OjU2WiJ9XSwidGl0bGUiOiJDb2ZmZWUifSwiYm9keV90eXBlIjoicHJvcG9zYWwiLCJoZWFkZXIiOnsiY29udGV4dF9pZCI6ImN0eC12ZWN0b3ItMDAwMSIsIm1lc3NhZ2VfaWQiOiJtLTEiLCJwcm90b2NvbF92ZXJzaW9uIjoiMC4xIiwic2VudF9hdCI6IjIwMjYtMDgtMDJUMTI6MzQ6NTZaIn0sImludGVudCI6Im1lZXQuaW52aXRlLnYxIn0",
+      "reason": "wrong_scheme"
+    },
+    {
+      "name": "reject_wrong_host",
+      "note": "A look-alike host with an otherwise perfect link.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url": "https://share.example.com.evil.example/i/ctx-vector-0001#p=eyJib2R5Ijp7InByb3Bvc2FsX2lkIjoicC0xIiwic2xvdHMiOlt7ImVuZCI6IjIwMjYtMDgtMDJUMTM6MzQ6NTZaIiwic3RhcnQiOiIyMDI2LTA4LTAyVDEyOjM0OjU2WiJ9XSwidGl0bGUiOiJDb2ZmZWUifSwiYm9keV90eXBlIjoicHJvcG9zYWwiLCJoZWFkZXIiOnsiY29udGV4dF9pZCI6ImN0eC12ZWN0b3ItMDAwMSIsIm1lc3NhZ2VfaWQiOiJtLTEiLCJwcm90b2NvbF92ZXJzaW9uIjoiMC4xIiwic2VudF9hdCI6IjIwMjYtMDgtMDJUMTI6MzQ6NTZaIn0sImludGVudCI6Im1lZXQuaW52aXRlLnYxIn0",
+      "reason": "wrong_host"
+    },
+    {
+      "name": "reject_unsupported_path",
+      "note": "Right host, wrong prefix.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url": "https://share.example.com/x/ctx-vector-0001#p=eyJib2R5Ijp7InByb3Bvc2FsX2lkIjoicC0xIiwic2xvdHMiOlt7ImVuZCI6IjIwMjYtMDgtMDJUMTM6MzQ6NTZaIiwic3RhcnQiOiIyMDI2LTA4LTAyVDEyOjM0OjU2WiJ9XSwidGl0bGUiOiJDb2ZmZWUifSwiYm9keV90eXBlIjoicHJvcG9zYWwiLCJoZWFkZXIiOnsiY29udGV4dF9pZCI6ImN0eC12ZWN0b3ItMDAwMSIsIm1lc3NhZ2VfaWQiOiJtLTEiLCJwcm90b2NvbF92ZXJzaW9uIjoiMC4xIiwic2VudF9hdCI6IjIwMjYtMDgtMDJUMTI6MzQ6NTZaIn0sImludGVudCI6Im1lZXQuaW52aXRlLnYxIn0",
+      "reason": "unsupported_path"
+    },
+    {
+      "name": "reject_missing_context_id",
+      "note": "Prefix present, segment empty.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url": "https://share.example.com/i/#p=eyJib2R5Ijp7InByb3Bvc2FsX2lkIjoicC0xIiwic2xvdHMiOlt7ImVuZCI6IjIwMjYtMDgtMDJUMTM6MzQ6NTZaIiwic3RhcnQiOiIyMDI2LTA4LTAyVDEyOjM0OjU2WiJ9XSwidGl0bGUiOiJDb2ZmZWUifSwiYm9keV90eXBlIjoicHJvcG9zYWwiLCJoZWFkZXIiOnsiY29udGV4dF9pZCI6ImN0eC12ZWN0b3ItMDAwMSIsIm1lc3NhZ2VfaWQiOiJtLTEiLCJwcm90b2NvbF92ZXJzaW9uIjoiMC4xIiwic2VudF9hdCI6IjIwMjYtMDgtMDJUMTI6MzQ6NTZaIn0sImludGVudCI6Im1lZXQuaW52aXRlLnYxIn0",
+      "reason": "missing_context_id"
+    },
+    {
+      "name": "reject_context_id_with_path_separator",
+      "note": "The contextId charset is [A-Za-z0-9._-], at most 128 scalars (now normative — TRANSPORT.md §14.2). A '/' would make the remainder multi-segment.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url": "https://share.example.com/i/a/b#p=eyJib2R5Ijp7InByb3Bvc2FsX2lkIjoicC0xIiwic2xvdHMiOlt7ImVuZCI6IjIwMjYtMDgtMDJUMTM6MzQ6NTZaIiwic3RhcnQiOiIyMDI2LTA4LTAyVDEyOjM0OjU2WiJ9XSwidGl0bGUiOiJDb2ZmZWUifSwiYm9keV90eXBlIjoicHJvcG9zYWwiLCJoZWFkZXIiOnsiY29udGV4dF9pZCI6ImN0eC12ZWN0b3ItMDAwMSIsIm1lc3NhZ2VfaWQiOiJtLTEiLCJwcm90b2NvbF92ZXJzaW9uIjoiMC4xIiwic2VudF9hdCI6IjIwMjYtMDgtMDJUMTI6MzQ6NTZaIn0sImludGVudCI6Im1lZXQuaW52aXRlLnYxIn0",
+      "reason": "invalid_context_id"
+    },
+    {
+      "name": "reject_context_id_over_max_length",
+      "note": "129 'a' characters — one past maxContextIdCharacters (128, TRANSPORT.md §14.2). Every character is individually within the allowed charset; only the LENGTH is wrong, so this is a distinct case from reject_context_id_with_path_separator (wrong charset, right-ish length) rather than a duplicate of it. This bound applies to the URL PATH SEGMENT only, never to the protocol-layer context_id itself, which MESSAGES.md §9.1 leaves uncapped — see TRANSPORT.md §14.2's note on that gap.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url": "https://share.example.com/i/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#p=eyJib2R5Ijp7InByb3Bvc2FsX2lkIjoicC0xIiwic2xvdHMiOlt7ImVuZCI6IjIwMjYtMDgtMDJUMTM6MzQ6NTZaIiwic3RhcnQiOiIyMDI2LTA4LTAyVDEyOjM0OjU2WiJ9XSwidGl0bGUiOiJDb2ZmZWUifSwiYm9keV90eXBlIjoicHJvcG9zYWwiLCJoZWFkZXIiOnsiY29udGV4dF9pZCI6ImN0eC12ZWN0b3ItMDAwMSIsIm1lc3NhZ2VfaWQiOiJtLTEiLCJwcm90b2NvbF92ZXJzaW9uIjoiMC4xIiwic2VudF9hdCI6IjIwMjYtMDgtMDJUMTI6MzQ6NTZaIn0sImludGVudCI6Im1lZXQuaW52aXRlLnYxIn0",
+      "reason": "invalid_context_id"
+    },
+    {
+      "name": "reject_missing_fragment",
+      "note": "No payload at all.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url": "https://share.example.com/i/ctx-vector-0001",
+      "reason": "missing_fragment"
+    },
+    {
+      "name": "reject_fragment_without_p_prefix",
+      "note": "The fragment must begin with the literal 'p='.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url": "https://share.example.com/i/ctx-vector-0001#eyJib2R5Ijp7InByb3Bvc2FsX2lkIjoicC0xIiwic2xvdHMiOlt7ImVuZCI6IjIwMjYtMDgtMDJUMTM6MzQ6NTZaIiwic3RhcnQiOiIyMDI2LTA4LTAyVDEyOjM0OjU2WiJ9XSwidGl0bGUiOiJDb2ZmZWUifSwiYm9keV90eXBlIjoicHJvcG9zYWwiLCJoZWFkZXIiOnsiY29udGV4dF9pZCI6ImN0eC12ZWN0b3ItMDAwMSIsIm1lc3NhZ2VfaWQiOiJtLTEiLCJwcm90b2NvbF92ZXJzaW9uIjoiMC4xIiwic2VudF9hdCI6IjIwMjYtMDgtMDJUMTI6MzQ6NTZaIn0sImludGVudCI6Im1lZXQuaW52aXRlLnYxIn0",
+      "reason": "invalid_fragment_payload"
+    },
+    {
+      "name": "reject_connect_session_id_not_a_uuid",
+      "note": "The connect path segment must parse as a UUID. Note that the /connect* parser collapses EVERY shape failure into one error, unlike /i/'s parser which distinguishes them — a port should not expect the two to report alike.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url": "https://share.example.com/connect/not-a-uuid#p=eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWpiMjV1WldOMExYSmxjU3RxZDNNaWZRLmV5SmhaM0psWlcxbGJuUmZjSFZpYkdsalgydGxlU0k2SWxCS2NtMXlTbGhrUVZoUmNrNVNSRkZIWm5GSFRVOVpPRmRhTURaVVRuZzBZWFZLYUdONFJuYzVkMDA5SWl3aVpHbHpjR3hoZVY5dVlXMWxJam9pUVd4cFkyVWlMQ0p6Wlc1MFgyRjBJam9pTWpBeU5pMHdPQzB3TWxReE1qb3pORG8xTmxvaUxDSnpaWE56YVc5dVgybGtJam9pTm1ZeFpEVmlNbU10TUdFek5DMDBaamRsTFRsak1URXRPR0l5WkRObE5HWTFZVFl3SWl3aWMybG5ibWx1WjE5a2FXUWlPaUprYVdRNmEyVjVPbm8yVFd0MlJsaDVORmc1V0dKME5tWm5iM2hGVkcwMmMybEtZbWhaYWtST2EzSmhSM2xTWldseGFVWjFkalJITnlKOS5CUjN1NEVhZGRNU0t5akc4dmtpcXBMcm1vcDdPR0syYXNOeElfeGVUM09JVGNPWGRMU2taTWNBaXpQblp1ZDZkVlVZT2NmLXVWWEZfQjVrektacjRCdyJ9",
+      "reason": "invalid_link"
+    },
+    {
+      "name": "reject_connect_accept_on_connect_path",
+      "note": "A leg-2 payload delivered under the leg-1 path prefix — and THE LINK PARSER ACCEPTS IT. SignedConnectRequest and SignedConnectAccept have the identical JSON shape {\"jws\":\"…\"}, so the payload decodes cleanly as the wrong type; only the pinned JWS purpose header catches it, one layer later. The lesson for a port is that the path prefix is NOT a security boundary and must never be treated as one: nothing may be trusted until the purpose header has been checked. RENAMED 2026-08-09: this case's `reason` used to read `wrong_jws_purpose`. At this layer a bad signature, a wrong JWS purpose AND a PoP signer mismatch are ONE reason, `proof_of_possession_failed`: a caller's only correct response to any of them is to reject the link. The other reason strings of the link layer (invalid_link, payload_too_large, malformed_payload, session_mismatch, missing_context_id, invalid_context_id, missing_fragment, invalid_fragment_payload, wrong_scheme, wrong_host, unsupported_path) are unchanged. `wrong_jws_purpose` also collided with jws.json's `invalid_header` for what is, at the JWS-verification layer, the identical underlying refusal (JWSError.invalidHeader — see jws.json's reject_connect_request_header_verified_as_connect_accept, the same purpose-swap scenario tested one layer down). `rejected_at: jws_purpose_check` is UNCHANGED and still accurate: it names the GATE that fails (the purpose-header comparison), not the value the caller-facing API surfaces for it — those are different axes, and only the latter was wrong.",
+      "expected": "reject",
+      "rejected_at": "jws_purpose_check",
+      "url": "https://share.example.com/connect/6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60#p=eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWpiMjV1WldOMExXRmpZeXRxZDNNaWZRLmV5SmhaM0psWlcxbGJuUmZjSFZpYkdsalgydGxlU0k2SWpaUWJXZExiM05aYUVOY0wyNXNaMmRZV2t4S2JWd3ZhbTF0T1dab2QwTk9ZaloxYUVscmIweEliMDR4V1QwaUxDSmthWE53YkdGNVgyNWhiV1VpT2lKQ2IySWlMQ0pyWlhsZlkyOXVabWx5YldGMGFXOXVJam9pZGxsS0swUmlkRmh0U1ZWT00xSkVURUpyTWtkNGJESmNMMFl3ZVVkeVVtSkdUREI2Y1dveWVWWnNaV005SWl3aWNtVnhkV1Z6ZEY5b1lYTm9Jam9pTkdJMU5HSTBORFF4T1dRek9UUmxZalJpTm1Wak16Y3hZbVJqTVRneU9URTVZV1l5T0dGaE5EZGlNelF5TkRNM1ptVmxOMlU1WlRCaVlqZ3paalV5WmlJc0luTmxiblJmWVhRaU9pSXlNREkyTFRBNExUQXlWREV5T2pNME9qVTJXaUlzSW5ObGMzTnBiMjVmYVdRaU9pSTJaakZrTldJeVl5MHdZVE0wTFRSbU4yVXRPV014TVMwNFlqSmtNMlUwWmpWaE5qQWlMQ0p6YVdkdWFXNW5YMlJwWkNJNkltUnBaRHByWlhrNmVqWk5hM1JZTlhwVVIybHpkSGd5ZGpOcVRqTlZPVlYyWm1VMmJuWlRWRTVxUmpoMFIxbDZRbWh3UVRodlNFSk9JbjAuM0VCSDlMdXhySXM0U0VWaEQzTjVhX1lwT0J2cVdFN2E2MFM5WkxTLUhVdzdVWU5GbllVWU1qWUdhekdEcGoydGVPbGIzTXdWcUk3cC1hNENNSzRlREEifQ",
+      "reason": "proof_of_possession_failed"
+    },
+    {
+      "name": "reject_connect_link_leg1_session_id_mismatch",
+      "note": "A genuinely signed leg-1 payload — byte-identical signedRequestJSON to accept_connect_link_leg1, still a valid JWSPurpose.connectRequest signature from alice — placed under a DIFFERENT, but still UUID-shaped, path session id. This case passes every earlier gate: https scheme, right host, right /connect/ prefix, a genuinely valid UUID path segment, a payload that decodes cleanly as SignedConnectRequest, and a JWS whose purpose header is correct. ONLY the path-vs-signed-payload session id comparison refuses it — PROTOCOL.md §8.4 (transcript binding) requires comparing the UNSIGNED path segment against the SIGNED session_id inside the payload and rejecting any mismatch. The SIGNED session_id must agree with the UNSIGNED path it arrived under, or the message is refused with session_mismatch. A port that trusts the path segment alone, without this comparison, accepts this case: a validly-signed message minted for one handshake session could be relabelled under a different session's path and still verify.",
+      "expected": "reject",
+      "rejected_at": "session_id_binding_check",
+      "url": "https://share.example.com/connect/11111111-2222-4333-8444-555555555555#p=eyJqd3MiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SW5Ka2RpMWpiMjV1WldOMExYSmxjU3RxZDNNaWZRLmV5SmhaM0psWlcxbGJuUmZjSFZpYkdsalgydGxlU0k2SWxCS2NtMXlTbGhrUVZoUmNrNVNSRkZIWm5GSFRVOVpPRmRhTURaVVRuZzBZWFZLYUdONFJuYzVkMDA5SWl3aVpHbHpjR3hoZVY5dVlXMWxJam9pUVd4cFkyVWlMQ0p6Wlc1MFgyRjBJam9pTWpBeU5pMHdPQzB3TWxReE1qb3pORG8xTmxvaUxDSnpaWE56YVc5dVgybGtJam9pTm1ZeFpEVmlNbU10TUdFek5DMDBaamRsTFRsak1URXRPR0l5WkRObE5HWTFZVFl3SWl3aWMybG5ibWx1WjE5a2FXUWlPaUprYVdRNmEyVjVPbm8yVFd0MlJsaDVORmc1V0dKME5tWm5iM2hGVkcwMmMybEtZbWhaYWtST2EzSmhSM2xTWldseGFVWjFkalJITnlKOS5CUjN1NEVhZGRNU0t5akc4dmtpcXBMcm1vcDdPR0syYXNOeElfeGVUM09JVGNPWGRMU2taTWNBaXpQblp1ZDZkVlVZT2NmLXVWWEZfQjVrektacjRCdyJ9",
+      "reason": "session_mismatch"
+    },
+    {
+      "name": "reject_fragment_one_byte_over_cap",
+      "note": "32769 UTF-8 bytes after 'p='. The cap is measured in BYTES and enforced BEFORE any base64 or JSON decoding — a port that decodes first has a memory-amplification vector on an untrusted URL, and one that counts characters instead of bytes can be fed a multi-byte fragment many times the cap.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url_repeat": {
+        "prefix": "https://share.example.com/i/ctx-oversize#p=",
+        "unit": "A",
+        "count": 32769
+      },
+      "reason": "payload_too_large"
+    },
+    {
+      "name": "reject_fragment_at_cap_but_not_a_message",
+      "note": "Exactly 32768 bytes: the size cap is INCLUSIVE, so this one gets PAST the size gate and fails later, on content. The pair of cases pins which side of the boundary is legal. Honest caveat: a parser may surface that later failure as a generic JSON decoding error rather than a named case — `malformed_payload` is the stable name this vector set gives it, and what the case really pins is the boundary, not the spelling. THIS IS ALSO, DELIBERATELY, the max_decoded_payload_bytes boundary: 32768 unpadded base64url characters decode to exactly 24576 bytes (32768 × 3/4 = 24576) — see `max_decoded_payload_bytes_note` below for why a case pinning that cap independently of the fragment-character cap is not possible.",
+      "expected": "reject",
+      "rejected_at": "payload_decode",
+      "url_repeat": {
+        "prefix": "https://share.example.com/i/ctx-atcap#p=",
+        "unit": "A",
+        "count": 32768
+      },
+      "reason": "malformed_payload"
+    },
+    {
+      "name": "reject_fragment_multibyte_under_char_cap_over_byte_cap",
+      "note": "8193 repetitions of a 4-byte UTF-8 character (𝄞, U+1D11E — the same non-ASCII probe relay_http.json's preflight_body_multibyte_counted_in_bytes uses). That is 8193 Unicode scalars / grapheme clusters, and 16386 UTF-16 code units — comfortably under the 32768 cap by EITHER of those countings — but 32772 UTF-8 BYTES, 4 over the cap. TRANSPORT.md §14.4 names this exact attack ('a fragment of 4-byte emoji passes a 32768-character check while occupying four times that in memory'), and neither reject_fragment_one_byte_over_cap nor reject_fragment_at_cap_but_not_a_message exercises it: both use unit 'A', single-byte ASCII, where character-count and UTF-8-byte-count always coincide, so a port that counts characters (or UTF-16 units, or Unicode scalars) instead of UTF-8 bytes passes every OTHER size case in this file. Only a UTF-8 byte count rejects this one, at the same link_parse stage and with the same payload_too_large reason as the single-byte boundary case. The fragment's actual base64url-validity is irrelevant to this case — 𝄞 is not even in the base64url alphabet — because the size gate MUST run before any base64 decode is attempted, on the raw untrusted fragment text.",
+      "expected": "reject",
+      "rejected_at": "link_parse",
+      "url_repeat": {
+        "prefix": "https://share.example.com/i/ctx-multibyte#p=",
+        "unit": "𝄞",
+        "count": 8193
+      },
+      "reason": "payload_too_large"
+    }
+  ]
+}

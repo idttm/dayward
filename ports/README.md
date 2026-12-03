@@ -4,8 +4,15 @@ Five independent implementations of Dayward: [TypeScript](typescript/), [Python]
 [Go](go/), [Kotlin](kotlin/) and [Rust](rust/). Each has its own README with install steps, a sample
 and the list of what it does not implement.
 
-All five run the twelve vector sets, including one-scan pairing, and CI pairs all six runtimes with each
-other. See [`docs/CONFORMANCE.md`](../docs/CONFORMANCE.md).
+> **Status: 0.6 wire; 0.7 port pending.** Every port implements wire 0.1 (Dayward 0.6: X25519 and
+> Ed25519 only). Dayward 0.7 moved the Swift reference to wire 0.2 (X-Wing pair secret, composite
+> ML-DSA-65 + Ed25519 signatures, [SECURITY §15.7](../Spec/SECURITY.md)). A port cannot pair with a 0.7
+> peer until it is ported. CI checks the ports against the frozen 0.6 corpus in
+> [`Spec/v0.6/vectors/`](../Spec/v0.6/vectors/) and does not let them fail the build.
+
+All five run the twelve vector sets of the 0.6 corpus, including one-scan pairing, and CI pairs the
+five ports with each other (the Swift reference left that matrix at 0.7). See
+[`docs/CONFORMANCE.md`](../docs/CONFORMANCE.md).
 
 ## The rule
 

@@ -1,0 +1,193 @@
+{
+  "vector_set": "did_key",
+  "spec_version": "0.1",
+  "generated_from": "DaywardKit 0.0.1 @ 7930d46",
+  "description": "A port proves it encodes and decodes did:key for Ed25519 exactly as DaywardKit does, and that it refuses small-order and non-canonical points instead of turning them into identities.",
+  "torsion_case_breakdown": {
+    "total": 14,
+    "shadowed_by_canonicality_gate": 4,
+    "shadowed_by_canonicality_gate_reason": "non_canonical_public_key",
+    "reaches_small_order_blacklist": 10,
+    "reaches_small_order_blacklist_reason": "small_order_public_key",
+    "note": "Only the reaches_small_order_blacklist cases exercise the blacklist; a port with a canonicality check and no torsion blacklist at all still passes every shadowed_by_canonicality_gate case."
+  },
+  "cases": [
+    {
+      "name": "accept_w3c_known_answer",
+      "note": "The did:key spec's own ed25519 example. Pins base58btc, the 0xED 0x01 multicodec framing and the 'z' multibase prefix all at once.",
+      "expected": "accept",
+      "public_key_b64": "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik",
+      "did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp"
+    },
+    {
+      "name": "accept_fixture_alice",
+      "note": "A key derived from a fixed seed, used across the other sets so a port can correlate.",
+      "expected": "accept",
+      "public_key_b64": "6roGKQM_tQ1Jh7nRcyDzkfBCQ34Ww56d5GgzjMqB_mA",
+      "did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7"
+    },
+    {
+      "name": "accept_fixture_bob",
+      "note": "Second fixed-seed key.",
+      "expected": "accept",
+      "public_key_b64": "0P6SbtxlVCwe8eP5qowRfz0hgNb1gZjsYD0RNxVxx5k",
+      "did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN"
+    },
+    {
+      "name": "accept_high_sign_bit_set",
+      "note": "Bit 255 of the encoding is the low bit of x, NOT part of y. It must be masked off before the y < p comparison. Measured in DaywardKit: 2040 of 4000 honest keys have it set — an unmasked comparison rejects about half the world.",
+      "expected": "accept",
+      "public_key_b64": "_VC447FE6iRPv3c39VC8jdDCZQu8Gq2oM8oX_42_Mps",
+      "did": "did:key:z6MkwW6aqMnjgrhJXFUko3NnZPGzVpkNzhYK7yEhnsibmLwL"
+    },
+    {
+      "name": "reject_missing_did_key_prefix",
+      "note": "Right payload, wrong DID method.",
+      "expected": "reject",
+      "did": "did:web:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "reason": "missing_prefix"
+    },
+    {
+      "name": "reject_wrong_multibase_prefix",
+      "note": "'f' is base16 in multibase; only base58btc ('z') is legal here.",
+      "expected": "reject",
+      "did": "did:key:f6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "reason": "invalid_multibase"
+    },
+    {
+      "name": "reject_non_base58_character",
+      "note": "'0' is excluded from the base58btc alphabet.",
+      "expected": "reject",
+      "did": "did:key:z0MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
+      "reason": "invalid_base58"
+    },
+    {
+      "name": "reject_oversized_base58_payload",
+      "note": "48 alphabet characters. Every genuine ed25519 did:key method-specific id is exactly 47, and the length is checked BEFORE base58's quadratic decode runs — a port that decodes first has a cheap CPU-burn vector.",
+      "expected": "reject",
+      "did": "did:key:z111111111111111111111111111111111111111111111111",
+      "reason": "oversized_base58_payload"
+    },
+    {
+      "name": "reject_wrong_multicodec",
+      "note": "0xEC 0x01 is x25519-pub, not ed25519-pub. Same length, same framing, different curve.",
+      "expected": "reject",
+      "did": "did:key:z6LSfg76x3LLQjPg3AmMPWo7kdWPHeXbnDLDEbYPBESjbxWC",
+      "reason": "invalid_multicodec"
+    },
+    {
+      "name": "reject_key_too_short",
+      "note": "Correct multicodec, 31 key bytes instead of 32.",
+      "expected": "reject",
+      "did": "did:key:z2DQVsnzKoPrzWGGeSt3PXeA8HH4gfaP66XgS4nugS6VH3P",
+      "reason": "invalid_key_length"
+    },
+    {
+      "name": "reject_non_canonical_y_equals_p_plus_5",
+      "note": "y = p + 5, i.e. not a reduced field element. Not a torsion point either, so it exercises the canonicality gate on its own. Accepting it would give one point two different did:key spellings, hence two identities.",
+      "expected": "reject",
+      "did": "did:key:z6Mkvoq7gbZwWinxNb4TJBgLQGfYhwa9yjzfanri9fMr4iPx",
+      "reason": "non_canonical_public_key"
+    },
+    {
+      "name": "reject_torsion_000000_00",
+      "note": "A point of order 1, 2, 4 or 8, encoded CANONICALLY (y < p) — this case reaches the small-order blacklist and is caught there. CryptoKit accepts the degenerate signature (R = A, S = 0) under such a key, so a port with a canonicality check but NO torsion blacklist accepts this exact key and is forgeable under it.",
+      "expected": "reject",
+      "did": "did:key:z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDnP",
+      "reason": "small_order_public_key"
+    },
+    {
+      "name": "reject_torsion_000000_80",
+      "note": "A point of order 1, 2, 4 or 8, encoded CANONICALLY (y < p) — this case reaches the small-order blacklist and is caught there. CryptoKit accepts the degenerate signature (R = A, S = 0) under such a key, so a port with a canonicality check but NO torsion blacklist accepts this exact key and is forgeable under it.",
+      "expected": "reject",
+      "did": "did:key:z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDpb",
+      "reason": "small_order_public_key"
+    },
+    {
+      "name": "reject_torsion_010000_00",
+      "note": "A point of order 1, 2, 4 or 8, encoded CANONICALLY (y < p) — this case reaches the small-order blacklist and is caught there. CryptoKit accepts the degenerate signature (R = A, S = 0) under such a key, so a port with a canonicality check but NO torsion blacklist accepts this exact key and is forgeable under it.",
+      "expected": "reject",
+      "did": "did:key:z6MkeXATEjyXENzBXBxgC5EHk2JE5aqd7qMGGtDpLUH1e2Sj",
+      "reason": "small_order_public_key"
+    },
+    {
+      "name": "reject_torsion_010000_80",
+      "note": "A point of order 1 or 2, encoded CANONICALLY (y < p) but with x=0 and the sign bit SET — RFC 8032 section 5.1.3 requires a decoder to refuse this exact encoding outright (x=0 has only one legal sign), so a strict RFC-8032-based port rejects it BEFORE any order check and reports a malformed-encoding reason, never small_order_public_key. DaywardKit does not special-case x=0 and reaches the blacklist normally. Both reject; no security gap. This case's reason is ADVISORY (reason_advisory: true) — accept either a malformed/invalid-encoding reason or small_order_public_key.",
+      "expected": "reject",
+      "did": "did:key:z6MkeXATEjyXENzBXBxgC5EHk2JE5aqd7qMGGtDpLUH1e2Uw",
+      "reason": "small_order_public_key",
+      "reason_advisory": true
+    },
+    {
+      "name": "reject_torsion_26e895_05",
+      "note": "A point of order 1, 2, 4 or 8, encoded CANONICALLY (y < p) — this case reaches the small-order blacklist and is caught there. CryptoKit accepts the degenerate signature (R = A, S = 0) under such a key, so a port with a canonicality check but NO torsion blacklist accepts this exact key and is forgeable under it.",
+      "expected": "reject",
+      "did": "did:key:z6Mkh59EgPEuBMugWwYWVMbZFQmHm8V1tcgLejJJTx6d8KB2",
+      "reason": "small_order_public_key"
+    },
+    {
+      "name": "reject_torsion_26e895_85",
+      "note": "A point of order 1, 2, 4 or 8, encoded CANONICALLY (y < p) — this case reaches the small-order blacklist and is caught there. CryptoKit accepts the degenerate signature (R = A, S = 0) under such a key, so a port with a canonicality check but NO torsion blacklist accepts this exact key and is forgeable under it.",
+      "expected": "reject",
+      "did": "did:key:z6Mkh59EgPEuBMugWwYWVMbZFQmHm8V1tcgLejJJTx6d8KDE",
+      "reason": "small_order_public_key"
+    },
+    {
+      "name": "reject_torsion_c7176a_7a",
+      "note": "A point of order 1, 2, 4 or 8, encoded CANONICALLY (y < p) — this case reaches the small-order blacklist and is caught there. CryptoKit accepts the degenerate signature (R = A, S = 0) under such a key, so a port with a canonicality check but NO torsion blacklist accepts this exact key and is forgeable under it.",
+      "expected": "reject",
+      "did": "did:key:z6MksrRtMyx4CiuAvgkmwsiPXKj7ULY8yG49hjvu11gGFbhb",
+      "reason": "small_order_public_key"
+    },
+    {
+      "name": "reject_torsion_c7176a_fa",
+      "note": "A point of order 1, 2, 4 or 8, encoded CANONICALLY (y < p) — this case reaches the small-order blacklist and is caught there. CryptoKit accepts the degenerate signature (R = A, S = 0) under such a key, so a port with a canonicality check but NO torsion blacklist accepts this exact key and is forgeable under it.",
+      "expected": "reject",
+      "did": "did:key:z6MksrRtMyx4CiuAvgkmwsiPXKj7ULY8yG49hjvu11gGFbjo",
+      "reason": "small_order_public_key"
+    },
+    {
+      "name": "reject_torsion_ecffff_7f",
+      "note": "A point of order 1, 2, 4 or 8, encoded CANONICALLY (y < p) — this case reaches the small-order blacklist and is caught there. CryptoKit accepts the degenerate signature (R = A, S = 0) under such a key, so a port with a canonicality check but NO torsion blacklist accepts this exact key and is forgeable under it.",
+      "expected": "reject",
+      "did": "did:key:z6MkvQQfodDS9hpfvSLcFA5f2iCB9tBXk3PE5b1P8VVsjtRt",
+      "reason": "small_order_public_key"
+    },
+    {
+      "name": "reject_torsion_ecffff_ff",
+      "note": "A point of order 1 or 2, encoded CANONICALLY (y < p) but with x=0 and the sign bit SET — RFC 8032 section 5.1.3 requires a decoder to refuse this exact encoding outright (x=0 has only one legal sign), so a strict RFC-8032-based port rejects it BEFORE any order check and reports a malformed-encoding reason, never small_order_public_key. DaywardKit does not special-case x=0 and reaches the blacklist normally. Both reject; no security gap. This case's reason is ADVISORY (reason_advisory: true) — accept either a malformed/invalid-encoding reason or small_order_public_key.",
+      "expected": "reject",
+      "did": "did:key:z6MkvQQfodDS9hpfvSLcFA5f2iCB9tBXk3PE5b1P8VVsjtU6",
+      "reason": "small_order_public_key",
+      "reason_advisory": true
+    },
+    {
+      "name": "reject_torsion_edffff_7f",
+      "note": "A NON-CANONICAL re-encoding of a small-order point (y >= p once the sign bit is masked off). Caught by the canonicality gate BEFORE the small-order blacklist is ever consulted, so its reason is non_canonical_public_key, NOT small_order_public_key. A port that has a canonicality check and NO torsion blacklist at all still rejects this exact case — on its own it proves nothing about the blacklist. The reachable cases (reason small_order_public_key) are the ones a missing blacklist would actually let through.",
+      "expected": "reject",
+      "did": "did:key:z6MkvUK5T7wX3YKPL8TakfM6vdwQQtkJSzV8fTKGdgosTh6E",
+      "reason": "non_canonical_public_key"
+    },
+    {
+      "name": "reject_torsion_edffff_ff",
+      "note": "A NON-CANONICAL re-encoding of a small-order point (y >= p once the sign bit is masked off). Caught by the canonicality gate BEFORE the small-order blacklist is ever consulted, so its reason is non_canonical_public_key, NOT small_order_public_key. A port that has a canonicality check and NO torsion blacklist at all still rejects this exact case — on its own it proves nothing about the blacklist. The reachable cases (reason small_order_public_key) are the ones a missing blacklist would actually let through.",
+      "expected": "reject",
+      "did": "did:key:z6MkvUK5T7wX3YKPL8TakfM6vdwQQtkJSzV8fTKGdgosTh8S",
+      "reason": "non_canonical_public_key"
+    },
+    {
+      "name": "reject_torsion_eeffff_7f",
+      "note": "A NON-CANONICAL re-encoding of a small-order point (y >= p once the sign bit is masked off). Caught by the canonicality gate BEFORE the small-order blacklist is ever consulted, so its reason is non_canonical_public_key, NOT small_order_public_key. A port that has a canonicality check and NO torsion blacklist at all still rejects this exact case — on its own it proves nothing about the blacklist. The reachable cases (reason small_order_public_key) are the ones a missing blacklist would actually let through.",
+      "expected": "reject",
+      "did": "did:key:z6MkvYDV6cfbwNp6jpaZGAcYpZgdfuK59wb3FKdA8t7sBVka",
+      "reason": "non_canonical_public_key"
+    },
+    {
+      "name": "reject_torsion_eeffff_ff",
+      "note": "A NON-CANONICAL re-encoding of a small-order point (y >= p once the sign bit is masked off). Caught by the canonicality gate BEFORE the small-order blacklist is ever consulted, so its reason is non_canonical_public_key, NOT small_order_public_key. A port that has a canonicality check and NO torsion blacklist at all still rejects this exact case — on its own it proves nothing about the blacklist. The reachable cases (reason small_order_public_key) are the ones a missing blacklist would actually let through.",
+      "expected": "reject",
+      "did": "did:key:z6MkvYDV6cfbwNp6jpaZGAcYpZgdfuK59wb3FKdA8t7sBVnn",
+      "reason": "non_canonical_public_key"
+    }
+  ]
+}

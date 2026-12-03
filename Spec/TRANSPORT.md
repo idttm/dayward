@@ -471,9 +471,15 @@ activation.
 | Message | From | Relay `body` |
 |---|---|---|
 | `OneScanDeposit` | scanner | canonical JSON of `OneScanFirstContactMessage` |
-| `OneScanLockReceipt` | shower | canonical JSON of `SignedEnvelope` |
-| `OneScanConfirm` | shower | canonical JSON of `SignedEnvelope` |
-| `OneScanDecline` | either | canonical JSON of `SignedEnvelope` |
+| `OneScanLockReceipt` | shower | canonical JSON of `OneScanFirstContactMessage` |
+| `OneScanConfirm` | shower | canonical JSON of `OneScanFirstContactMessage` |
+| `OneScanDecline` | either | canonical JSON of `OneScanFirstContactMessage` |
+
+*Wire 0.2:* every one-scan body is a `OneScanFirstContactMessage`, because each carries its sender's
+ML-DSA-65 public key in the clear (the QR carries none, so the scanner learns the shower's key from the
+first shower message it opens). The envelopes inside are sealed with the X25519 **bootstrap** key of
+[PROTOCOL.md §7.2](PROTOCOL.md#72-key-derivation); the pair's `PairSecret` exists only after the
+confirm ([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-02)).
 
 **`OneScanDeposit`**
 
@@ -484,6 +490,8 @@ activation.
 | `responder_agreement_public_key` | `B64(32 bytes)` | MUST be 32 bytes and canonical |
 | `responder_did` | string | MUST decode as a `did:key`; MUST equal the envelope's `sender_did` |
 | `responder_display_name` | string | as `display_name` in [§8.2](PROTOCOL.md#82-the-three-message-types) |
+| `responder_kem_public_key` | `B64(1216 bytes)` | the scanner's X-Wing public key; the shower encapsulates to it at confirm time |
+| `responder_pq_signing_public_key` | `B64(1952 bytes)` | the scanner's ML-DSA-65 key; MUST equal the wrapper's `sender_pq_signing_public_key`; pinned by the shower |
 | `session_id` | string | MUST equal the invite's `session_id` |
 
 **`OneScanLockReceipt`**
@@ -499,7 +507,8 @@ activation.
 | Key | Type | Validation |
 |---|---|---|
 | `deposit_hash` | string | exactly 64 lowercase hex characters; MUST equal the `deposit_binding_hash` of the deposit the scanner sent |
-| `key_confirmation` | `B64(32 bytes)` | the `.oneScanClaim` tag; MUST be exactly 32 bytes |
+| `kem_ciphertext` | `B64(1120 bytes)` | the X-Wing ciphertext the shower encapsulated to `responder_kem_public_key`; the scanner decapsulates it and derives the `PairSecret` |
+| `key_confirmation` | `B64(32 bytes)` | the `.oneScanClaim` tag, keyed from the `PairSecret` (§13.10.4); MUST be exactly 32 bytes |
 | `session_id` | string | MUST equal the invite's `session_id` |
 
 **`OneScanDecline`**
@@ -514,11 +523,11 @@ activation.
 decode failure, as in [§8.2](PROTOCOL.md#82-the-three-message-types).
 
 The scanner verifies and opens the receipt, the confirm and a decline with `initiator_did` and
-`initiator_agreement_public_key` from the QR. The shower verifies and opens a decline with the DID and
+`initiator_agreement_public_key` from the QR and the shower's pinned ML-DSA-65 key (§13.10.3). The shower verifies and opens a decline with the DID and
 agreement key of the deposit it locked.
 
-There is no type field. The three messages that travel as a bare `SignedEnvelope` are told apart by
-decoding: each has a required hash field under a different name, so the canonical encoding of one
+There is no type field. The receipt, the confirm and a decline are told apart by decoding the opened
+plaintext: each has a required hash field under a different name, so the canonical encoding of one
 never decodes as another. Unknown keys are ignored
 ([PROTOCOL.md §6.1 rule 13](PROTOCOL.md#61-the-rules-exhaustively)), so a peer can still write one
 object that carries several hash fields and decodes as several types. A receiver **MUST** verify
@@ -526,13 +535,15 @@ object that carries several hash fields and decodes as several types. A receiver
 so a body verifies as at most one. A body that decodes or verifies as none of the shapes above is
 skipped.
 
-**`OneScanFirstContactMessage`** is the wrapper of the deposit, and only of the deposit. The shower
-cannot open that envelope without the scanner's agreement key, so the wrapper carries it in the clear:
+**`OneScanFirstContactMessage`** is the wrapper of every one-scan body. The shower cannot open the
+deposit without the scanner's agreement key, and neither side can verify the other's first composite
+signature without its ML-DSA-65 key, so the wrapper carries both in the clear:
 
 | Key | Type | Validation |
 |---|---|---|
 | `envelope` | object | a `SignedEnvelope`, `{"jws":"…"}` ([§7.1](PROTOCOL.md#71-shape)) |
 | `sender_agreement_public_key` | `B64(32 bytes)` | MUST be 32 bytes and canonical; unsigned |
+| `sender_pq_signing_public_key` | `B64(1952 bytes)` | the sender's ML-DSA-65 key; unsigned, but the composite signature of `envelope` only verifies under the right one. The shower MUST require it to equal the deposit's `responder_pq_signing_public_key`; the scanner MUST pin the key from the first shower message it opens and refuse any later message carrying a different one |
 
 ```
 deposit_binding_hash = HEX( SHA256( UTF8( envelope.jws ) ) )
@@ -547,7 +558,8 @@ To open a first-contact message, the shower:
 1. reads `sender_did` from the JWS payload, unauthenticated, only to choose a verification key (there
    is no record of this peer yet, so this is the one exception to step 1 of
    [§7.5](PROTOCOL.md#75-sealing-and-opening--the-required-steps));
-2. decodes it as a `did:key` and runs steps 1–4 of
+2. decodes it as a `did:key`, builds the composite verifying key from that DID and
+   `sender_pq_signing_public_key`, and runs steps 1–4 of
    [§7.5](PROTOCOL.md#75-sealing-and-opening--the-required-steps), with `pair_id` = `mid` and the
    recipient check required;
 3. decrypts with `sender_agreement_public_key` and decodes the `OneScanDeposit`;
@@ -564,9 +576,13 @@ locks the deposit.
 
 `K_conf`, the transcript and the tag are exactly those of
 [PROTOCOL.md §8.5.2–§8.5.3](PROTOCOL.md#852-the-confirmation-key): `session_id` in both is the
-**invite's** `session_id`, and `Z` is X25519 of this device's agreement private key and the peer's
-agreement public key — for the scanner the key from the QR, for the shower the key from the decrypted
-deposit. The five leg labels and what each binds are the table in
+**invite's** `session_id`. **`.oneScanClaim` is keyed from the `PairSecret`** (wire 0.2), so the
+confirm's tag also proves both devices hold the same hybrid secret: the shower derives it by
+encapsulating to `responder_kem_public_key`, the scanner by decapsulating `kem_ciphertext`
+([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-02)); a swapped or garbled
+ciphertext fails this tag. The other four legs run before that secret exists and stay X25519-keyed
+(`rdv-kc-v1`): `Z` is X25519 of this device's agreement private key and the peer's agreement public
+key — for the scanner the key from the QR, for the shower the key from the decrypted deposit. The five leg labels and what each binds are the table in
 [SECURITY.md §15.4a](SECURITY.md#154a-the-one-scan-checkcode--specter--msc4388):
 `.oneScanDeposit` and `.checkCode` bind `qr_payload_hash`; `.oneScanClaim`, `.oneScanDecline` and
 `.oneScanReceipt` bind `deposit_binding_hash`.
@@ -600,7 +616,8 @@ The rules for the lock, the receipt and the two human confirmations are in
 [SECURITY.md §15.4d](SECURITY.md#154d-the-one-scan-lock-receipt--why-a-checkcode-needs-prior-commitment).
 
 On activation each side derives `pairId` ([PROTOCOL.md §4.1](PROTOCOL.md#41-derivation)) from
-`initiator_did` and `responder_did`, records the peer's two keys, and moves to the long-term mailbox
+`initiator_did` and `responder_did`, records the peer's keys (agreement key, pinned ML-DSA-65 key) and
+the `PairSecret`, and moves to the long-term mailbox
 of [§13.11](#1311-the-long-term-mailbox-address--derived-from-the-shared-secret-not-from-the-pairid).
 From then on the pair is indistinguishable from one formed by the three-leg handshake.
 
@@ -635,43 +652,43 @@ mailbox holds 1000 rows so the pair's real sends are refused for up to 30 days
 route a deployment keys by the same id (a push-wake registration, for example). No message content
 is exposed — every body is sealed and signed — but the pair's availability is.
 
-**Derivation.**
+**Derivation (wire 0.2).**
 
 ```
-Z       = X25519( myAgreementPrivateKey , peerAgreementPublicKey )
-address = HEX( HKDF-SHA256( IKM  = Z,
-                            salt = UTF8("rendezvous-v1"),
-                            info = UTF8("dayward/mailbox-address/v1|" ‖ pairId),
+address = HEX( HKDF-SHA256( IKM  = PairSecret,
+                            salt = UTF8("dayward-v2"),
+                            info = UTF8("dayward/mailbox-address/v2|" ‖ pairId),
                             L    = 32 ) )       # 64 lowercase hex characters
 ```
 
-* `Z` is the same X25519 output the envelope key starts from
-  ([PROTOCOL.md §7.2](PROTOCOL.md#72-key-derivation)). `peerAgreementPublicKey` **MUST** be the key the
-  pairing handshake confirmed, read from the device's own record of the pair — never from message
-  metadata.
-* `salt` is the envelope key's salt, the 13 ASCII bytes `rendezvous-v1`.
-* `info` is the 27 ASCII bytes `dayward/mailbox-address/v1|` immediately followed by the 64 `pairId`
+* `PairSecret` is the pair's hybrid X25519 + X-Wing secret
+  ([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-02)), read from the device's
+  own record of the pair. Both peers hold the same value, so both derive the identical address with no
+  negotiation. (Dayward 0.6 used the raw X25519 secret with salt `rendezvous-v1` and the `…/v1|`
+  label; that form is retired with wire 0.1.)
+* `salt` is the 10 ASCII bytes `dayward-v2`.
+* `info` is the 27 ASCII bytes `dayward/mailbox-address/v2|` immediately followed by the 64 `pairId`
   characters — 91 bytes, with no length prefix and no terminator.
 * An implementation **MUST** refuse to derive an address unless `pairId` is exactly 64 lowercase
   ASCII hex characters (§13.5's pattern, anchored at both ends — a trailing line feed is not
   allowed), and **MUST** make that check before key agreement. The reason string is
   `invalid_pair_id`.
-* An implementation **MUST** refuse to derive an address when key agreement fails or `Z` is all zero
-  — a low-order peer agreement key
+* The all-zero and low-order checks below now apply where the `PairSecret` is derived
+  ([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-02)) rather than here; the
+  0.6 text is kept for reference. An implementation **MUST** refuse to derive a pair secret when key
+  agreement fails or `Z` is all zero — a low-order peer agreement key
   ([PROTOCOL.md §3.5](PROTOCOL.md#35-the-x25519-agreement-key--and-why-its-rule-is-inverted)). It
   **MUST NOT** turn a zero secret into an address: HKDF over a known IKM gives an address anyone who
   knows the `pairId` can compute, which is the exposure this section removes. The reason string is
   `degenerate_agreement_key`, whether the X25519 implementation refused the key or returned zeros.
-* X25519 is commutative, so both peers derive the identical address, each from its own private key
-  and the other's public key, with no negotiation.
 * The address matches §13.5's pattern, so a relay serves it unchanged and cannot tell it from a
   `pairId` or a `mid`.
 
-**Separation from the envelope key.** The address and the envelope key share `Z` and the salt, and
-differ only in `info`. The envelope key's `info` is the bare `pairId`
-([PROTOCOL.md §7.2](PROTOCOL.md#72-key-derivation)), which is 64 hex characters for every `pairId`
-this protocol derives and so never begins with `dayward/`; this derivation's `info` always does, and
-it refuses every other `pairId` shape. The two HKDF-Expand inputs therefore never coincide, and
+**Separation from the envelope key.** The address, the envelope key and `K_conf` share the
+`PairSecret` and the salt, and differ only in `info`: the envelope key's begins with the length prefix
+of `dayward/envelope/v2` and `K_conf`'s with that of `dayward/kc/v2`
+([PROTOCOL.md §7.2](PROTOCOL.md#72-key-derivation), [§8.5.2](PROTOCOL.md#852-the-confirmation-key)),
+while this derivation's begins with the bytes `dayward/` themselves. The two HKDF-Expand inputs therefore never coincide, and
 learning an address reveals nothing about any envelope key.
 
 **Where it applies, and where it does not.** A device treats a pair as *active* once its own record is
@@ -809,7 +826,9 @@ The two numbers are chosen so they never disagree about where "too large" starts
 24576` exactly, so a fragment exactly at its cap decodes to bytes exactly at the other cap. A typical
 invite is well under 2 KB. The largest `title`, `location` and `note` together are 2700 Unicode scalars,
 at most 10 800 bytes of UTF-8, so even an invite with every capped field at its maximum leaves about
-half of both caps unused. The identifiers have no cap of their own
+half of both caps unused. Since wire 0.2 the `/connect/` and `/connect-accept/` payloads carry
+post-quantum keys and a composite signature: about 10.7 KB decoded (14.3 KB of URL), still under both
+caps ([SECURITY.md §15.7](SECURITY.md#157-post-quantum-hybrid-wire-02)). The identifiers have no cap of their own
 ([MESSAGES.md §9.2](MESSAGES.md#92-daywardmessageheader)); these two bounds are what limits them.
 
 The caps exist because a link's payload is self-contained with no server to pre-validate it, and
