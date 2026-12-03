@@ -8,11 +8,20 @@ fun run(r: JsonObject): ByteArray {
     fun b(k: String) = fromBase64Std(s(k))
     return when (s("op")) {
         "canonical" -> encodeOneScan(OneScanKind.valueOf(s("kind").uppercase()), decodeOneScan(OneScanKind.valueOf(s("kind").uppercase()), b("payload")))
-        "tag" -> confirmationTag(ConfirmationLeg.fromString(s("leg")), s("session"), s("hash"), RoleSlots(s("a_did"), b("a_key"), s("b_did"), b("b_key")), b("private"), b("peer"))
-        // The port's own constant-time verification; throws DaywardError("tag_mismatch") on any mismatch.
-        "verify" -> {
-            verifyConfirmationTag(b("tag"), ConfirmationLeg.fromString(s("leg")), s("session"), s("hash"), RoleSlots(s("a_did"), b("a_key"), s("b_did"), b("b_key")), b("private"), b("peer"))
-            ByteArray(0)
+        // Wire 0.2: a PairSecret-keyed leg (`ack`, `one_scan_claim`) takes `pair_secret`; every other leg
+        // `private` + `peer`.
+        "tag", "verify" -> {
+            val leg = ConfirmationLeg.fromString(s("leg"))
+            val slots = RoleSlots(s("a_did"), b("a_key"), s("b_did"), b("b_key"))
+            if (s("op") == "tag") {
+                if (leg.usesPairSecret) confirmationTag(leg, s("session"), s("hash"), slots, PairSecret(b("pair_secret")))
+                else confirmationTag(leg, s("session"), s("hash"), slots, b("private"), b("peer"))
+            } else {
+                // The port's own constant-time verification; throws DaywardError("tag_mismatch") on any mismatch.
+                if (leg.usesPairSecret) verifyConfirmationTag(b("tag"), leg, s("session"), s("hash"), slots, PairSecret(b("pair_secret")))
+                else verifyConfirmationTag(b("tag"), leg, s("session"), s("hash"), slots, b("private"), b("peer"))
+                ByteArray(0)
+            }
         }
         // The raw QR bytes as this port's QR decoder returns them, hashed.
         "qr_hash" -> utf8(toHexLower(java.security.MessageDigest.getInstance("SHA-256").digest(decodeOneScanQR(s("qr")).second)))
@@ -21,8 +30,9 @@ fun run(r: JsonObject): ByteArray {
             utf8(oneScanMailbox(fromHex(requireString(invite, "capability"))))
         }
         "deposit_hash" -> utf8(OneScanFirstContact.decode(b("payload")).depositBindingHash())
-        // Wire 0.2: signing is composite, so a sealing request also names the ML-DSA-65 seed
-        // (`pq_seed`); an active pair's envelope is keyed from `pair_secret`.
+        // Wire 0.2 (field names shared by every runtime, see tools/interop/matrix.py): signing is
+        // composite, so a sealing request also names the ML-DSA-65 seed (`pq_seed`); an active pair's
+        // envelope is keyed from `pair_secret`.
         "seal", "first_seal" -> {
             val kemSeed = if (r.map.containsKey("kem_seed")) b("kem_seed") else ByteArray(32)
             val me = PairIdentity(b("signing"), b("private"), b("pq_seed"), kemSeed)

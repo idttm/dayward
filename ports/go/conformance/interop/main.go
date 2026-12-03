@@ -1,9 +1,11 @@
 // Test-only JSON-lines adapter; never handles production keys.
 //
-// Wire 0.2: seal/first_seal also take "pq_signing" (the 32-byte ML-DSA-65
-// seed) and open takes "pq_public" (the pinned ML-DSA-65 key), because every
-// envelope is composite-signed; tag/verify on a PairSecret-keyed leg
-// (one_scan_claim, ack) take "pair_secret" instead of private/peer.
+// Wire 0.2 (field names shared by every runtime, see tools/interop/matrix.py):
+// seal/first_seal also take "pq_seed" (the 32-byte ML-DSA-65 seed), because
+// every envelope is composite-signed; seal (an active pair) and open are keyed
+// from "pair_secret", and open takes "signing_pq_public" (the pinned ML-DSA-65
+// key); tag/verify on a PairSecret-keyed leg (one_scan_claim, ack) take
+// "pair_secret" instead of private/peer.
 package main
 
 import (
@@ -93,7 +95,7 @@ func run(r map[string]string) ([]byte, error) {
 		if e != nil {
 			return nil, e
 		}
-		pq, e := dayward.NewMLDSA65PrivateKey(b("pq_signing"))
+		pq, e := dayward.NewMLDSA65PrivateKey(b("pq_seed"))
 		if e != nil {
 			return nil, e
 		}
@@ -106,6 +108,12 @@ func run(r map[string]string) ([]byte, error) {
 			}
 			return v.CanonicalJSON()
 		}
+		ps, e := dayward.NewPairSecret(b("pair_secret"))
+		if e != nil {
+			return nil, e
+		}
+		// An active pair's envelope is keyed from the PairSecret alone.
+		opts.PairSecret, opts.MyAgreementPrivateKey, opts.PeerAgreementPublicKey = &ps, nil, nil
 		v, e := dayward.Seal(b("payload"), opts)
 		if e != nil {
 			return nil, e
@@ -127,7 +135,11 @@ func run(r map[string]string) ([]byte, error) {
 		if e := s.UnmarshalJSON(b("payload")); e != nil {
 			return nil, e
 		}
-		_, pt, e := dayward.OpenSigned(&s, dayward.CompositeVerifyingKey{Ed25519: ed25519.PublicKey(b("signing_public")), MLDSA65: b("pq_public")}, dayward.OpenOptions{PairID: r["mailbox"], MyAgreementPrivateKey: b("private"), PeerAgreementPublicKey: b("peer"), ExpectedRecipientDID: r["recipient"]})
+		ps, e := dayward.NewPairSecret(b("pair_secret"))
+		if e != nil {
+			return nil, e
+		}
+		_, pt, e := dayward.OpenSigned(&s, dayward.CompositeVerifyingKey{Ed25519: ed25519.PublicKey(b("signing_public")), MLDSA65: b("signing_pq_public")}, dayward.OpenOptions{PairID: r["mailbox"], PairSecret: &ps, ExpectedRecipientDID: r["recipient"]})
 		return pt, e
 	}
 	return nil, fmt.Errorf("unknown operation")

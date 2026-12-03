@@ -1,12 +1,12 @@
 // Test-only JSON-lines adapter for tools/interop/matrix.py. Not part of the published build.
 //
-// Wire 0.2 request fields beyond the 0.6 ones (all base64 unless noted):
+// Wire 0.2 request fields (all base64 unless noted; the same names for every runtime, see
+// matrix.py's docstring):
 //   tag / verify      `pair_secret` — when present the leg is PairSecret-keyed (ack, one_scan_claim);
-//                     otherwise `private` + `peer` as before.
-//   seal / first_seal `mldsa_seed` (32 bytes) — the sender's ML-DSA-65 seed; `seal` also needs
+//                     otherwise `private` + `peer`.
+//   seal / first_seal `pq_seed` (32 bytes) — the sender's ML-DSA-65 seed; `seal` also needs
 //                     `pair_secret`. `first_seal` keeps `private` + `peer` (the bootstrap key).
-//   open              `pair_secret`, `mldsa_public` (the sender's pinned ML-DSA-65 key, 1952 bytes);
-//                     `private` and `peer` are no longer used.
+//   open              `pair_secret`, `signing_pq_public` (the sender's pinned ML-DSA-65 key, 1952 bytes).
 //   first_open        `commitment` (optional, 32 bytes): the QR's initiator_pq_signing_key_commitment;
 //                     without it the wrapper's own ML-DSA key is taken (the shower's side).
 import { createHash } from 'node:crypto';
@@ -41,7 +41,7 @@ function run(r: Record<string, string>): Uint8Array {
   if (r.op === 'deposit_hash') return Buffer.from(os.depositBindingHash(os.decodeFirstContact(b('payload'))), 'utf8');
   if (r.op === 'seal' || r.op === 'first_seal') {
     const ed = Ed25519PrivateKey.fromSeed(b('signing'));
-    const common = { plaintext: b('payload'), mySigningKey: new CompositeSigningKey(ed, MlDsa65PrivateKey.fromSeed(b('mldsa_seed'))),
+    const common = { plaintext: b('payload'), mySigningKey: new CompositeSigningKey(ed, MlDsa65PrivateKey.fromSeed(b('pq_seed'))),
       senderDid: ed.toDid(), recipientDid: str('recipient') as Did, pairId: str('mailbox') };
     if (r.op === 'seal') return Buffer.from(JSON.stringify({ jws: seal({ ...common, pairSecret: PairSecret.fromBytes(b('pair_secret')) }) }));
     return os.encodeFirstContact(os.sealFirstContact({ ...common,
@@ -57,7 +57,7 @@ function run(r: Record<string, string>): Uint8Array {
   }
   if (r.op === 'open') {
     return openSigned({ compactJws: (JSON.parse(Buffer.from(b('payload')).toString()) as { jws: string }).jws,
-      peerSigningKey: CompositeVerifyingKey.from(Ed25519PublicKey.fromBytes(b('signing_public')), b('mldsa_public')),
+      peerSigningKey: CompositeVerifyingKey.from(Ed25519PublicKey.fromBytes(b('signing_public')), b('signing_pq_public')),
       pairSecret: PairSecret.fromBytes(b('pair_secret')), pairId: str('mailbox'), expectedRecipientDid: str('recipient') as Did });
   }
   throw new Error('unknown operation');

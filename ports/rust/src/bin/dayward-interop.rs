@@ -8,9 +8,10 @@
 //! code: QR hash, mailbox, deposit binding hash, tags and their constant-time checks.
 //! The keys arrive from the matrix and are synthetic; nothing here logs them.
 //!
-//! Wire 0.2 fields: `pq_signing` and `kem` (32-byte seeds) complete an identity for
-//! `seal`/`first_seal`; `pq_public` is the sender's ML-DSA-65 key for `open`; `pair_secret`
-//! keys `seal`/`open` and the PairSecret legs of `tag`/`verify` (`ack`, `one_scan_claim`).
+//! Wire 0.2 fields (the names every runtime shares, see `tools/interop/matrix.py`): `pq_seed`
+//! and `kem_seed` (32-byte seeds) complete an identity for `seal`/`first_seal`;
+//! `signing_pq_public` is the sender's ML-DSA-65 key for `open`; `pair_secret` keys
+//! `seal`/`open` and the PairSecret legs of `tag`/`verify` (`ack`, `one_scan_claim`).
 use base64::{engine::general_purpose::STANDARD, Engine};
 use dayward::{
     crypto::{self, ConfirmationLeg, KeySource, PairIdentity, Transcript},
@@ -58,8 +59,8 @@ fn identity(r: &Value) -> Result<PairIdentity, Failure> {
     Ok(PairIdentity::from_secrets(
         key(r, "signing")?,
         key(r, "private")?,
-        key(r, "pq_signing")?,
-        key(r, "kem")?,
+        key(r, "pq_seed")?,
+        key(r, "kem_seed")?,
     ))
 }
 fn leg(name: &str) -> Result<ConfirmationLeg, Failure> {
@@ -181,7 +182,7 @@ fn run(r: &Value) -> Out {
             Ok(crypto::open_signed(
                 jws,
                 &bytes(r, "signing_public")?,
-                &bytes(r, "pq_public")?,
+                &bytes(r, "signing_pq_public")?,
                 source,
                 field(r, "mailbox")?,
                 field(r, "recipient")?,

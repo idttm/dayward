@@ -73,7 +73,6 @@ jobs:
           PY
       - name: Ensure tests did not regenerate vectors
         run: git diff --exit-code -- Spec/vectors
-      # Enforced here because the port jobs, which also run it, may fail while their 0.7 port is pending.
       - name: Pinned vector manifest matches Spec/vectors
         run: python3 tools/interop/pin_vectors.py --check
 
@@ -81,13 +80,6 @@ jobs:
     name: Rust port (fmt, clippy, tests, audit)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    # 0.6 wire; 0.7 port pending. The ports implement wire 0.1 (Dayward 0.6). They are checked against the
-    # frozen 0.6 corpus in Spec/v0.6/ and may not fail the build until their 0.7 port lands
-    # (ports/README.md). Remove continue-on-error and the DAYWARD_VECTORS pin with that port.
-    continue-on-error: true
-    env:
-      DAYWARD_VECTORS: ${{ github.workspace }}/Spec/v0.6/vectors
-      DAYWARD_VECTOR_MANIFEST: ${{ github.workspace }}/Spec/v0.6/vector_manifest.json
     defaults:
       run:
         working-directory: ports/rust
@@ -115,23 +107,17 @@ jobs:
         run: git diff --exit-code -- ../../Spec/vectors
 
   go-minimum:
+    # crypto/mldsa is standard library since Go 1.27, the go.mod minimum.
     name: Go port on the minimum Go version
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # 0.6 wire; 0.7 port pending. The ports implement wire 0.1 (Dayward 0.6). They are checked against the
-    # frozen 0.6 corpus in Spec/v0.6/ and may not fail the build until their 0.7 port lands
-    # (ports/README.md). Remove continue-on-error and the DAYWARD_VECTORS pin with that port.
-    continue-on-error: true
-    env:
-      DAYWARD_VECTORS: ${{ github.workspace }}/Spec/v0.6/vectors
-      DAYWARD_VECTOR_MANIFEST: ${{ github.workspace }}/Spec/v0.6/vector_manifest.json
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.25.x'
+          go-version: '1.27.x'
           cache-dependency-path: ports/go/go.sum
       - run: go version && go build ./... && go test -count=1 ./...
         working-directory: ports/go
@@ -144,15 +130,8 @@ jobs:
   all-clients:
     name: Full SDK conformance and direct six-runtime matrix
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    # 0.6 wire; 0.7 port pending. The ports implement wire 0.1 (Dayward 0.6). They are checked against the
-    # frozen 0.6 corpus in Spec/v0.6/ and may not fail the build until their 0.7 port lands
-    # (ports/README.md). Remove continue-on-error and the DAYWARD_VECTORS pin with that port.
-    # The Swift interop binary in the matrix is wire 0.2, so its pairs with the ports fail too.
-    continue-on-error: true
-    env:
-      DAYWARD_VECTORS: ${{ github.workspace }}/Spec/v0.6/vectors
-      DAYWARD_VECTOR_MANIFEST: ${{ github.workspace }}/Spec/v0.6/vector_manifest.json
+    # 36 role assignments on wire 0.2 (ML-DSA-65 and X-Wing in every pair) and the Kotlin unit tests.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -168,7 +147,7 @@ jobs:
           node-version: '22.18.0'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.26.x'
+          go-version: '1.27.x'
           cache-dependency-path: ports/go/go.sum
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -176,32 +155,32 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
-          gradle-version: '8.12.1'
+          gradle-version: '9.9.3'
       - name: Pinned Rust toolchain
         run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1 && cargo --version
       - run: python -m pip install -e 'ports/python[test]'
       - name: Pinned vector manifest matches Spec/vectors
         run: python tools/interop/pin_vectors.py --check
       - run: python -m pytest -q ports/python/tests
-      - run: python -m dayward.conformance --profile full --json --vectors Spec/v0.6/vectors
+      - run: python -m dayward.conformance --profile full --json
       - run: npm ci && npm test && npm run typecheck && npm run build
         working-directory: ports/typescript
       - run: go test -count=1 ./... && go vet ./... && go test -count=1 -race ./...
         working-directory: ports/go
         env:
           DAYWARD_REQUIRE_FULL: '1'
-      - run: gradle --no-daemon installDist
+      - run: gradle --no-daemon test installDist
         working-directory: ports/kotlin
-      - run: java -cp 'ports/kotlin/build/install/dayward-kotlin/lib/*' dayward.conformance.MainKt Spec/v0.6/vectors
+      - run: java -cp 'ports/kotlin/build/install/dayward-kotlin/lib/*' dayward.conformance.MainKt Spec/vectors
       - run: cargo build --locked --release --bins --manifest-path ports/rust/Cargo.toml
       - name: Rust conformance gate
-        run: ports/rust/target/release/dayward-conformance Spec/v0.6/vectors
+        run: ports/rust/target/release/dayward-conformance Spec/vectors
         env:
           DAYWARD_REQUIRE_FULL: '1'
       - run: swift build -j 4 --product DaywardInterop
       - run: go build -o ../../.build/go-interop ./conformance/interop
         working-directory: ports/go
-      - name: Require all fifteen runtime pairs in both pairing roles, and every port gate's regressions
+      - name: Require all 36 role assignments (every runtime pair both ways, and each runtime with itself), and every port gate's regressions
         run: python tools/interop/ci_matrix.py
       - name: Ensure tests did not regenerate vectors
         run: git diff --exit-code -- Spec/vectors
