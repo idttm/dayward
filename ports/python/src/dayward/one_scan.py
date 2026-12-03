@@ -25,10 +25,10 @@ from .envelope import (
     seal_signed_bootstrap_envelope,
 )
 from .errors import (
-    CanonicalJSONError,
     ConnectError,
     ConnectReason,
     KeyConfirmationError,
+    KeyConfirmationReason,
     OneScanError,
     OneScanReason,
     WireFormatError,
@@ -47,7 +47,7 @@ from .pair_secret import (
     decapsulate_pair_secret,
     encapsulate_pair_secret,
 )
-from .pq import CompositeVerifyingKey
+from .pq import CompositeVerifyingKey, xwing_public_key_passes_modulus_check
 from .wire import (
     SignedEnvelope,
     _agreement_key,
@@ -57,6 +57,8 @@ from .wire import (
     _timestamp,
     _validate_did,
     validate_lowercase_hex,
+    truncate_display_name,
+    validate_display_name,
     validate_text,
 )
 
@@ -93,6 +95,9 @@ def _check_binary(name: str, value: Any) -> bytes:
     value = bytes(value)
     if name.endswith("agreement_public_key"):
         _agreement_key(b64_encode(value))
+    if name == "responder_kem_public_key" and not xwing_public_key_passes_modulus_check(value):
+        # PROTOCOL.md §3.6: the FIPS 203 modulus check at decode, explicit.
+        raise WireFormatError(reason, f"{name}: fails the FIPS 203 modulus check")
     return value
 
 
@@ -123,11 +128,7 @@ class _Message:
         for name in self._binary_fields:
             object.__setattr__(self, name, _check_binary(name, getattr(self, name)))
         if self._party:
-            validate_text(
-                getattr(self, self._party + "_display_name"),
-                reason=WireReason.INVALID_DISPLAY_NAME,
-                max_scalars=256,
-            )
+            validate_display_name(getattr(self, self._party + "_display_name"))
             _validate_did(getattr(self, self._party + "_did"), reason=WireReason.INVALID_SENDER_DID)
 
     def to_wire(self) -> dict[str, Any]:
@@ -423,8 +424,11 @@ class OneScanFirstContactMessage:
                 raise OneScanError(OneScanReason.PQ_SIGNING_KEY_COMMITMENT_MISMATCH)
         elif self.sender_pq_signing_public_key != bytes(pinned_pq_signing_public_key):
             raise OneScanError(OneScanReason.PINNED_PQ_SIGNING_KEY_MISMATCH)
+        # (2) The wrapper's agreement key is cross-checked against the QR's, never
+        # trusted and never silently ignored, BEFORE the signature is verified;
+        # the envelope is then opened with the QR's key (§13.10.3).
         if self.sender_agreement_public_key != invite.initiator_agreement_public_key:
-            raise OneScanError(OneScanReason.AGREEMENT_KEY_MISMATCH)
+            raise OneScanError(OneScanReason.SENDER_AGREEMENT_KEY_MISMATCH)
         plaintext, _ = self._open(
             signer_did=invite.initiator_did,
             recipient_agreement_private_key=recipient_agreement_private_key,
@@ -519,7 +523,8 @@ def make_invite(
     if len(cap) != 16:
         raise WireFormatError(WireReason.INVALID_CAPABILITY)
     invite = OneScanInvite(
-        initiator_display_name=display_name,
+        # A sender truncates, never refuses, a long name (PROTOCOL.md §8.2).
+        initiator_display_name=truncate_display_name(display_name),
         capability=cap.hex(),
         initiator_did=initiator.did,
         initiator_agreement_public_key=initiator.agreement_public_key,
@@ -547,17 +552,30 @@ def _slots(invite: OneScanInvite, responder_did: str, responder_key: bytes) -> R
 
 
 def _verify_tag(**kwargs: Any) -> None:
+    """The last gate of every one-scan leg.  §8.11: the receipt leg reports
+    ``key_confirmation_mismatch``; the deposit, claim and decline legs ``tag_mismatch``.
+    """
     try:
         verify_confirmation_tag(**kwargs)
     except KeyConfirmationError as exc:
-        raise OneScanError(OneScanReason.KEY_CONFIRMATION_MISMATCH) from exc
+        if exc.reason not in (
+            KeyConfirmationReason.TAG_MISMATCH,
+            KeyConfirmationReason.KEY_CONFIRMATION_MISMATCH,
+        ):
+            raise
+        reason = (
+            OneScanReason.KEY_CONFIRMATION_MISMATCH
+            if kwargs.get("leg") is ConfirmationLeg.ONE_SCAN_RECEIPT
+            else OneScanReason.TAG_MISMATCH
+        )
+        raise OneScanError(reason) from exc
 
 
 def _decode(cls: type[_M], plaintext: bytes) -> _M:
-    try:
-        return cls.from_canonical_bytes(plaintext)
-    except (WireFormatError, CanonicalJSONError) as exc:
-        raise OneScanError(OneScanReason.NOT_A_MESSAGE_OF_THIS_TYPE) from exc
+    """Step (4) of §13.10.3: decode as the expected type.  A failure keeps its
+    own reason — ``malformed_payload`` or the field's (§8.11).
+    """
+    return cls.from_canonical_bytes(plaintext)
 
 
 def make_deposit(
@@ -574,7 +592,7 @@ def make_deposit(
         peer_agreement_public_key=invite.initiator_agreement_public_key,
     )
     deposit = OneScanDeposit(
-        responder_display_name=display_name,
+        responder_display_name=truncate_display_name(display_name),
         session_id=invite.session_id,
         qr_payload_hash=scanned.qr_payload_hash,
         responder_did=responder.did,
@@ -603,10 +621,12 @@ def open_deposit(
         expected_recipient_did=initiator.did,
     )
     deposit = _decode(OneScanDeposit, plaintext)
-    if deposit.responder_did != sender_did:
-        raise OneScanError(OneScanReason.SENDER_MISMATCH)
+    # Step 4 of §13.10.3: the signed deposit's key, DID and ML-DSA-65 key against
+    # the wrapper (successful decryption is not that comparison).
     if deposit.responder_agreement_public_key != body.sender_agreement_public_key:
-        raise OneScanError(OneScanReason.AGREEMENT_KEY_MISMATCH)
+        raise OneScanError(OneScanReason.SENDER_AGREEMENT_KEY_MISMATCH)
+    if deposit.responder_did != sender_did:
+        raise OneScanError(OneScanReason.RESPONDER_DID_MISMATCH)
     if deposit.responder_pq_signing_public_key != body.sender_pq_signing_public_key:
         raise OneScanError(OneScanReason.PINNED_PQ_SIGNING_KEY_MISMATCH)
     if deposit.session_id != shown.invite.session_id:
@@ -932,6 +952,9 @@ def open_scanner_decline(
     deposit = received.deposit
     if body.sender_pq_signing_public_key != deposit.responder_pq_signing_public_key:
         raise OneScanError(OneScanReason.PINNED_PQ_SIGNING_KEY_MISMATCH)
+    # The pinned sender's wrapper key must equal the pinned (deposit's) key.
+    if body.sender_agreement_public_key != deposit.responder_agreement_public_key:
+        raise OneScanError(OneScanReason.SENDER_AGREEMENT_KEY_MISMATCH)
     plaintext, _ = body._open(
         signer_did=deposit.responder_did,
         recipient_agreement_private_key=initiator.agreement_private_bytes,

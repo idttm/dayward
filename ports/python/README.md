@@ -5,7 +5,7 @@ handshake and one-scan QR pairing, the hybrid post-quantum pair secret, sealed a
 envelopes, link carriage and the relay mailbox client. It implements the message formats and the
 cryptography; storage, user interface and human approval are yours.
 
-> **Status: wire 0.2 (Dayward 0.7).** All 330 cases of the fifteen vector sets in
+> **Status: wire 0.2 (Dayward 0.7).** All 342 cases of the fifteen vector sets in
 > [`Spec/vectors/`](../../Spec/vectors/) pass. Pairing is hybrid: X25519 and X-Wing
 > (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-09) feed the `PairSecret`, and envelopes and
 > PQ carriers carry a composite ML-DSA-65 + Ed25519 signature (`DW-MLDSA65-Ed25519-v1`). Wire 0.1
@@ -96,7 +96,7 @@ activate(complete_as_responder(bob, accept.awaiting, leg3, fetch_carriers=fetch)
 
 Every refusal is a `DaywardError` with a stable `reason`: `LinkError` (`stage` says which gate),
 `ConnectFlowError` (`session_mismatch`, `peer_mismatch`, `request_hash_mismatch`,
-`accept_hash_mismatch`, `key_confirmation_failed`, `carrier_missing`, `carrier_too_large`,
+`accept_hash_mismatch`, `tag_mismatch`, `carrier_missing`, `carrier_too_large`,
 `carrier_hash_mismatch`, `carrier_signer_mismatch`, `carrier_binding_mismatch`,
 `pq_signing_key_commitment_mismatch`), `JWSError`, `PairSecretError`. An ack link older than the
 relay's 30-day retention fails as `carrier_missing`: ask for a new link.
@@ -125,7 +125,12 @@ bob_pair = os.open_confirm(confirm, scanned=scanned, responder=bob, sent=sent,
 
 The scanner checks the shower's ML-DSA-65 key against the QR commitment **before** it verifies
 anything, then pins it; the shower requires the wrapper's keys to equal the signed deposit's. A
-Dayward 0.6 QR (no commitment) is refused as `legacy_protocol`. Decline with
+Dayward 0.6 QR (no commitment) is refused as `legacy_protocol`. The scanner also requires every
+wrapper's agreement key to equal the QR's (`sender_agreement_key_mismatch`); the shower checks a
+deposit's agreement key, `responder_did` and ML-DSA-65 key against the wrapper in that order
+(`sender_agreement_key_mismatch`, `responder_did_mismatch`, `pinned_pq_signing_key_mismatch`), then
+`session_mismatch` and `qr_payload_hash_mismatch` / `deposit_hash_mismatch`, all before the tag. A
+wrong receipt tag is `key_confirmation_mismatch`; every other wrong tag is `tag_mismatch`. Decline with
 `make_shower_decline` / `make_scanner_decline` and check for one immediately before activating.
 
 ## Seal a message
@@ -201,7 +206,7 @@ python -m pytest
 python -m dayward.conformance --profile full --json
 ```
 
-The full profile runs all 330 cases of the fifteen vector sets in `Spec/vectors` (override with
+The full profile runs all 342 cases of the fifteen vector sets in `Spec/vectors` (override with
 `DAYWARD_VECTORS` or `--vectors`) and checks their counts and digest against
 `Spec/vector_manifest.json`. A missing set or a skipped case fails it. There is also a `core`
 profile that leaves out one-scan and never claims full conformance. See
@@ -222,13 +227,18 @@ storage, consent or user interface.
 
 ## Choices the specification leaves open
 
-* A `/connect*` link reports every grammar failure as `invalid_link` (a 0.6 `#p=` fragment included),
-  but keeps `payload_too_large` and `wrong_host` distinct. A 0.6 leg inside a `#j=` link is
-  `legacy_protocol` at the purpose gate.
-* `build_connect_link` refuses a link over 1 536 UTF-8 bytes (`link_too_long`); `parse_link` applies
-  only the 32 768-byte fragment and 24 576-byte payload caps.
-* A low-order X25519 point inside an X-Wing ciphertext is refused (`decapsulation_failed`) instead of
-  yielding an all-zero `ss_X`.
+* A `/connect*` link is parsed in the twelve steps of TRANSPORT.md §14.3: a 0.6 `#p=` fragment is
+  `legacy_protocol`, a link over 1 536 UTF-8 bytes is `link_too_long` (builder and parser), and every
+  JWS failure of a link leg, a 0.6 header inside `#j=` included, is `proof_of_possession_failed`.
+* Senders truncate `display_name` to 256 UTF-8 bytes at an extended grapheme cluster boundary
+  (`truncate_display_name`). The segmenter is written from `unicodedata` and is conservative: where a
+  Unicode property is missing it joins, so it may cut earlier than a full UAX #29 segmenter, never
+  inside a cluster. Receivers refuse longer names as `invalid_display_name`.
+* X-Wing: a ciphertext whose X25519 part is one of the seven low-order points is refused
+  (`decapsulation_failed`) before decapsulating; `cryptography` 51 would also refuse it (`ValueError`
+  from the exchange). An X-Wing public key with an ML-KEM coefficient ≥ 3329 is refused
+  (`invalid_kem_public_key`) at decode and before encapsulating; `cryptography` refuses it too, with a
+  misleading length message.
 * A later one-scan message whose ML-DSA-65 key differs from the pinned one is
   `pinned_pq_signing_key_mismatch`.
 * `undecodable` and `response_too_large` are this client's own relay codes.

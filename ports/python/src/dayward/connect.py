@@ -117,7 +117,7 @@ def check_freshness(
     if now - sent_at > max_age:
         raise ConnectError(ConnectReason.EXPIRED)
     if sent_at - now > future_tolerance:
-        raise ConnectError(ConnectReason.FUTURE_DATED)
+        raise ConnectError(ConnectReason.SENT_IN_FUTURE)
 
 
 def role_slots_for_produce(
@@ -349,10 +349,11 @@ def make_request(
     """Leg 1: EdDSA-signed, with the SHA-256 commitment to the initiator's ML-DSA-65 key."""
     from .jws import JWSPurpose
     from .links import LINK_HOST, LinkKind, build_connect_link
-    from .wire import ConnectRequest
+    from .wire import ConnectRequest, truncate_display_name
 
     request = ConnectRequest(
-        display_name=display_name,
+        # A sender truncates, never refuses, a long name (PROTOCOL.md §8.2).
+        display_name=truncate_display_name(display_name),
         signing_did=initiator.did,
         agreement_public_key=initiator.agreement_public_key,
         sent_at=sent_at or _now(),
@@ -392,7 +393,7 @@ def make_accept(
     """
     from .jws import JWSPurpose
     from .links import LINK_HOST, LinkKind, build_connect_link
-    from .wire import ConnectAccept, ConnectAcceptCarrier, ConnectRequest
+    from .wire import ConnectAccept, ConnectAcceptCarrier, ConnectRequest, truncate_display_name
 
     request = request_leg.body
     if not isinstance(request, ConnectRequest) or request_leg.kind is not LinkKind.CONNECT_REQUEST:
@@ -427,7 +428,7 @@ def make_accept(
         peer_agreement_public_key=request.agreement_public_key,
     )
     accept = ConnectAccept(
-        display_name=display_name,
+        display_name=truncate_display_name(display_name),
         signing_did=responder.did,
         agreement_public_key=responder.agreement_public_key,
         sent_at=sent_at or _now(),
@@ -552,7 +553,7 @@ def make_ack(
             peer_agreement_public_key=accept.agreement_public_key,
         )
     except KeyConfirmationError as exc:
-        raise ConnectFlowError(ConnectFlowReason.KEY_CONFIRMATION_FAILED) from exc
+        raise ConnectFlowError(ConnectFlowReason.TAG_MISMATCH) from exc
 
     accept_carrier = _open_carrier(
         fetch_carriers,
@@ -726,7 +727,7 @@ def complete_as_responder(
             pair_secret=secret,
         )
     except KeyConfirmationError as exc:
-        raise ConnectFlowError(ConnectFlowReason.KEY_CONFIRMATION_FAILED) from exc
+        raise ConnectFlowError(ConnectFlowReason.TAG_MISMATCH) from exc
     return EstablishedPair(
         pair_id=parties.pair_id,
         pair_secret=secret,

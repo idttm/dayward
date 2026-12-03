@@ -62,6 +62,9 @@ __all__ = [
     "XWingPrivateKey",
     "xwing_encapsulate",
     "xwing_combiner",
+    "check_xwing_public_key",
+    "xwing_public_key_passes_modulus_check",
+    "xwing_ciphertext_has_low_order_x25519_part",
     "composite_message",
     "CompositeSigningKey",
     "CompositeVerifyingKey",
@@ -132,6 +135,60 @@ def pq_signing_key_commitment(public_key: bytes) -> bytes:
 # --------------------------------------------------------------------------- X-Wing
 
 
+#: The ML-KEM-768 modulus q (FIPS 203).
+_MLKEM_Q = 3329
+#: The encoded ``t`` vector of an ML-KEM-768 encapsulation key: 3 × 384 bytes.
+_MLKEM768_T_LENGTH = 1152
+
+#: The seven low-order X25519 u-coordinates (PROTOCOL.md §8.9), little-endian:
+#: 0, 1, the two points of order 8, p−1, p, p+1 — compared with the top bit of
+#: byte 31 cleared, as X25519 clears it.
+_LOW_ORDER_X25519 = frozenset(
+    bytes.fromhex(h)
+    for h in (
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    )
+)
+
+
+def xwing_public_key_passes_modulus_check(public_key: bytes) -> bool:
+    """The FIPS 203 §7.2 modulus check, explicit (PROTOCOL.md §3.6): every 12-bit
+    coefficient of the first 1152 bytes is below q = 3329.
+    """
+    t = bytes(public_key[:_MLKEM768_T_LENGTH])
+    for i in range(0, len(t) - 2, 3):
+        b0, b1, b2 = t[i], t[i + 1], t[i + 2]
+        if (b0 | ((b1 & 0x0F) << 8)) >= _MLKEM_Q or ((b1 >> 4) | (b2 << 4)) >= _MLKEM_Q:
+            return False
+    return True
+
+
+def check_xwing_public_key(public_key: bytes) -> bytes:
+    """An X-Wing public key at decode and before encapsulation: exactly 1216 bytes
+    and its ML-KEM part passes the modulus check, else ``invalid_kem_public_key`` —
+    whatever the library would do with it.
+    """
+    if not isinstance(public_key, (bytes, bytearray, memoryview)):
+        raise PQError(PQReason.INVALID_KEM_PUBLIC_KEY)
+    key = bytes(public_key)
+    if len(key) != XWING_PUBLIC_KEY_LENGTH or not xwing_public_key_passes_modulus_check(key):
+        raise PQError(PQReason.INVALID_KEM_PUBLIC_KEY)
+    return key
+
+
+def xwing_ciphertext_has_low_order_x25519_part(ciphertext: bytes) -> bool:
+    """Whether ``ct_X``, the last 32 bytes of an X-Wing ciphertext, is low-order."""
+    ct_x = bytearray(ciphertext[-32:])
+    ct_x[31] &= 0x7F
+    return bytes(ct_x) in _LOW_ORDER_X25519
+
+
 def xwing_combiner(ss_m: bytes, ss_x: bytes, ct_x: bytes, pk_x: bytes) -> bytes:
     """``SHA3-256(ss_M ‖ ss_X ‖ ct_X ‖ pk_X ‖ XWingLabel)`` — draft-09, Appendix B."""
     return hashlib.sha3_256(ss_m + ss_x + ct_x + pk_x + XWING_LABEL).digest()
@@ -185,6 +242,10 @@ class XWingPrivateKey:
         """
         if len(ciphertext) != XWING_CIPHERTEXT_LENGTH:
             raise PQError(PQReason.INVALID_KEM_CIPHERTEXT)
+        # Explicit, before decapsulating (§8.9): a low-order X25519 part would make
+        # the classical half contribute 32 zero bytes for every private key.
+        if xwing_ciphertext_has_low_order_x25519_part(ciphertext):
+            raise PQError(PQReason.DECAPSULATION_FAILED)
         ct_m = bytes(ciphertext[:_MLKEM768_CIPHERTEXT_LENGTH])
         ct_x = bytes(ciphertext[_MLKEM768_CIPHERTEXT_LENGTH:])
         sk_m, sk_x, _, pk_x = self._expand()
@@ -202,8 +263,7 @@ def xwing_encapsulate(public_key: bytes) -> tuple[bytes, bytes]:
     Randomized (fresh ML-KEM message and a fresh X25519 ephemeral key), so a
     ciphertext never repeats.
     """
-    if len(public_key) != XWING_PUBLIC_KEY_LENGTH:
-        raise PQError(PQReason.INVALID_KEM_PUBLIC_KEY)
+    public_key = check_xwing_public_key(public_key)
     pk_m = bytes(public_key[:_MLKEM768_PUBLIC_KEY_LENGTH])
     pk_x = bytes(public_key[_MLKEM768_PUBLIC_KEY_LENGTH:])
     try:

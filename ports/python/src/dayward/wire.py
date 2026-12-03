@@ -62,6 +62,9 @@ __all__ = [
     "PQ_CARRIER_CAPABILITY_LENGTH",
     "RDV_TRIM_CHARS",
     "validate_text",
+    "validate_display_name",
+    "truncate_display_name",
+    "MAX_DISPLAY_NAME_UTF8_BYTES",
     "validate_lowercase_hex",
 ]
 
@@ -73,7 +76,9 @@ PROTOCOL_VERSION = "0.2"
 _LOWERCASE_HEX = re.compile(r"[0-9a-f]+")
 _ANY_HEX = re.compile(r"[0-9a-fA-F]+")
 
-MAX_DISPLAY_NAME_SCALARS = 256
+#: Wire 0.2 caps ``display_name`` in UTF-8 BYTES (PROTOCOL.md §8.2), not scalars:
+#: 256 four-byte scalars pushed the accept link past its 1536-byte ceiling.
+MAX_DISPLAY_NAME_UTF8_BYTES = 256
 MAX_SESSION_ID_SCALARS = 256
 MAX_TITLE_SCALARS = 200
 MAX_LOCATION_SCALARS = 500
@@ -246,10 +251,14 @@ def validate_text(
     value: Any,
     *,
     reason: WireReason,
-    max_scalars: int,
+    max_scalars: int | None = None,
+    max_utf8_bytes: int | None = None,
     require_non_empty: bool = True,
 ) -> str:
     """Reject non-strings, ASCII control characters, and over-long values.
+
+    The cap is ``max_scalars`` Unicode scalars or, for ``display_name`` (wire
+    0.2), ``max_utf8_bytes`` UTF-8 bytes.
 
     ``max_scalars`` counts Unicode scalars (Python code points), and the bound is
     inclusive.
@@ -285,9 +294,43 @@ def validate_text(
         raise WireFormatError(reason, "contains a control or bidi character")
     if require_non_empty and not value.strip(RDV_TRIM_CHARS):
         raise WireFormatError(reason, "empty after trimming")
-    if len(value) > max_scalars:
+    if max_scalars is not None and len(value) > max_scalars:
         raise WireFormatError(reason, f"longer than {max_scalars} Unicode scalars")
+    if max_utf8_bytes is not None and len(value.encode("utf-8", "surrogatepass")) > max_utf8_bytes:
+        raise WireFormatError(reason, f"longer than {max_utf8_bytes} UTF-8 bytes")
     return value
+
+
+def validate_display_name(value: Any) -> str:
+    """Every received ``display_name`` (connect legs 1–2, the one-scan invite and
+    deposit): any failure is ``invalid_display_name`` — empty after the trim, a
+    control or ``Bidi_Control`` scalar, or over 256 UTF-8 bytes (PROTOCOL.md §8.2,
+    §8.11).  The cap is inclusive.
+    """
+    return validate_text(
+        value, reason=WireReason.INVALID_DISPLAY_NAME, max_utf8_bytes=MAX_DISPLAY_NAME_UTF8_BYTES
+    )
+
+
+def truncate_display_name(value: str, *, max_utf8_bytes: int = MAX_DISPLAY_NAME_UTF8_BYTES) -> str:
+    """The SENDER's side of the cap (PROTOCOL.md §8.2): never refuse a long name a
+    person typed, send the longest prefix of whole extended grapheme clusters that
+    fits in 256 UTF-8 bytes.  The result is a byte prefix of ``value``; the other
+    checks still run on it when the message is built.
+    """
+    from ._grapheme import grapheme_clusters
+
+    if len(value.encode("utf-8", "surrogatepass")) <= max_utf8_bytes:
+        return value
+    kept: list[str] = []
+    size = 0
+    for cluster in grapheme_clusters(value):
+        cluster_size = len(cluster.encode("utf-8", "surrogatepass"))
+        if size + cluster_size > max_utf8_bytes:
+            break
+        kept.append(cluster)
+        size += cluster_size
+    return "".join(kept)
 
 
 def _validate_thread_text(value: Any, *, max_scalars: int) -> str:
@@ -1177,8 +1220,16 @@ def _check_length(value: bytes, length: int, reason: WireReason) -> bytes:
     return bytes(value)
 
 
+def _check_kem_modulus(kem_public_key: bytes) -> None:
+    """PROTOCOL.md §3.6: the FIPS 203 modulus check at decode, explicit."""
+    from .pq import xwing_public_key_passes_modulus_check
+
+    if not xwing_public_key_passes_modulus_check(kem_public_key):
+        raise WireFormatError(WireReason.INVALID_KEM_PUBLIC_KEY, "fails the FIPS 203 modulus check")
+
+
 def _validate_display_name(value: str) -> None:
-    validate_text(value, reason=WireReason.INVALID_DISPLAY_NAME, max_scalars=MAX_DISPLAY_NAME_SCALARS)
+    validate_display_name(value)
 
 
 def _validate_session_id(value: str) -> None:
@@ -1462,13 +1513,11 @@ class ConnectAcceptCarrier:
                 WireReason.INVALID_PQ_SIGNING_KEY,
             ),
         )
-        object.__setattr__(
-            self,
-            "kem_public_key",
-            _check_length(
-                self.kem_public_key, _XWING_PUBLIC_KEY_LENGTH, WireReason.INVALID_KEM_PUBLIC_KEY
-            ),
+        kem_public_key = _check_length(
+            self.kem_public_key, _XWING_PUBLIC_KEY_LENGTH, WireReason.INVALID_KEM_PUBLIC_KEY
         )
+        _check_kem_modulus(kem_public_key)
+        object.__setattr__(self, "kem_public_key", kem_public_key)
 
     def to_wire(self) -> dict[str, Any]:
         return {
