@@ -561,7 +561,14 @@ struct PQCarrierTests {
         let alice = try identity(0x11), bob = try identity(0x21), mallory = try identity(0x31)
         var rng = SystemRandomNumberGenerator()
         let (request, accept) = try legsOneAndTwo(alice: alice, bob: bob)
-        let (otherRequest, otherAccept) = try legsOneAndTwo(alice: alice, bob: bob)
+        // The other request must differ in its PAYLOAD: link legs are Ed25519
+        // only, and swift-crypto's Ed25519 on Linux is deterministic, so a
+        // second request with the same payload is byte-identical there (same
+        // hash) and an accept to it genuinely answers `request`. Same session id,
+        // so the check under test (the request hash) is the one that refuses.
+        let otherRequest = try ConnectFlow.makeRequest(initiator: alice, displayName: "Alice 2", sentAt: sentAt, sessionId: sessionId)
+        let otherAccept = try ConnectFlow.makeAccept(answering: otherRequest, responder: bob, displayName: "Bob", sentAt: sentAt, using: &rng)
+        #expect(otherRequest.requestHash != request.requestHash)
         #expect(throws: ConnectFlowError.requestHashMismatch) {
             _ = try ConnectFlow.makeAck(
                 sentRequest: request, receivedAccept: otherAccept.link, acceptCarrierCandidates: [otherAccept.carrier],

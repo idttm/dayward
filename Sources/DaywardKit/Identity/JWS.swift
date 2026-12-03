@@ -383,6 +383,11 @@ public enum JWS {
     /// three connect links may use it (`JWSPurpose.isComposite`); every other
     /// purpose throws `.algorithmNotAllowedForPurpose`. `internal`: the only
     /// callers are the three `SignedConnect*` link types.
+    ///
+    /// Reproducibility differs by platform: CryptoKit's Ed25519 is hedged, but
+    /// swift-crypto's on Linux is deterministic (RFC 8032), so the same payload
+    /// yields the same link there. Nothing may rely on two links differing; the
+    /// random session id inside every connect payload is what makes them unique.
     static func signClassical(
         payload: Data, with key: Curve25519.Signing.PrivateKey, purpose: JWSPurpose
     ) throws -> String {
