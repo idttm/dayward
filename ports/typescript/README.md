@@ -146,10 +146,16 @@ take several times as long.
 
 The QR carries `initiator_pq_signing_key_commitment`; the deposit carries the scanner's X-Wing and
 ML-DSA-65 keys; the confirm carries the X-Wing ciphertext; every first-contact wrapper carries its
-sender's ML-DSA-65 key. `sealFirstContact` / `openFirstContact` (with `senderPq: { commitment }` on
-the scanner's side), `checkDepositAgainstWrapper`, `oneScanPairSecretParties` with
-`encapsulatePairSecret` / `decapsulatePairSecret`, and a PairSecret-keyed `one_scan_claim` tag make
-up the flow; `test/one-scan.test.ts` runs it end to end.
+sender's ML-DSA-65 key. `sealFirstContact` / `openFirstContact` (with `senderPq: { commitment }` and
+the QR's `senderAgreementPublicKey` on the scanner's side, `{ pinned }` afterwards),
+`checkDepositAgainstWrapper`, `checkOneScanBinding` (session and hash gates, run before the tag),
+`oneScanPairSecretParties` with `encapsulatePairSecret` / `decapsulatePairSecret`, and a
+PairSecret-keyed `one_scan_claim` tag make up the flow; `test/one-scan.test.ts` runs it end to end
+and `test/spec-pass.test.ts` checks every refusal of TRANSPORT.md §13.10.3.
+
+`encodeOneScan` and `encodeOneScanQR` are the sender's encoders: they truncate a display name to
+whole grapheme clusters within 256 UTF-8 bytes (`truncatedDisplayName`). `makeConnectRequest` and
+`makeConnectAccept` do the same. Every decoder refuses a longer name as `invalid_display_name`.
 
 ## Rules the library cannot enforce for you
 
@@ -162,8 +168,9 @@ up the flow; `test/one-scan.test.ts` runs it end to end.
 - **Deduplicate** on `(pairId, header.message_id)` before any side effect. The envelope has no replay
   protection.
 - **Keep the compact JWS string as received.** `requestHash` and `acceptHash` are digests of it.
-- `openFirstContact` does not authenticate the wrapper's `senderAgreementPublicKey`. Use the key
-  inside the signed payload and reject the message when the two differ. See also
+- `openFirstContact` cross-checks the wrapper's `senderAgreementPublicKey` against the key you pass
+  (the QR's, or the pinned one) and opens with yours (`sender_agreement_key_mismatch`). Opening a
+  deposit, call `checkDepositAgainstWrapper` before anything else. See also
   [one-scan entry points](../README.md#one-scan-entry-points).
 - `DEFAULT_LINK_CONFIG` names the host the conformance vectors use. Pass your own `LinkConfig`.
 - A link's scheme and host are case-sensitive, and whitespace is refused. Your application trims pasted
@@ -197,7 +204,7 @@ npm run typecheck
 npm run build
 ```
 
-`npm test` runs the unit tests and then all 330 cases of the fifteen vector sets, and checks their
+`npm test` runs the unit tests and then all 342 cases of the fifteen vector sets, and checks their
 counts and digest against `Spec/vector_manifest.json`. A missing set or a skipped case fails it. See
 [docs/CONFORMANCE.md](../../docs/CONFORMANCE.md). Conformance does not certify an application's
 storage, consent or user interface.
@@ -216,10 +223,13 @@ mailbox id. See [Spec/SECURITY.md](../../Spec/SECURITY.md).
 
 ## Choices the specification leaves open
 
-- A `/connect*` link reports every segment failure as `invalid_link`.
-- Reason strings the specification does not name: `degenerate_pair_secret` (a stored PairSecret of
-  32 zero bytes), `request_hash_mismatch`, `accept_hash_mismatch` and `peer_mismatch` (the
-  connect-flow gates).
+- A `/connect*` link is parsed in the twelve steps of TRANSPORT.md §14.3, with its reasons; every
+  JWS failure of a link leg is `proof_of_possession_failed`. A link over 1536 bytes is refused as
+  `link_too_long` when built (MUST) and when parsed (SHOULD).
+- X-Wing inputs are checked explicitly, whatever `@noble/post-quantum` does: a ciphertext whose X25519
+  part is one of the seven low-order points is `decapsulation_failed` before decapsulating (noble
+  0.7.1 itself throws on them), and a public key with a 12-bit coefficient ≥ 3329 is
+  `invalid_kem_public_key` at decode and before encapsulating (noble throws on it when encapsulating).
 - `protocol_version` is checked once, in `decodeProtocolMessage`, so every path inherits it.
 - Links are checked on the raw string: exactly `https://<host>/`, with no userinfo, port, query,
   percent-escape, dot segment, space or control character.

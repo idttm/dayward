@@ -135,6 +135,7 @@ from .pq import (
     CompositeSigningKey,
     CompositeVerifyingKey,
     XWingPrivateKey,
+    check_xwing_public_key,
     pq_signing_key_commitment,
     xwing_encapsulate,
 )
@@ -171,6 +172,7 @@ from .wire import (
     SignedEnvelope,
     Tell,
     TimeSlot,
+    truncate_display_name,
 )
 
 __version__ = "0.7.0"
@@ -198,6 +200,8 @@ __all__ = [
     "CompositeVerifyingKey",
     "XWingPrivateKey",
     "xwing_encapsulate",
+    "check_xwing_public_key",
+    "truncate_display_name",
     "pq_signing_key_commitment",
     "PairSecret",
     "PairSecretParties",

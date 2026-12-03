@@ -1,4 +1,4 @@
-import { fail } from './errors.ts';
+import { fail, isDaywardError, type DaywardErrorCode } from './errors.ts';
 import { Instant } from './internal/time.ts';
 import { fromBase64Url, toBase64Url, utf8, utf8ByteLength } from './internal/bytes.ts';
 import { canonicalBytes } from './internal/json.ts';
@@ -81,8 +81,9 @@ export function buildConnectLink(
   if (!UUID.test(sessionId)) fail('invalid_link', 'a connect link path segment must be a UUID');
   if (!COMPACT_JWS.test(compactJws)) fail('invalid_link', 'a connect fragment is a compact JWS');
   const url = `https://${config.host}${CONNECT_PATH_PREFIXES[leg]}${sessionId}#${CONNECT_FRAGMENT_PREFIX}${compactJws}`;
+  // A sender MUST NOT build a longer link: it reports this and shares nothing (§14.4).
   if (utf8ByteLength(url) > MAX_CONNECT_LINK_UTF8_BYTES) {
-    fail('payload_too_large', `a connect link is at most ${MAX_CONNECT_LINK_UTF8_BYTES} UTF-8 bytes`);
+    fail('link_too_long', `a connect link is at most ${MAX_CONNECT_LINK_UTF8_BYTES} UTF-8 bytes`);
   }
   return url;
 }
@@ -111,32 +112,50 @@ function parseShell(
   onSegment: (segment: string) => void,
   fragmentPrefix: string = FRAGMENT_PREFIX,
 ): ParsedFragment {
-  // Scheme FIRST, before host or path are trusted for anything.
+  const connect = fragmentPrefix === CONNECT_FRAGMENT_PREFIX;
+  // 1. Scheme FIRST, before host or path are trusted for anything.
   if (!url.startsWith(SCHEME)) fail('wrong_scheme', 'a Dayward link is https, always');
+  // 2. The raw text (TRANSPORT.md §14.3 step 2).
   if (CONTROL_OR_SPACE.test(url)) fail('invalid_link', 'a link carries no space or control character');
   const pathAt = url.indexOf('/', SCHEME.length);
-  const authority = pathAt < 0 ? url.slice(SCHEME.length) : url.slice(SCHEME.length, pathAt);
-  if (authority !== config.host) fail('wrong_host', `expected host ${config.host}`);
   const hashAt = url.indexOf('#');
+  const authority = pathAt < 0 ? url.slice(SCHEME.length) : url.slice(SCHEME.length, pathAt);
   // A query, a percent-escape or a second segment stays in `path` and fails `onSegment`.
   const path = pathAt < 0 ? '' : url.slice(pathAt, hashAt < 0 ? url.length : hashAt);
+  if (connect) {
+    if (authority.includes('@')) fail('invalid_link', 'a connect link carries no user information');
+    if (authority.includes(':')) fail('invalid_link', 'a connect link carries no port');
+    if (url.includes('%')) fail('invalid_link', 'a connect link carries no percent-escape');
+    if (path.includes('?') || authority.includes('?')) fail('invalid_link', 'a connect link carries no query');
+    if (path.split('/').some((s) => s === '.' || s === '..')) fail('invalid_link', 'a connect link carries no dot segment');
+  }
+  // 3. Host. 4. Path prefix.
+  if (authority !== config.host) fail('wrong_host', `expected host ${config.host}`);
   if (!path.startsWith(prefix)) fail('unsupported_path', `expected path prefix ${prefix}`);
+  // 5. The connect-link cap, before anything is decoded (§14.4: a receiver SHOULD refuse here).
+  if (connect && utf8ByteLength(url) > MAX_CONNECT_LINK_UTF8_BYTES) {
+    fail('link_too_long', `a connect link is at most ${MAX_CONNECT_LINK_UTF8_BYTES} UTF-8 bytes`);
+  }
 
+  // 6. The path segment.
   const segment = path.slice(prefix.length);
   onSegment(segment);
 
+  // 7. A fragment, non-empty.
   if (hashAt < 0) fail('missing_fragment', 'the payload rides in the fragment');
   const fragment = url.slice(hashAt + 1);
   if (fragment.length === 0) fail('missing_fragment', 'empty fragment');
-  if (fragmentPrefix === CONNECT_FRAGMENT_PREFIX && fragment.startsWith(FRAGMENT_PREFIX)) {
-    // The 0.6 connect grammar, `p=` + base64url({"jws":…}): refused, never decoded.
-    fail('invalid_link', "a connect link carries 'j=' and the compact JWS since wire 0.2");
+  // 8. The 0.6 connect grammar, `p=` + base64url({"jws":…}): refused as such, never decoded (§14.2).
+  if (connect && fragment.startsWith(FRAGMENT_PREFIX)) {
+    fail('legacy_protocol', "a Dayward 0.6 connect link ('#p='): the other device must update");
   }
+  // 9. The fragment's own prefix, non-empty after it.
   if (!fragment.startsWith(fragmentPrefix)) fail('invalid_fragment_payload', `the fragment must begin with '${fragmentPrefix}'`);
   const text = fragment.slice(fragmentPrefix.length);
   if (text.length === 0) fail('invalid_fragment_payload', 'empty payload');
+  if (connect && !COMPACT_JWS.test(text)) fail('invalid_fragment_payload', 'the fragment is not a compact JWS');
 
-  // BYTES, not characters. A fragment of 4-byte emoji passes a character check while
+  // 10. BYTES, not characters. A fragment of 4-byte emoji passes a character check while
   // occupying four times the cap — and the fragment is untrusted text that has not yet been
   // proven to be base64url at all.
   if (utf8ByteLength(text) > MAX_FRAGMENT_UTF8_BYTES) {
@@ -210,6 +229,12 @@ const VERIFIERS = {
   ack: verifyConnectAck,
 } as const;
 
+/** The JWS layer's own reasons (§5, `jws.json`); a connect LINK collapses them all. */
+const JWS_FAILURES: ReadonlySet<DaywardErrorCode> = new Set<DaywardErrorCode>([
+  'wrong_part_count', 'unexpected_padding', 'malformed_base64', 'invalid_header',
+  'invalid_signature_length', 'signature_verification_failed', 'legacy_protocol', 'sender_binding_mismatch',
+]);
+
 const PURPOSES = {
   request: 'connect_request',
   accept: 'connect_accept',
@@ -237,17 +262,26 @@ export function parseConnectLink<L extends ConnectLegName>(
   }, CONNECT_FRAGMENT_PREFIX);
 
   const compactJws = shell.text;
-  if (!COMPACT_JWS.test(compactJws)) fail('invalid_fragment_payload', 'the fragment is not a compact JWS');
-  // The decoded-payload cap bounds the JWS payload segment once base64url-decoded (§14.4).
+  // 10. The decoded-payload cap bounds the JWS payload segment once base64url-decoded (§14.4).
   decodeFragmentPayload(compactJws.split('.')[1] as string);
 
+  // 11. Proof of possession. Every failure of the leg's JWS — another leg's header, a bad
+  // signature, a signer that is not the advertised DID — is ONE reason at the link layer
+  // (§14.3 step 11). A payload that verifies but is not the leg's type, or a field that fails
+  // its own check, keeps its own reason (`malformed_payload`, `invalid_display_name`, …).
   const expectedHeaderSegment = toBase64Url(utf8(PINNED_PROTECTED_HEADERS[PURPOSES[leg]]));
   if (!compactJws.startsWith(`${expectedHeaderSegment}.`)) {
     fail('proof_of_possession_failed', `this is not a ${leg} leg`);
   }
+  let value: LegResult[L];
+  try {
+    value = VERIFIERS[leg](compactJws) as LegResult[L];
+  } catch (e) {
+    if (isDaywardError(e) && JWS_FAILURES.has(e.code)) fail('proof_of_possession_failed', e.message);
+    throw e;
+  }
 
-  const value = VERIFIERS[leg](compactJws) as LegResult[L];
-
+  // 12. The signed session_id against the path.
   if (value.sessionId !== shell.segment) {
     fail('session_mismatch', 'the signed session_id and the path segment differ');
   }
@@ -283,13 +317,13 @@ export const DEFAULT_FRESHNESS: FreshnessPolicy = { maxAgeSeconds: 72 * 3600, fu
  * forever, no matter how many times it is re-minted, and a support session that cannot tell
  * the two apart is guesswork.
  *
- * Leg 3 has NO freshness check and structurally cannot — `ConnectAck` has four fields and none
+ * Leg 3 has NO freshness check and structurally cannot — `ConnectAck` has six fields and none
  * of them is a timestamp.
  */
 export function checkFreshness(sentAt: Instant, now: Instant, policy: FreshnessPolicy = DEFAULT_FRESHNESS): void {
   const age = now.epochSeconds - sentAt.epochSeconds;
-  if (age > policy.maxAgeSeconds) fail('link_expired', `older than ${policy.maxAgeSeconds}s`);
-  if (-age > policy.futureToleranceSeconds) fail('link_from_the_future', 'sent_at is implausibly far ahead');
+  if (age > policy.maxAgeSeconds) fail('expired', `older than ${policy.maxAgeSeconds}s`);
+  if (-age > policy.futureToleranceSeconds) fail('sent_in_future', 'sent_at is implausibly far ahead');
 }
 
 export { Instant };

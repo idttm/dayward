@@ -118,11 +118,61 @@ export function requireCommittedPqSigningKey(presented: Uint8Array, commitment: 
 // X-Wing
 // ---------------------------------------------------------------------------
 
+/** The ML-KEM-768 modulus q (FIPS 203). */
+const MLKEM_Q = 3329;
+/** The encoded `t` vector of an ML-KEM-768 encapsulation key: 3 × 384 bytes of 12-bit coefficients. */
+const MLKEM768_T_BYTES = 1152;
+
+/**
+ * The FIPS 203 §7.2 modulus check, explicit rather than left to the library (PROTOCOL.md §3.6):
+ * every 12-bit coefficient of the first 1152 bytes (little-endian pairs packed in 3 bytes) is
+ * below q = 3329. True when the key passes.
+ */
+export function xwingPublicKeyPassesModulusCheck(publicKey: Uint8Array): boolean {
+  for (let i = 0; i + 3 <= MLKEM768_T_BYTES; i += 3) {
+    const b0 = publicKey[i] as number;
+    const b1 = publicKey[i + 1] as number;
+    const b2 = publicKey[i + 2] as number;
+    if ((b0 | ((b1 & 0x0f) << 8)) >= MLKEM_Q) return false;
+    if (((b1 >> 4) | (b2 << 4)) >= MLKEM_Q) return false;
+  }
+  return true;
+}
+
+/**
+ * An X-Wing public key at decode and before encapsulation: exactly 1216 bytes, and its ML-KEM part
+ * passes the modulus check, else `invalid_kem_public_key` — whatever the library would do.
+ */
 export function checkedKemPublicKey(bytes: Uint8Array): Uint8Array {
   if (bytes.length !== XWING_PUBLIC_KEY_BYTES) {
     fail('invalid_kem_public_key', `an X-Wing public key is ${XWING_PUBLIC_KEY_BYTES} bytes, got ${bytes.length}`);
   }
+  if (!xwingPublicKeyPassesModulusCheck(bytes)) {
+    fail('invalid_kem_public_key', 'the ML-KEM-768 part fails the FIPS 203 modulus check');
+  }
   return Uint8Array.from(bytes);
+}
+
+/**
+ * The seven low-order X25519 u-coordinates (PROTOCOL.md §8.9): 0, 1, the two points of order 8,
+ * p−1, p, p+1 — little-endian, compared after clearing the top bit of byte 31 as X25519 does.
+ */
+const LOW_ORDER_X25519_POINTS: readonly string[] = [
+  '0000000000000000000000000000000000000000000000000000000000000000',
+  '0100000000000000000000000000000000000000000000000000000000000000',
+  'e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800',
+  '5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157',
+  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+];
+
+/** Whether `ct_X`, the last 32 bytes of an X-Wing ciphertext, is a low-order X25519 point. */
+export function xwingCiphertextHasLowOrderX25519Part(ciphertext: Uint8Array): boolean {
+  const ctX = Uint8Array.from(ciphertext.subarray(ciphertext.length - 32));
+  ctX[31] = (ctX[31] as number) & 0x7f;
+  const hex = Buffer.from(ctX).toString('hex');
+  return LOW_ORDER_X25519_POINTS.includes(hex);
 }
 
 export function checkedKemCiphertext(bytes: Uint8Array): Uint8Array {
@@ -169,6 +219,11 @@ export class XWingPrivateKey {
    */
   decapsulate(ciphertext: Uint8Array): Uint8Array {
     const ct = checkedKemCiphertext(ciphertext);
+    // Explicit, before decapsulating, whatever the library does (§8.9): a low-order X25519 part
+    // would make the classical half contribute 32 zero bytes for every private key.
+    if (xwingCiphertextHasLowOrderX25519Part(ct)) {
+      fail('decapsulation_failed', 'the X25519 part of the X-Wing ciphertext is a low-order point');
+    }
     let ss: Uint8Array;
     try {
       ss = ml_kem768_x25519.decapsulate(ct, this.#secretKey);

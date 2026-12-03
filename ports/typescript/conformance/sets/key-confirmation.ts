@@ -1,7 +1,9 @@
 import { X25519PrivateKey, X25519PublicKey, type Did } from '../../src/keys.ts';
 import {
+  CONFIRMATION_HKDF_SALT,
   buildTranscript,
   computeTag,
+  confirmationHkdfInfo,
   confirmationKeyFor,
   pairSecretConfirmationHkdfInfo,
   verifyTag,
@@ -59,9 +61,15 @@ export const keyConfirmation: CaseHandler = (c) =>
     if (c.expected === 'reject') return;
 
     expectEqual(Buffer.from(buildTranscript(inputs)).toString('base64url'), c.transcript_b64, 'transcript');
-    if (c.hkdf_salt_utf8 !== undefined) expectEqual(PAIR_SECRET_HKDF_SALT, c.hkdf_salt_utf8, 'HKDF salt');
+    // The PairSecret-keyed legs use `dayward-v2` / `dayward/kc/v2`; the X25519-keyed leg 2
+    // (`accept_leg2_tag_x25519`) `rendezvous-connect-confirm-v1` / `rdv-kc-v1` (§8.5.2).
+    const pairSecretKeyed = 'pairSecret' in inputs;
+    if (c.hkdf_salt_utf8 !== undefined) {
+      expectEqual(pairSecretKeyed ? PAIR_SECRET_HKDF_SALT : CONFIRMATION_HKDF_SALT, c.hkdf_salt_utf8, 'HKDF salt');
+    }
     if (c.hkdf_info_b64 !== undefined) {
-      expectEqual(Buffer.from(pairSecretConfirmationHkdfInfo(inputs.sessionId)).toString('base64url'), c.hkdf_info_b64, 'HKDF info');
+      const info = pairSecretKeyed ? pairSecretConfirmationHkdfInfo(inputs.sessionId) : confirmationHkdfInfo(inputs.sessionId);
+      expectEqual(Buffer.from(info).toString('base64url'), c.hkdf_info_b64, 'HKDF info');
     }
     if (c.confirmation_key_b64 !== undefined) {
       expectEqual(Buffer.from(confirmationKeyFor(inputs)).toString('base64url'), c.confirmation_key_b64, 'confirmation key');

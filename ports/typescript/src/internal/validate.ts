@@ -1,6 +1,6 @@
 import { fail } from '../errors.ts';
 import type { DaywardErrorCode } from '../errors.ts';
-import { scalarCount } from './bytes.ts';
+import { scalarCount, utf8ByteLength } from './bytes.ts';
 
 /**
  * THE TRIM SET — the 26 Unicode scalars, and no others, that every "non-empty after
@@ -199,12 +199,59 @@ export function hasDisallowedControl(s: string): boolean {
  */
 export function checkedText(
   value: string,
-  opts: { readonly maxScalars: number; readonly requireNonEmpty: boolean; readonly code: DaywardErrorCode },
+  opts: {
+    readonly maxScalars?: number;
+    /** A cap in UTF-8 BYTES instead (`display_name`, wire 0.2, PROTOCOL.md §8.2). */
+    readonly maxUtf8Bytes?: number;
+    readonly requireNonEmpty: boolean;
+    readonly code: DaywardErrorCode;
+  },
 ): string {
   if (opts.requireNonEmpty && isEmptyAfterTrim(value)) fail(opts.code, 'empty after trimming');
   if (hasDisallowedControl(value)) fail(opts.code, 'contains a control or bidi character');
-  if (scalarCount(value) > opts.maxScalars) fail(opts.code, `over ${opts.maxScalars} Unicode scalars`);
+  if (opts.maxScalars !== undefined && scalarCount(value) > opts.maxScalars) {
+    fail(opts.code, `over ${opts.maxScalars} Unicode scalars`);
+  }
+  if (opts.maxUtf8Bytes !== undefined && utf8ByteLength(value) > opts.maxUtf8Bytes) {
+    fail(opts.code, `over ${opts.maxUtf8Bytes} UTF-8 bytes`);
+  }
   return value;
+}
+
+/**
+ * `display_name` is capped at 256 UTF-8 BYTES since wire 0.2 (PROTOCOL.md §8.2), not 256 scalars:
+ * 256 four-byte scalars pushed the accept link past its 1536-byte ceiling.
+ */
+export const MAX_DISPLAY_NAME_UTF8_BYTES = 256;
+
+/**
+ * Receiver side: every `display_name` (connect legs 1–2, the one-scan invite and deposit). Any
+ * failure is `invalid_display_name` (§8.11): empty after the trim, a control or `Bidi_Control`
+ * scalar, or more than 256 UTF-8 bytes (inclusive cap).
+ */
+export function checkedDisplayName(value: string): string {
+  return checkedText(value, { maxUtf8Bytes: MAX_DISPLAY_NAME_UTF8_BYTES, requireNonEmpty: true, code: 'invalid_display_name' });
+}
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/**
+ * Sender side (§8.2): a sender never refuses a long name a person typed, it sends the longest
+ * prefix of whole extended grapheme clusters (UAX #29, `Intl.Segmenter`) that fits in 256 UTF-8
+ * bytes, so no emoji sequence, flag or letter-with-marks is cut in half. The result is a byte
+ * prefix of the original; the other checks still run on it when the message is built.
+ */
+export function truncatedDisplayName(value: string, maxUtf8Bytes: number = MAX_DISPLAY_NAME_UTF8_BYTES): string {
+  if (utf8ByteLength(value) <= maxUtf8Bytes) return value;
+  let bytes = 0;
+  let end = 0;
+  for (const { segment, index } of GRAPHEMES.segment(value)) {
+    const size = utf8ByteLength(segment);
+    if (bytes + size > maxUtf8Bytes) break;
+    bytes += size;
+    end = index + segment.length;
+  }
+  return value.slice(0, end);
 }
 
 /**

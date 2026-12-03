@@ -163,21 +163,29 @@ def test_legacy_eddsa_headers_are_refused_as_legacy(purpose: JWSPurpose) -> None
         assert caught.value.reason is JWSReason.LEGACY_PROTOCOL
 
 
-def test_a_legacy_connect_link_leg_reports_legacy_at_the_purpose_gate() -> None:
+def test_a_legacy_connect_link_is_legacy_protocol_and_a_legacy_header_is_pop() -> None:
     session = "6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60"
     header = b64url_encode(LEGACY[JWSPurpose.CONNECT_REQUEST].encode())
     token = f"{header}.{b64url_encode(b'{}')}.{b64url_encode(bytes(64))}"
     url = build_connect_link(kind=LinkKind.CONNECT_REQUEST, session_id=session, compact_jws=token)
+    # A 0.6 header inside a 0.7 ``#j=`` fragment is a failure of the leg's pinned
+    # purpose header: a link parser collapses every JWS failure into
+    # proof_of_possession_failed (TRANSPORT.md §14.3 step 11; the JWS layer itself
+    # still says legacy_protocol, above).
     with pytest.raises(LinkError) as caught:
         parse_link(url).decode_payload()
     assert (caught.value.reason, caught.value.stage) == (
-        LinkReason.LEGACY_PROTOCOL,
+        LinkReason.PROOF_OF_POSSESSION_FAILED,
         LinkStage.JWS_PURPOSE_CHECK,
     )
-    # The 0.6 grammar (#p=) never gets that far: invalid_link at link_parse.
+    # The 0.6 grammar (#p=), what every 0.6 connect link carries, is refused before
+    # any decode as legacy_protocol at link_parse (§14.2, §14.3 step 8).
     with pytest.raises(LinkError) as caught:
         parse_link(url.replace("#j=", "#p="))
-    assert (caught.value.reason, caught.value.stage) == (LinkReason.INVALID_LINK, LinkStage.LINK_PARSE)
+    assert (caught.value.reason, caught.value.stage) == (
+        LinkReason.LEGACY_PROTOCOL,
+        LinkStage.LINK_PARSE,
+    )
 
 
 # --------------------------------------------------------------------------- PairSecret
@@ -426,7 +434,7 @@ def test_one_scan_a_shower_key_that_misses_the_commitment_is_refused_before_veri
     assert caught.value.reason is OneScanReason.PINNED_PQ_SIGNING_KEY_MISMATCH
 
 
-def test_one_scan_a_wrong_claim_tag_is_a_key_confirmation_mismatch() -> None:
+def test_one_scan_a_wrong_claim_tag_is_a_tag_mismatch() -> None:
     alice, bob, shown, scanned = _one_scan()
     sent = os_.make_deposit(scanned, bob, display_name="Bob")
     received = os_.open_deposit(sent.body, shown=shown, initiator=alice)
@@ -439,7 +447,9 @@ def test_one_scan_a_wrong_claim_tag_is_a_key_confirmation_mismatch() -> None:
         os_.open_confirm(
             confirm, scanned=scanned, responder=bob, sent=sent, pinned_pq_signing_public_key=pinned
         )
-    assert caught.value.reason is OneScanReason.KEY_CONFIRMATION_MISMATCH
+    # PROTOCOL.md §8.11: the claim leg is tag_mismatch; only the receipt keeps
+    # key_confirmation_mismatch.
+    assert caught.value.reason is OneScanReason.TAG_MISMATCH
 
 
 def test_a_dayward_0_6_qr_is_legacy_and_a_bare_invite_without_commitment_is_malformed() -> None:

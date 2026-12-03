@@ -106,8 +106,12 @@ export type DaywardErrorCode =
   // The signed session_id and the path segment differ (PROTOCOL.md §8.4).
   | 'session_mismatch'
   | 'invalid_link'
-  | 'link_expired'
-  | 'link_from_the_future'
+  // A connect link over 1536 UTF-8 bytes (TRANSPORT.md §14.4): a builder MUST refuse it, a parser
+  // SHOULD (§14.3 step 5).
+  | 'link_too_long'
+  // Freshness (PROTOCOL.md §8.7, §8.11): connect legs 1–2, and a one-scan invite past its deadline.
+  | 'expired'
+  | 'sent_in_future'
   // relay binding (TRANSPORT.md §13)
   | 'bad_pair_id'
   | 'bad_message_id'
@@ -134,13 +138,25 @@ export type DaywardErrorCode =
   | 'invalid_pq_signing_key_commitment'
   // SHA-256 of a presented ML-DSA-65 key is not the commitment made earlier (leg 1, the QR).
   | 'pq_signing_key_commitment_mismatch'
-  // A first-contact message carries an ML-DSA-65 key other than the one already pinned.
-  | 'pq_signing_key_mismatch'
+  // A one-scan wrapper carries an ML-DSA-65 key other than the pinned one, or the shower's
+  // deposit names another key than its wrapper (TRANSPORT.md §13.10.3).
+  | 'pinned_pq_signing_key_mismatch'
+  // §13.10.3: a one-scan wrapper's `sender_agreement_public_key` is not the signed key it must
+  // equal (the QR's, the pinned one, or the deposit's own).
+  | 'sender_agreement_key_mismatch'
+  // §13.10.3: the deposit's `responder_did` is not the DID that signed its envelope.
+  | 'responder_did_mismatch'
+  // §13.10.3: the deposit's `qr_payload_hash` is not the hash of the QR this device showed.
+  | 'qr_payload_hash_mismatch'
+  // §13.10.3: a receipt's, confirm's or decline's deposit hash is not the one this device holds.
+  | 'deposit_hash_mismatch'
+  // §8.11: the `.oneScanReceipt` tag does not verify (every other leg reports 'tag_mismatch').
+  | 'key_confirmation_mismatch'
   // §8.9: the X-Wing shared secret is not 32 bytes, or decapsulation failed.
   | 'decapsulation_failed'
   // A PairSecret, or a value claimed to be one, that is not exactly 32 bytes.
   | 'invalid_pair_secret_length'
-  // A PairSecret of 32 zero bytes. Not pinned by a vector; the reference calls it degenerateSecret.
+  // A stored PairSecret of 32 zero bytes (§8.9; key_confirmation.json reject_pair_secret_all_zero).
   | 'degenerate_pair_secret'
   // §8.5.2: a leg keyed one way was given the other key source.
   | 'leg_requires_pair_secret'

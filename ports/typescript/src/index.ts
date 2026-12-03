@@ -71,11 +71,14 @@ export {
   MlDsa65PrivateKey,
   PairIdentity,
   XWingPrivateKey,
+  checkedKemPublicKey,
   compositeMessage,
   mlDsa65Verify,
   pqSigningKeyCommitment,
   requireCommittedPqSigningKey,
+  xwingCiphertextHasLowOrderX25519Part,
   xwingEncapsulate,
+  xwingPublicKeyPassesModulusCheck,
   type PairIdentitySeeds,
 } from './pq.ts';
 
@@ -303,3 +306,4 @@ export {
 export { canonicalize, canonicalBytes, type JsonObject, type JsonValue } from './internal/json.ts';
 
 export * from './one-scan.ts';
+export { MAX_DISPLAY_NAME_UTF8_BYTES, truncatedDisplayName } from './internal/validate.ts';

@@ -49,10 +49,29 @@ func runPQKeys(t *testing.T, _ *Set, c *Case) {
 		k, err := dayward.NewXWingPrivateKey(c.Hex(t, "seed_hex"))
 		checkAccept(t, c, err)
 		ss, err := k.Decapsulate(c.Hex(t, "ciphertext_hex"))
+		if c.Expected(t) == "reject" {
+			// A low-order X25519 ciphertext part (PROTOCOL.md §8.9).
+			checkReject(t, c, err, reason)
+			return
+		}
 		checkAccept(t, c, err)
 		if want := c.Hex(t, "shared_secret_hex"); !bytes.Equal(ss, want) {
 			t.Fatalf("X-Wing shared secret %x, want %x", ss, want)
 		}
+	case "xwing_public_key_check":
+		// The FIPS 203 modulus check (PROTOCOL.md §3.6): at decode, and before
+		// encapsulating.
+		key := c.Hex(t, "public_key_hex")
+		err := dayward.ValidateKEMPublicKey(key)
+		if c.Expected(t) == "reject" {
+			checkReject(t, c, err, reason)
+			_, _, encErr := dayward.XWingEncapsulate(key)
+			checkReject(t, c, encErr, reason)
+			return
+		}
+		checkAccept(t, c, err)
+		_, _, err = dayward.XWingEncapsulate(key)
+		checkAccept(t, c, err)
 	case "composite_signature":
 		if c.Str(t, "label_utf8") != dayward.CompositeLabel || string(c.Hex(t, "mldsa65_context_hex")) != dayward.CompositeLabel {
 			t.Fatalf("label/context mismatch")

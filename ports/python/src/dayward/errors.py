@@ -260,6 +260,9 @@ class KeyConfirmationReason(Reason):
     MALFORMED_AGREEMENT_KEY = "malformed_agreement_key"
     DEGENERATE_AGREEMENT_KEY = "degenerate_agreement_key"
     TAG_MISMATCH = "tag_mismatch"
+    #: The ``.oneScanReceipt`` tag does not verify (§8.11; every other leg is
+    #: ``tag_mismatch``).
+    KEY_CONFIRMATION_MISMATCH = "key_confirmation_mismatch"
     #: The leg is keyed from the PairSecret (``.ack``, ``.one_scan_claim``) and
     #: was given agreement keys instead, or the reverse (PROTOCOL.md §8.5.2).
     LEG_REQUIRES_PAIR_SECRET = "leg_requires_pair_secret"
@@ -308,13 +311,15 @@ class LinkReason(Reason):
     #: ``jws_purpose_check``: that names the gate, not the caller-facing value.
     PROOF_OF_POSSESSION_FAILED = "proof_of_possession_failed"
     EXPIRED = "expired"
-    FUTURE_DATED = "future_dated"
-    #: A ``#j=`` fragment whose JWS carries one of the 0.6 header literals.  A
-    #: real 0.6 link never gets this far: it has a ``#p=`` fragment and is
-    #: refused as ``invalid_link`` by the grammar.
+    SENT_IN_FUTURE = "sent_in_future"
+    #: A connect link with the 0.6 ``#p=`` fragment (TRANSPORT.md §14.2, §14.3
+    #: step 8): the other device must update.
     LEGACY_PROTOCOL = "legacy_protocol"
-    #: ``build_connect_link`` refuses a link over 1536 UTF-8 bytes (TRANSPORT §14.4).
+    #: A connect link over 1536 UTF-8 bytes (TRANSPORT §14.4): ``build_connect_link``
+    #: refuses it (MUST) and so does ``parse_link``, before decoding (SHOULD).
     LINK_TOO_LONG = "link_too_long"
+    #: A connect leg whose ``display_name`` fails its own check (§8.2, §8.11).
+    INVALID_DISPLAY_NAME = "invalid_display_name"
 
 
 class LinkError(DaywardError):
@@ -352,7 +357,8 @@ class ConnectReason(Reason):
     ACCEPT_HASH_MISMATCH = "accept_hash_mismatch"
     KEY_CONFIRMATION_FAILED = "key_confirmation_failed"
     EXPIRED = "expired"
-    FUTURE_DATED = "future_dated"
+    #: Freshness (PROTOCOL.md §8.7, §8.11): ``sent_at`` ahead by more than the tolerance.
+    SENT_IN_FUTURE = "sent_in_future"
     WRONG_STATE = "wrong_state"
     SIGNER_MISMATCH = "signer_mismatch"
 
@@ -418,9 +424,10 @@ class ConnectFlowReason(Reason):
     REQUEST_HASH_MISMATCH = "request_hash_mismatch"
     ACCEPT_HASH_MISMATCH = "accept_hash_mismatch"
     #: Self-connect, a self-ack, or an ack signed by a DID other than the one
-    #: recorded for the row (shared port resolution 3).
+    #: recorded for the row (PROTOCOL.md §8.6, §8.11).
     PEER_MISMATCH = "peer_mismatch"
-    KEY_CONFIRMATION_FAILED = "key_confirmation_failed"
+    #: The leg-2 or leg-3 key-confirmation tag does not verify (§8.11).
+    TAG_MISMATCH = "tag_mismatch"
     #: A signer was handed a message whose ``signing_did`` is not its own (§8.3).
     NOT_OWN_MESSAGE = "not_own_message"
 
@@ -438,16 +445,21 @@ class OneScanReason(Reason):
     """The one-scan flow's refusals (TRANSPORT.md §13.10, SECURITY.md §15.4a–d)."""
 
     PQ_SIGNING_KEY_COMMITMENT_MISMATCH = "pq_signing_key_commitment_mismatch"
-    #: A later message carries a different ML-DSA-65 key than the pinned one.
-    #: No reason string is named by the specification for this refusal.
+    #: A later message carries a different ML-DSA-65 key than the pinned one, or
+    #: a deposit names another key than its wrapper (TRANSPORT.md §13.10.3).
     PINNED_PQ_SIGNING_KEY_MISMATCH = "pinned_pq_signing_key_mismatch"
-    AGREEMENT_KEY_MISMATCH = "agreement_key_mismatch"
-    SENDER_MISMATCH = "sender_mismatch"
+    #: The wrapper's ``sender_agreement_public_key`` is not the signed key it must
+    #: equal: the QR's, the pinned one, or the deposit's own (§13.10.3).
+    SENDER_AGREEMENT_KEY_MISMATCH = "sender_agreement_key_mismatch"
+    #: The deposit's ``responder_did`` is not the DID that signed its envelope.
+    RESPONDER_DID_MISMATCH = "responder_did_mismatch"
     SESSION_MISMATCH = "session_mismatch"
     QR_PAYLOAD_HASH_MISMATCH = "qr_payload_hash_mismatch"
     DEPOSIT_HASH_MISMATCH = "deposit_hash_mismatch"
+    #: The deposit, claim (confirm), check-code or decline tag does not verify.
+    TAG_MISMATCH = "tag_mismatch"
+    #: The ``.oneScanReceipt`` tag does not verify (§8.11; named so for history).
     KEY_CONFIRMATION_MISMATCH = "key_confirmation_mismatch"
-    NOT_A_MESSAGE_OF_THIS_TYPE = "not_a_message_of_this_type"
 
 
 class OneScanError(DaywardError):

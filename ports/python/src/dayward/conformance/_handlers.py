@@ -284,6 +284,21 @@ def _key_confirmation(case: Mapping[str, Any]) -> None:
         "transcript",
     )
     if "confirmation_key_b64" in case:
+        if "pair_secret" not in keys:
+            # Leg 2, X25519-keyed (``rdv-kc-v1``, salt ``rendezvous-connect-confirm-v1``).
+            from ..key_confirmation import HKDF_INFO_LABEL, HKDF_SALT as CONFIRM_SALT
+
+            _equal(case.get("hkdf_salt_utf8"), CONFIRM_SALT.decode(), "HKDF salt")
+            _equal(
+                _b64url_str(
+                    len(HKDF_INFO_LABEL).to_bytes(4, "big")
+                    + HKDF_INFO_LABEL
+                    + len(session_id.encode()).to_bytes(4, "big")
+                    + session_id.encode()
+                ),
+                case["hkdf_info_b64"],
+                "HKDF info",
+            )
         if "pair_secret" in keys:
             _equal(case.get("hkdf_salt_utf8"), HKDF_SALT.decode(), "HKDF salt")
             _equal(
@@ -364,6 +379,7 @@ def _connect_link(case: Mapping[str, Any], url: str, link: Any) -> None:
     from ..jws import JWSPurpose, verify_compact
     from ..links import MAX_CONNECT_LINK_UTF8_BYTES, LinkKind, build_connect_link
     from ..wire import ConnectAcceptCarrier, ConnectAckCarrier
+    from hashlib import sha256
 
     _equal(link.compact_jws, case["payload_jws"], "fragment compact JWS")
     size = len(url.encode("utf-8"))
@@ -409,6 +425,12 @@ def _connect_link(case: Mapping[str, Any], url: str, link: Any) -> None:
         _equal(decoded.request_hash, body.request_hash, "carrier request_hash")
     else:
         _equal(decoded.accept_hash, body.accept_hash, "carrier accept_hash")
+    if previous == "accept_hash":
+        # §8.10.3 step 6, against the case's own leg-1 commitment.
+        commitment = _b64url(case["leg1_initiator_pq_signing_key_commitment_b64"])
+        _equal(
+            sha256(decoded.pq_signing_public_key).digest(), commitment, "leg-1 commitment"
+        )
     verify_compact(
         compact, purpose, decode_did_key(body.signing_did), decoded.pq_signing_public_key
     )
@@ -665,8 +687,10 @@ def _pq_keys(case: Mapping[str, Any]) -> None:
         COMPOSITE_LABEL,
         CompositeVerifyingKey,
         XWingPrivateKey,
+        check_xwing_public_key,
         composite_message,
         mldsa65_public_key_from_seed,
+        xwing_encapsulate,
     )
 
     kind = case["kind"]
@@ -684,11 +708,23 @@ def _pq_keys(case: Mapping[str, Any]) -> None:
         )
     elif kind == "xwing_decapsulate":
         key = XWingPrivateKey(bytes.fromhex(case["seed_hex"]))
-        _equal(
-            key.decapsulate(bytes.fromhex(case["ciphertext_hex"])).hex(),
-            case["shared_secret_hex"],
-            "X-Wing shared secret",
-        )
+        ciphertext = bytes.fromhex(case["ciphertext_hex"])
+        if case["expected"] == "reject":
+            # A low-order X25519 part: refused by ``decapsulate`` itself (§8.9).
+            _expect_reject(case, lambda: key.decapsulate(ciphertext))
+            return
+        _equal(key.decapsulate(ciphertext).hex(), case["shared_secret_hex"], "X-Wing shared secret")
+    elif kind == "xwing_public_key_check":
+        public_key = bytes.fromhex(case["public_key_hex"])
+
+        def check() -> None:
+            # The modulus check at decode, then encapsulation, which it guards too.
+            xwing_encapsulate(check_xwing_public_key(public_key))
+
+        if case["expected"] == "reject":
+            _expect_reject(case, check)
+        else:
+            check()
     elif kind == "composite_signature":
         ed_pk = bytes.fromhex(case["ed25519_public_key_hex"])
         ml_pk = bytes.fromhex(case["mldsa65_public_key_hex"])

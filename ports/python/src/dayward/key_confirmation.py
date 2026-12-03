@@ -325,4 +325,9 @@ def verify_confirmation_tag(
         pair_secret=pair_secret,
     )
     if not hmac.compare_digest(expected, bytes(tag)):
-        raise KeyConfirmationError(KeyConfirmationReason.TAG_MISMATCH)
+        # §8.11: the receipt leg's refusal keeps its historical name.
+        raise KeyConfirmationError(
+            KeyConfirmationReason.KEY_CONFIRMATION_MISMATCH
+            if leg is ConfirmationLeg.ONE_SCAN_RECEIPT
+            else KeyConfirmationReason.TAG_MISMATCH
+        )

@@ -1,5 +1,5 @@
 import { Ed25519PrivateKey } from '../../src/keys.ts';
-import { COMPOSITE_LABEL, CompositeVerifyingKey, MlDsa65PrivateKey, XWingPrivateKey, compositeMessage } from '../../src/pq.ts';
+import { COMPOSITE_LABEL, CompositeVerifyingKey, MlDsa65PrivateKey, XWingPrivateKey, checkedKemPublicKey, compositeMessage, xwingEncapsulate } from '../../src/pq.ts';
 import { fromHex, toHexLower, utf8 } from '../../src/internal/bytes.ts';
 import { ConformanceMismatch, expectEqual, score, type CaseHandler } from '../harness.ts';
 
@@ -20,8 +20,16 @@ export const pqKeys: CaseHandler = (c) =>
         expectEqual(toHexLower(XWingPrivateKey.fromSeed(h('seed_hex')).publicKey), c.public_key_hex, 'X-Wing public key');
         return;
       case 'xwing_decapsulate':
+        // A reject case (a low-order X25519 part) must be refused by `decapsulate` itself.
         expectEqual(toHexLower(XWingPrivateKey.fromSeed(h('seed_hex')).decapsulate(h('ciphertext_hex'))), c.shared_secret_hex, 'shared secret');
         return;
+      case 'xwing_public_key_check': {
+        // The FIPS 203 modulus check at decode (`invalid_kem_public_key`), then encapsulation to the
+        // accepted key, which the same check guards (PROTOCOL.md §3.6).
+        const key = checkedKemPublicKey(h('public_key_hex'));
+        xwingEncapsulate(key);
+        return;
+      }
       case 'composite_signature': {
         expectEqual(COMPOSITE_LABEL, c.label_utf8, 'label');
         expectEqual(toHexLower(utf8(COMPOSITE_LABEL)), c.mldsa65_context_hex, 'ML-DSA context');

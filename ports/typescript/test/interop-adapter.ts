@@ -48,9 +48,12 @@ function run(r: Record<string, string>): Uint8Array {
       myAgreementPrivateKey: X25519PrivateKey.fromBytes(b('private')), peerAgreementPublicKey: X25519PublicKey.fromBytes(b('peer')) }));
   }
   if (r.op === 'first_open') {
-    return os.openFirstContact(os.decodeFirstContact(b('payload')), {
-      myAgreementPrivateKey: X25519PrivateKey.fromBytes(b('private')), pairId: str('mailbox'), expectedRecipientDid: str('recipient') as Did,
-      senderPq: r.commitment !== undefined ? { commitment: b('commitment') } : { fromWrapper: true } }).plaintext;
+    const message = os.decodeFirstContact(b('payload'));
+    const common = { myAgreementPrivateKey: X25519PrivateKey.fromBytes(b('private')), pairId: str('mailbox'), expectedRecipientDid: str('recipient') as Did };
+    // The matrix sends no recorded agreement key yet: the wrapper's own stands in (unchanged behaviour).
+    return (r.commitment !== undefined
+      ? os.openFirstContact(message, { ...common, senderPq: { commitment: b('commitment') }, senderAgreementPublicKey: message.senderAgreementPublicKey })
+      : os.openFirstContact(message, { ...common, senderPq: { fromWrapper: true } })).plaintext;
   }
   if (r.op === 'open') {
     return openSigned({ compactJws: (JSON.parse(Buffer.from(b('payload')).toString()) as { jws: string }).jws,

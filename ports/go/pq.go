@@ -8,6 +8,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha3"
+	"crypto/subtle"
+	"encoding/hex"
 )
 
 // The post-quantum keys of wire 0.2 (PROTOCOL.md §3.6). Every secret and every
@@ -143,16 +145,63 @@ func (k *XWingPrivateKey) PublicKey() []byte {
 	return append(out, k.pkX...)
 }
 
+// xwingLowOrderX25519 are the seven low-order u-coordinates of PROTOCOL.md
+// §8.9, little-endian, top bit of byte 31 cleared: 0, 1, the two order-8
+// points, p − 1, p and p + 1.
+var xwingLowOrderX25519 = func() [][32]byte {
+	hexes := []string{
+		"0000000000000000000000000000000000000000000000000000000000000000",
+		"0100000000000000000000000000000000000000000000000000000000000000",
+		"e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+		"5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+		"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	}
+	out := make([][32]byte, len(hexes))
+	for i, h := range hexes {
+		b, err := hex.DecodeString(h)
+		if err != nil || len(b) != 32 {
+			panic("dayward: bad low-order point table")
+		}
+		copy(out[i][:], b)
+	}
+	return out
+}()
+
+// XWingCiphertextHasLowOrderX25519Part reports whether ct_X (the last 32
+// bytes of an X-Wing ciphertext), with the top bit of byte 31 masked, is one
+// of the seven low-order X25519 points of PROTOCOL.md §8.9.
+func XWingCiphertextHasLowOrderX25519Part(ciphertext []byte) bool {
+	if len(ciphertext) < 32 {
+		return false
+	}
+	var u [32]byte
+	copy(u[:], ciphertext[len(ciphertext)-32:])
+	u[31] &= 0x7f
+	low := false
+	for _, p := range xwingLowOrderX25519 {
+		if subtle.ConstantTimeCompare(u[:], p[:]) == 1 {
+			low = true
+		}
+	}
+	return low
+}
+
 // Decapsulate recovers the shared secret from a 1120-byte ciphertext.
 //
 // ML-KEM never fails for a well-formed ciphertext (implicit rejection returns a
-// pseudorandom secret). The X25519 half can: Go's crypto/ecdh refuses a
-// low-order ct_X whose output is all zero. The draft would carry on with zeros;
-// this port refuses with `decapsulation_failed` (shared resolution 10), which
-// changes no honest outcome — a zero ss_X only ever comes from a forged ct_X.
+// pseudorandom secret). The X25519 half can: PROTOCOL.md §8.9 requires a
+// ct_X that is one of the seven low-order points to be refused with
+// decapsulation_failed, by an explicit check BEFORE decapsulating, whatever
+// the library does. (Go's crypto/ecdh refuses them too, as "low order point";
+// the explicit check does not rely on it.)
 func (k *XWingPrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	if len(ciphertext) != XWingCiphertextSize {
 		return nil, fail(ReasonInvalidKEMCiphertext, "an X-Wing ciphertext is 1120 bytes")
+	}
+	if XWingCiphertextHasLowOrderX25519Part(ciphertext) {
+		return nil, fail(ReasonDecapsulationFailed, "X-Wing ct_X is a low-order X25519 point")
 	}
 	ctM := ciphertext[:xwingMLKEMCiphertextSize]
 	ctX := ciphertext[xwingMLKEMCiphertextSize:]
@@ -215,11 +264,39 @@ func xwingCombiner(ssM, ssX, ctX, pkX []byte) []byte {
 	return h.Sum(nil)
 }
 
-// ValidateKEMPublicKey checks an X-Wing public key's length and that its
-// ML-KEM half decodes (`invalid_kem_public_key`).
+// mlkemQ is the ML-KEM modulus (FIPS 203).
+const mlkemQ = 3329
+
+// XWingPublicKeyPassesModulusCheck is the FIPS 203 encapsulation-key check on
+// an X-Wing public key's ML-KEM-768 half: every 12-bit little-endian
+// coefficient of the first 1152 bytes (t̂) is below q = 3329 (PROTOCOL.md
+// §3.6). False for a key of the wrong length.
+func XWingPublicKeyPassesModulusCheck(key []byte) bool {
+	if len(key) != XWingPublicKeySize {
+		return false
+	}
+	t := key[:1152]
+	for i := 0; i < len(t); i += 3 {
+		c0 := uint16(t[i]) | uint16(t[i+1]&0x0f)<<8
+		c1 := uint16(t[i+1]>>4) | uint16(t[i+2])<<4
+		if c0 >= mlkemQ || c1 >= mlkemQ {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateKEMPublicKey checks an X-Wing public key (`invalid_kem_public_key`):
+// its length, the explicit FIPS 203 modulus check of PROTOCOL.md §3.6
+// (whatever the library does), and that crypto/mlkem accepts the ML-KEM half.
+// It runs at decode of kem_public_key / responder_kem_public_key and before
+// every encapsulation.
 func ValidateKEMPublicKey(key []byte) error {
 	if len(key) != XWingPublicKeySize {
 		return fail(ReasonInvalidKEMPublicKey, "an X-Wing public key is 1216 bytes")
+	}
+	if !XWingPublicKeyPassesModulusCheck(key) {
+		return fail(ReasonInvalidKEMPublicKey, "an ML-KEM-768 coefficient of the X-Wing public key is not below 3329")
 	}
 	if _, err := mlkem.NewEncapsulationKey768(key[:xwingMLKEMPublicKeySize]); err != nil {
 		return failCause(ReasonInvalidKEMPublicKey, "X-Wing ML-KEM half does not decode", err)

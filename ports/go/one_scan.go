@@ -26,7 +26,7 @@ type OneScanInvite struct {
 }
 
 func (v *OneScanInvite) Validate() error {
-	if err := validateIdentifier(v.InitiatorDisplayName, "initiator_display_name", 256, Reason("invalid_display_name")); err != nil {
+	if err := validateDisplayName(v.InitiatorDisplayName, "initiator_display_name"); err != nil {
 		return err
 	}
 	if !isLowercaseHex(v.Capability, 32) {
@@ -46,7 +46,13 @@ func (v *OneScanInvite) Validate() error {
 	}
 	return nil
 }
+
+// CanonicalJSON encodes the invite. It is the sender's encoder, so it first
+// truncates InitiatorDisplayName in place to 256 UTF-8 bytes at a grapheme
+// cluster boundary (PROTOCOL.md §8.2): the invite the shower keeps is the one
+// it shows.
 func (v *OneScanInvite) CanonicalJSON() ([]byte, error) {
+	v.InitiatorDisplayName = TruncateDisplayName(v.InitiatorDisplayName)
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
@@ -103,7 +109,7 @@ type OneScanDeposit struct {
 }
 
 func (v *OneScanDeposit) Validate() error {
-	if err := validateIdentifier(v.ResponderDisplayName, "responder_display_name", 256, Reason("invalid_display_name")); err != nil {
+	if err := validateDisplayName(v.ResponderDisplayName, "responder_display_name"); err != nil {
 		return err
 	}
 	if err := validateIdentifier(v.SessionID, "session_id", 256, ReasonInvalidSessionID); err != nil {
@@ -126,7 +132,11 @@ func (v *OneScanDeposit) Validate() error {
 	}
 	return ValidatePQSigningPublicKey(v.ResponderPQSigningPublicKey)
 }
+
+// CanonicalJSON encodes the deposit, first truncating ResponderDisplayName in
+// place to 256 UTF-8 bytes at a grapheme cluster boundary (PROTOCOL.md §8.2).
 func (v *OneScanDeposit) CanonicalJSON() ([]byte, error) {
+	v.ResponderDisplayName = TruncateDisplayName(v.ResponderDisplayName)
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
@@ -368,7 +378,7 @@ func DecodeOneScanQR(text string) (*OneScanInvite, []byte, error) {
 }
 func CheckOneScanFreshness(expiresAt, now time.Time) error {
 	if now.After(expiresAt) {
-		return fail(Reason("expired"), "invite expired")
+		return fail(ReasonExpired, "invite expired")
 	}
 	return nil
 }
@@ -511,22 +521,21 @@ func (v *OneScanFirstContactMessage) OpenFirstContact(myAgreementPrivate []byte,
 }
 
 // OpenCommitted is the SCANNER opening the first shower message it sees (a
-// receipt, a confirm or a decline). The sender MUST be the QR's initiator_did;
-// the QR's agreement key is used (the wrapper's copy is ignored); and SHA-256
-// of the wrapper's ML-DSA-65 key MUST equal the QR's commitment, checked BEFORE
-// any signature work (pq_signing_key_commitment_mismatch). On success the
+// receipt, a confirm or a decline), in the order of TRANSPORT.md §13.10.3:
+// (1) SHA-256 of the wrapper's ML-DSA-65 key MUST equal the QR's commitment
+// (pq_signing_key_commitment_mismatch); (2) the wrapper's agreement key MUST
+// equal the QR's initiator_agreement_public_key (sender_agreement_key_mismatch)
+// — cross-checked, never trusted and never ignored; both BEFORE any signature
+// work; (3) the composite signature under the QR's initiator_did and the
+// envelope's own checks, opened with the QR's agreement key. On success the
 // returned key is the one to pin: every later shower message goes through
-// OpenPinned with it.
+// OpenPinned with it. Then decode, and run CheckBinding before the tag.
 func (v *OneScanFirstContactMessage) OpenCommitted(myAgreementPrivate []byte, mid, recipientDID string, invite *OneScanInvite) (plaintext, pinnedPQSigningPublicKey []byte, err error) {
 	if !bytesEqualConstantTime(PQSigningKeyCommitment(v.SenderPQSigningPublicKey), invite.InitiatorPQSigningKeyCommitment) {
 		return nil, nil, fail(ReasonPQSigningKeyCommitmentMismatch, "the shower's ML-DSA-65 key does not match the QR's commitment")
 	}
-	sender, err := v.claimedSender()
-	if err != nil {
-		return nil, nil, err
-	}
-	if !DIDKeyEquals(sender, invite.InitiatorDID) {
-		return nil, nil, fail(ReasonSenderMismatch, "the message is not from the QR's initiator")
+	if !bytesEqualConstantTime(v.SenderAgreementPublicKey, invite.InitiatorAgreementPublicKey) {
+		return nil, nil, fail(ReasonSenderAgreementKeyMismatch, "the wrapper's agreement key is not the QR's")
 	}
 	pt, err := v.open(myAgreementPrivate, mid, recipientDID, invite.InitiatorDID, invite.InitiatorAgreementPublicKey, v.SenderPQSigningPublicKey)
 	if err != nil {
@@ -537,29 +546,29 @@ func (v *OneScanFirstContactMessage) OpenCommitted(myAgreementPrivate []byte, mi
 
 // OpenPinned opens a one-scan message from a peer whose keys are already
 // pinned: the scanner's later shower messages, or a decline to the shower from
-// the scanner whose deposit it locked. A wrapper carrying a different ML-DSA-65
-// key is pinned_pq_signing_key_mismatch; the agreement key used is the pinned
-// one, never the wrapper's.
+// the scanner whose deposit it locked. (1) A wrapper carrying a different
+// ML-DSA-65 key is pinned_pq_signing_key_mismatch; (2) a wrapper agreement key
+// that is not the pinned one is sender_agreement_key_mismatch; both before the
+// signature. The envelope is opened with the pinned key, never the wrapper's.
 func (v *OneScanFirstContactMessage) OpenPinned(myAgreementPrivate []byte, mid, recipientDID, senderDID string, senderAgreementPublicKey, senderPQSigningPublicKey []byte) ([]byte, error) {
 	if !bytesEqualConstantTime(v.SenderPQSigningPublicKey, senderPQSigningPublicKey) {
 		return nil, fail(ReasonPinnedPQSigningKeyMismatch, "the wrapper's ML-DSA-65 key is not the pinned one")
 	}
-	sender, err := v.claimedSender()
-	if err != nil {
-		return nil, err
-	}
-	if !DIDKeyEquals(sender, senderDID) {
-		return nil, fail(ReasonSenderMismatch, "the message is not from the pinned peer")
+	if !bytesEqualConstantTime(v.SenderAgreementPublicKey, senderAgreementPublicKey) {
+		return nil, fail(ReasonSenderAgreementKeyMismatch, "the wrapper's agreement key is not the pinned one")
 	}
 	return v.open(myAgreementPrivate, mid, recipientDID, senderDID, senderAgreementPublicKey, senderPQSigningPublicKey)
 }
 
-// OpenOneScanDeposit is the shower's full deposit receive: OpenFirstContact,
-// decode, then the cross-checks — responder_did is the envelope's signer,
-// responder_agreement_public_key is the wrapper's (the agreement key is taken
-// from the SIGNED deposit, never from the wrapper alone), and
-// responder_pq_signing_public_key equals the wrapper's ML-DSA-65 key
-// (pinned_pq_signing_key_mismatch, shared resolution 14).
+// OpenOneScanDeposit is the shower's deposit receive: OpenFirstContact (the
+// composite signature and the envelope's checks), decode, then step 4 of
+// TRANSPORT.md §13.10.3 against the wrapper, in order: the signed deposit's
+// responder_agreement_public_key equals the wrapper's
+// (sender_agreement_key_mismatch; successful decryption is not that
+// comparison), responder_did is the envelope's signer
+// (responder_did_mismatch), and responder_pq_signing_public_key equals the
+// wrapper's ML-DSA-65 key (pinned_pq_signing_key_mismatch). Then run
+// CheckBinding (session_mismatch, qr_payload_hash_mismatch) before the tag.
 func OpenOneScanDeposit(msg *OneScanFirstContactMessage, showerAgreementPrivate []byte, mid, showerDID string) (*OneScanDeposit, error) {
 	pt, sender, err := msg.OpenFirstContact(showerAgreementPrivate, mid, showerDID)
 	if err != nil {
@@ -569,16 +578,55 @@ func OpenOneScanDeposit(msg *OneScanFirstContactMessage, showerAgreementPrivate 
 	if err != nil {
 		return nil, err
 	}
-	if !DIDKeyEquals(d.ResponderDID, sender) {
-		return nil, fail(ReasonSenderMismatch, "responder_did is not the envelope's signer")
-	}
 	if !bytesEqualConstantTime(d.ResponderAgreementPublicKey, msg.SenderAgreementPublicKey) {
-		return nil, fail(ReasonSenderMismatch, "the wrapper's agreement key is not the deposit's")
+		return nil, fail(ReasonSenderAgreementKeyMismatch, "the wrapper's agreement key is not the deposit's")
+	}
+	if !DIDKeyEquals(d.ResponderDID, sender) {
+		return nil, fail(ReasonResponderDIDMismatch, "responder_did is not the envelope's signer")
 	}
 	if !bytesEqualConstantTime(d.ResponderPQSigningPublicKey, msg.SenderPQSigningPublicKey) {
 		return nil, fail(ReasonPinnedPQSigningKeyMismatch, "the wrapper's ML-DSA-65 key is not the deposit's")
 	}
 	return d, nil
+}
+
+// CheckBinding is the shower's session and hash gate for an opened deposit
+// (TRANSPORT.md §13.10.3), run BEFORE the .oneScanDeposit tag: session_id
+// equals the invite's (session_mismatch), then qr_payload_hash equals the hash
+// of the QR the shower displayed (qr_payload_hash_mismatch).
+func (v *OneScanDeposit) CheckBinding(invite *OneScanInvite, qrPayloadHash string) error {
+	return checkOneScanBinding(v.SessionID, invite.SessionID, v.QRPayloadHash, qrPayloadHash, ReasonQRPayloadHashMismatch)
+}
+
+// CheckBinding is the scanner's gate for an opened receipt, run BEFORE the
+// tag: session_id equals the invite's (session_mismatch), then
+// accepted_deposit_hash equals the deposit_binding_hash of the deposit it
+// sent (deposit_hash_mismatch).
+func (v *OneScanLockReceipt) CheckBinding(invite *OneScanInvite, depositBindingHash string) error {
+	return checkOneScanBinding(v.SessionID, invite.SessionID, v.AcceptedDepositHash, depositBindingHash, ReasonDepositHashMismatch)
+}
+
+// CheckBinding is the scanner's gate for an opened confirm, run BEFORE the
+// decapsulation and the claim tag (session_mismatch, deposit_hash_mismatch).
+func (v *OneScanConfirm) CheckBinding(invite *OneScanInvite, depositBindingHash string) error {
+	return checkOneScanBinding(v.SessionID, invite.SessionID, v.DepositHash, depositBindingHash, ReasonDepositHashMismatch)
+}
+
+// CheckBinding is either side's gate for an opened decline, against the
+// deposit it holds, run BEFORE the tag (session_mismatch,
+// deposit_hash_mismatch).
+func (v *OneScanDecline) CheckBinding(invite *OneScanInvite, depositBindingHash string) error {
+	return checkOneScanBinding(v.SessionID, invite.SessionID, v.DeclinedDepositHash, depositBindingHash, ReasonDepositHashMismatch)
+}
+
+func checkOneScanBinding(sessionID, wantSessionID, hash, wantHash string, hashReason Reason) error {
+	if sessionID != wantSessionID {
+		return fail(ReasonSessionMismatch, "the message answers another session")
+	}
+	if !bytesEqualConstantTime([]byte(hash), []byte(wantHash)) {
+		return fail(hashReason, "the binding hash is not the one this device holds")
+	}
+	return nil
 }
 
 // SealOneScanFirstContact seals plaintext under the X25519 bootstrap key,

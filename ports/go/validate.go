@@ -6,11 +6,14 @@ import "unicode/utf8"
 // "Unicode scalars" means code points, which is what Go's runes are. All caps
 // are inclusive.
 const (
-	MaxDisplayNameScalars = 256
-	MaxSessionIDScalars   = 256
-	MaxTitleScalars       = 200
-	MaxLocationScalars    = 500
-	MaxNoteScalars        = 2000
+	// MaxDisplayNameUTF8Bytes caps display_name in UTF-8 BYTES, not scalars
+	// (PROTOCOL.md §8.2, wire 0.2): receivers refuse a longer one as
+	// invalid_display_name; senders truncate (TruncateDisplayName).
+	MaxDisplayNameUTF8Bytes = 256
+	MaxSessionIDScalars     = 256
+	MaxTitleScalars         = 200
+	MaxLocationScalars      = 500
+	MaxNoteScalars          = 2000
 	// MaxAskTextScalars and MaxTellTextScalars are MESSAGES.md §9.8's two
 	// free-form text caps, and they are DELIBERATELY NOT THE SAME NUMBER: a
 	// question is a question, an answer can legitimately carry the
@@ -148,6 +151,22 @@ func validateIdentifier(value, field string, maxScalars int, r Reason) error {
 	}
 	if utf8.RuneCountInString(value) > maxScalars {
 		return fail(r, field+" is over its scalar cap")
+	}
+	return nil
+}
+
+// validateDisplayName is the receiver's display_name rule (PROTOCOL.md §8.2):
+// non-empty after the trim, no control or bidi character, at most 256 UTF-8
+// BYTES. Every failure is invalid_display_name (§8.11), the byte cap included.
+func validateDisplayName(value, field string) error {
+	if isBlankAfterTrim(value) {
+		return fail(ReasonInvalidDisplayName, field+" is empty after trimming")
+	}
+	if hasDisallowedControl(value) {
+		return fail(ReasonInvalidDisplayName, field+" contains a control or bidi character")
+	}
+	if len(value) > MaxDisplayNameUTF8Bytes {
+		return fail(ReasonInvalidDisplayName, field+" is over 256 UTF-8 bytes")
 	}
 	return nil
 }

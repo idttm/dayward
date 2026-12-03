@@ -132,11 +132,11 @@ func TestFreshnessBoundariesAreInclusive(t *testing.T) {
 		t.Fatalf("exactly at the future tolerance must pass: %v", err)
 	}
 	err := dayward.CheckFreshness(at(-dayward.DefaultMaxAge-time.Second), now, dayward.DefaultMaxAge, dayward.DefaultFutureTolerance)
-	if !errors.Is(err, dayward.ErrLinkExpired) {
+	if !errors.Is(err, dayward.ErrExpired) {
 		t.Fatalf("want expired, got %v", err)
 	}
 	err = dayward.CheckFreshness(at(dayward.DefaultFutureTolerance+time.Second), now, dayward.DefaultMaxAge, dayward.DefaultFutureTolerance)
-	if !errors.Is(err, dayward.ErrLinkFromFuture) {
+	if !errors.Is(err, dayward.ErrSentInFuture) {
 		t.Fatalf("want from-future, got %v", err)
 	}
 }
