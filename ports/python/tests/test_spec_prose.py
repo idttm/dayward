@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from dayward.envelope import HKDF_SALT, envelope_aad
+from dayward.envelope import BOOTSTRAP_HKDF_SALT, HKDF_SALT, envelope_aad
 from dayward.key_confirmation import (
     HKDF_INFO_LABEL,
     ConfirmationLeg,
@@ -104,6 +104,8 @@ def test_hkdf_info_prefix_and_salts() -> None:
     """§8.5.2: ``info`` begins ``00 00 00 09 'rdv-kc-v1'``; the two salts differ."""
     info = length_prefixed(HKDF_INFO_LABEL, b"session-kc-1")
     assert info[:13] == bytes.fromhex("00000009") + b"rdv-kc-v1"
-    assert HKDF_SALT == b"rendezvous-v1"
-    assert len(HKDF_SALT) == 13
+    assert BOOTSTRAP_HKDF_SALT == b"rendezvous-v1"
+    assert len(BOOTSTRAP_HKDF_SALT) == 13
+    # Wire 0.2: every PairSecret-keyed derivation uses its own salt.
+    assert HKDF_SALT == b"dayward-v2"
     assert len(b"rendezvous-connect-confirm-v1") == 29

@@ -50,7 +50,7 @@ UUID = "6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60"
 HEADER = {
     "context_id": "c",
     "message_id": "m",
-    "protocol_version": "0.1",
+    "protocol_version": "0.2",
     "sent_at": "2026-08-02T12:34:56Z",
 }
 
@@ -63,7 +63,9 @@ def test_no_check_accepts_a_trailing_newline() -> None:
     with pytest.raises(LinkError):
         build_invite_link(context_id="abc\n", payload=b"{}")
     with pytest.raises(LinkError):
-        build_connect_link(kind=LinkKind.CONNECT_REQUEST, session_id=UUID + "\n", payload=b"{}")
+        build_connect_link(
+            kind=LinkKind.CONNECT_REQUEST, session_id=UUID + "\n", compact_jws="e30.e30.AA"
+        )
     for segment in ("abc\n", "abc%0A"):
         with pytest.raises(LinkError):
             parse_link(f"https://{LINK_HOST}/i/{segment}#p=e30")
@@ -150,9 +152,11 @@ def test_unpair_notice_pair_id_must_be_a_string() -> None:
         )
 
 
-def test_an_unknown_protocol_version_has_the_shared_reason_string() -> None:
+@pytest.mark.parametrize("version", ["0.1", "0.3"])
+def test_an_unknown_protocol_version_has_the_shared_reason_string(version: str) -> None:
+    # Wire 0.2 refuses the retired 0.1 as firmly as a future version.
     document = {
-        "header": {**HEADER, "protocol_version": "0.2"},
+        "header": {**HEADER, "protocol_version": version},
         "intent": "thread.message.v1",
         "body_type": "tell",
         "body": {"text": "x"},
@@ -458,28 +462,32 @@ def test_years_below_1000_are_zero_padded() -> None:
 
 
 def test_first_contact_wrapper_key_is_not_authenticated() -> None:
-    """``u`` and its inverse mod p give one shared secret: the wrapper key proves nothing."""
+    """``u`` and its inverse mod p give one shared secret: the wrapper key proves nothing.
+
+    That is why the shower must compare the wrapper's keys with the signed deposit.
+    """
     from dayward import OneScanFirstContactMessage, derive_pair_id
 
     alice, bob = Identity.generate(), Identity.generate()
-    pair_id = derive_pair_id(alice.did, bob.did)
+    mid = derive_pair_id(alice.did, bob.did)
     message = OneScanFirstContactMessage.seal(
         b"deposit",
-        signing_private_key=alice.signing_key,
-        sender_agreement_private_key=alice.agreement_private_bytes,
+        sender=alice,
         recipient_agreement_public_key=bob.agreement_public_key,
         recipient_did=bob.did,
-        pair_id=pair_id,
+        mid=mid,
     )
     prime = 2**255 - 19
     u = int.from_bytes(message.sender_agreement_public_key, "little")
     substituted = OneScanFirstContactMessage(
-        pow(u, -1, prime).to_bytes(32, "little"), message.envelope
+        pow(u, -1, prime).to_bytes(32, "little"),
+        message.envelope,
+        message.sender_pq_signing_public_key,
     )
     assert substituted.sender_agreement_public_key != message.sender_agreement_public_key
-    plaintext, sender = substituted.open(
+    plaintext, sender = substituted.open_first_contact(
         recipient_agreement_private_key=bob.agreement_private_bytes,
-        pair_id=pair_id,
+        mid=mid,
         expected_recipient_did=bob.did,
     )
     assert (plaintext, sender) == (b"deposit", alice.did)
