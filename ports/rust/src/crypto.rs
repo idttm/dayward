@@ -116,30 +116,35 @@ pub fn pair_id(a: &str, b: &str) -> Result<String> {
     Ok(sha256_hex(format!("{a}|{b}").as_bytes()))
 }
 /// Secrets are independently generated per relationship, zeroized on drop, and never debug-printed.
+/// Wire 0.2: besides the Ed25519 signing seed and the X25519 agreement secret, an identity holds
+/// the 32-byte ML-DSA-65 seed ξ and the 32-byte X-Wing decapsulation seed (PROTOCOL.md §3.6).
 pub struct PairIdentity {
     signing_seed: Zeroizing<[u8; 32]>,
     agreement_secret: Zeroizing<[u8; 32]>,
+    pq_signing_seed: Zeroizing<[u8; 32]>,
+    kem_seed: Zeroizing<[u8; 32]>,
 }
 impl PairIdentity {
     pub fn generate() -> Result<Self> {
-        let mut signing_seed = Zeroizing::new([0u8; 32]);
-        let mut agreement_secret = Zeroizing::new([0u8; 32]);
-        OsRng
-            .try_fill_bytes(signing_seed.as_mut())
-            .map_err(|_| err("randomness_unavailable"))?;
-        OsRng
-            .try_fill_bytes(agreement_secret.as_mut())
-            .map_err(|_| err("randomness_unavailable"))?;
-        Ok(Self {
-            signing_seed,
-            agreement_secret,
-        })
+        Ok(Self::from_secrets(
+            crate::pq::random()?,
+            crate::pq::random()?,
+            crate::pq::random()?,
+            crate::pq::random()?,
+        ))
     }
     /// Import an existing persisted pair identity, not a global cross-contact identity.
-    pub fn from_secrets(signing_seed: [u8; 32], agreement_secret: [u8; 32]) -> Self {
+    pub fn from_secrets(
+        signing_seed: [u8; 32],
+        agreement_secret: [u8; 32],
+        pq_signing_seed: [u8; 32],
+        kem_seed: [u8; 32],
+    ) -> Self {
         Self {
             signing_seed: Zeroizing::new(signing_seed),
             agreement_secret: Zeroizing::new(agreement_secret),
+            pq_signing_seed: Zeroizing::new(pq_signing_seed),
+            kem_seed: Zeroizing::new(kem_seed),
         }
     }
     pub fn signing_public(&self) -> [u8; 32] {
@@ -150,6 +155,18 @@ impl PairIdentity {
     pub fn agreement_public(&self) -> [u8; 32] {
         agreement_public(&self.agreement_secret)
     }
+    /// The 1952-byte ML-DSA-65 public key, advertised only in composite-signed messages.
+    pub fn pq_signing_public(&self) -> Vec<u8> {
+        crate::pq::mldsa65_public_key(&self.pq_signing_seed)
+    }
+    /// SHA-256 of [`Self::pq_signing_public`]: what leg 1 and the one-scan QR carry.
+    pub fn pq_signing_key_commitment(&self) -> [u8; 32] {
+        Sha256::digest(self.pq_signing_public()).into()
+    }
+    /// The 1216-byte X-Wing public key (the RESPONDER's advertises it; §8.9).
+    pub fn kem_public(&self) -> Vec<u8> {
+        crate::pq::xwing_public_key(&self.kem_seed)
+    }
     pub fn did(&self) -> Result<String> {
         did_encode(&self.signing_public())
     }
@@ -158,6 +175,16 @@ impl PairIdentity {
     }
     pub fn agreement_secret(&self) -> &[u8; 32] {
         &self.agreement_secret
+    }
+    pub fn pq_signing_secret(&self) -> &[u8; 32] {
+        &self.pq_signing_seed
+    }
+    pub fn kem_secret(&self) -> &[u8; 32] {
+        &self.kem_seed
+    }
+    /// Decapsulate a ciphertext sent to [`Self::kem_public`].
+    pub fn decapsulate(&self, ciphertext: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+        crate::pq::xwing_decapsulate(&self.kem_seed, ciphertext)
     }
 }
 pub fn agreement_public(private: &[u8; 32]) -> [u8; 32] {
@@ -184,18 +211,51 @@ pub enum Purpose {
     ConnectRequest,
     ConnectAccept,
     ConnectAck,
+    ConnectAcceptCarrier,
+    ConnectAckCarrier,
 }
 impl Purpose {
+    /// The seven pinned protected headers (PROTOCOL.md §5.2), compared as bytes.
     pub fn header(self) -> &'static [u8] {
         match self {
-            Self::Envelope => br#"{"alg":"EdDSA","typ":"rdv-env+jws"}"#,
-            Self::Mandate => br#"{"alg":"EdDSA","typ":"rdv-mnd+jws"}"#,
-            Self::ConnectRequest => br#"{"alg":"EdDSA","typ":"rdv-connect-req+jws"}"#,
-            Self::ConnectAccept => br#"{"alg":"EdDSA","typ":"rdv-connect-acc+jws"}"#,
-            Self::ConnectAck => br#"{"alg":"EdDSA","typ":"rdv-connect-ack+jws"}"#,
+            Self::Envelope => br#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-env+jws"}"#,
+            Self::Mandate => br#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-mnd+jws"}"#,
+            Self::ConnectRequest => br#"{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}"#,
+            Self::ConnectAccept => br#"{"alg":"EdDSA","typ":"rdv-connect-acc-v2+jws"}"#,
+            Self::ConnectAck => br#"{"alg":"EdDSA","typ":"rdv-connect-ack-v2+jws"}"#,
+            Self::ConnectAcceptCarrier => {
+                br#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-acc-pq+jws"}"#
+            }
+            Self::ConnectAckCarrier => {
+                br#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-ack-pq+jws"}"#
+            }
+        }
+    }
+    /// Composite `DW-MLDSA65-Ed25519-v1`; false only for the three classical connect LINK legs.
+    pub fn is_composite(self) -> bool {
+        !matches!(
+            self,
+            Self::ConnectRequest | Self::ConnectAccept | Self::ConnectAck
+        )
+    }
+    /// The exact decoded signature length this purpose accepts.
+    pub fn signature_length(self) -> usize {
+        if self.is_composite() {
+            crate::pq::COMPOSITE_SIGNATURE_BYTES
+        } else {
+            64
         }
     }
 }
+/// The five exact Dayward 0.6 header literals, refused as `legacy_protocol` BEFORE the
+/// purpose check so an app can say "the other phone must update" (PROTOCOL.md §5.2).
+pub const LEGACY_HEADERS: [&[u8]; 5] = [
+    br#"{"alg":"EdDSA","typ":"rdv-env+jws"}"#,
+    br#"{"alg":"EdDSA","typ":"rdv-mnd+jws"}"#,
+    br#"{"alg":"EdDSA","typ":"rdv-connect-req+jws"}"#,
+    br#"{"alg":"EdDSA","typ":"rdv-connect-acc+jws"}"#,
+    br#"{"alg":"EdDSA","typ":"rdv-connect-ack+jws"}"#,
+];
 // Hard allocation bound independent of how this primitive is reached. Link/relay layers apply tighter caps.
 const MAX_JWS: usize = 2 * 1024 * 1024;
 fn parts(compact: &str) -> Result<[&str; 3]> {
@@ -217,20 +277,42 @@ fn parts(compact: &str) -> Result<[&str; 3]> {
     Ok(p)
 }
 /// Header authentication-domain gate; MUST precede decoding a connect payload to discover its key.
+/// Order: shape, legacy header (`legacy_protocol`), pinned header (`invalid_header`), canonical
+/// base64url of every segment, then the exact signature length (`invalid_signature_length`).
 pub fn jws_payload_for_purpose(purpose: Purpose, compact: &str) -> Result<Vec<u8>> {
     let p = parts(compact)?;
-    if b64url_decode(p[0])? != purpose.header() {
+    let header = b64url_decode(p[0])?;
+    if LEGACY_HEADERS.contains(&header.as_slice()) {
+        return Err(err("legacy_protocol"));
+    }
+    if header != purpose.header() {
         return Err(err("invalid_header"));
     }
     // Validate all compact segments, including canonical spelling, before exposing payload bytes.
     let payload = b64url_decode(p[1])?;
     let signature = b64url_decode(p[2])?;
-    if signature.len() != 64 {
+    if signature.len() != purpose.signature_length() {
         return Err(err("invalid_signature_length"));
     }
     Ok(payload)
 }
-pub fn jws_sign(purpose: Purpose, payload: &[u8], seed: &[u8; 32]) -> Result<String> {
+/// Sign under `purpose` with the identity's keys: Ed25519 for the three link legs, the
+/// composite `DW-MLDSA65-Ed25519-v1` (ML-DSA-65 ‖ Ed25519 over `M'`) for every other purpose.
+pub fn jws_sign(purpose: Purpose, payload: &[u8], identity: &PairIdentity) -> Result<String> {
+    jws_sign_with_seeds(
+        purpose,
+        payload,
+        identity.signing_secret(),
+        Some(identity.pq_signing_secret()),
+    )
+}
+/// [`jws_sign`] from raw seeds. A composite purpose requires the ML-DSA-65 seed.
+pub fn jws_sign_with_seeds(
+    purpose: Purpose,
+    payload: &[u8],
+    ed25519_seed: &[u8; 32],
+    mldsa_seed: Option<&[u8; 32]>,
+) -> Result<String> {
     if payload.is_empty() || payload.len() > 1024 * 1024 {
         return Err(err("payload_too_large"));
     }
@@ -239,23 +321,46 @@ pub fn jws_sign(purpose: Purpose, payload: &[u8], seed: &[u8; 32]) -> Result<Str
         b64url_encode(purpose.header()),
         b64url_encode(payload)
     );
-    let signature = SigningKey::from_bytes(seed).sign(input.as_bytes());
-    Ok(format!("{input}.{}", b64url_encode(&signature.to_bytes())))
+    let signature = if purpose.is_composite() {
+        let mldsa = mldsa_seed.ok_or_else(|| err("missing_pq_signing_key"))?;
+        crate::pq::composite_sign(ed25519_seed, mldsa, input.as_bytes())?
+    } else {
+        SigningKey::from_bytes(ed25519_seed)
+            .sign(input.as_bytes())
+            .to_bytes()
+            .to_vec()
+    };
+    Ok(format!("{input}.{}", b64url_encode(&signature)))
 }
-pub fn jws_verify(purpose: Purpose, compact: &str, public: &[u8]) -> Result<Vec<u8>> {
+/// Verify under `purpose`. `public` is the DID's Ed25519 key; `pq_public` is the PINNED (or
+/// carrier-proven) ML-DSA-65 key and is required for a composite purpose. Both halves must verify.
+pub fn jws_verify(
+    purpose: Purpose,
+    compact: &str,
+    public: &[u8],
+    pq_public: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     let payload = jws_payload_for_purpose(purpose, compact)?;
     let p = parts(compact)?;
-    let signature = Signature::from_slice(&b64url_decode(p[2])?)
-        .map_err(|_| err("invalid_signature_length"))?;
+    let signature = b64url_decode(p[2])?;
     let public = validate_signing_key(public)?;
-    let verifying = VerifyingKey::from_bytes(&public).map_err(|_| err("invalid_public_key"))?;
-    // Strict verification also refuses weak R points and scalar malleability.
-    verifying
-        .verify_strict(format!("{}.{}", p[0], p[1]).as_bytes(), &signature)
-        .map_err(|_| err("signature_verification_failed"))?;
+    let input = format!("{}.{}", p[0], p[1]);
+    if purpose.is_composite() {
+        let pq = pq_public.ok_or_else(|| err("missing_pq_signing_key"))?;
+        crate::pq::composite_verify(&public, pq, input.as_bytes(), &signature)?;
+    } else {
+        let signature =
+            Signature::from_slice(&signature).map_err(|_| err("invalid_signature_length"))?;
+        let verifying = VerifyingKey::from_bytes(&public).map_err(|_| err("invalid_public_key"))?;
+        // Strict verification also refuses weak R points and scalar malleability.
+        verifying
+            .verify_strict(input.as_bytes(), &signature)
+            .map_err(|_| err("signature_verification_failed"))?;
+    }
     Ok(payload)
 }
-/// Verifies a connect proof of possession. Payload shape/freshness/session gates remain caller obligations.
+/// Verifies a classical connect LINK leg's proof of possession (the DID in the payload signs).
+/// Payload shape/freshness/session gates remain caller obligations.
 pub fn verify_connect(purpose: Purpose, compact: &str) -> Result<Value> {
     if !matches!(
         purpose,
@@ -270,7 +375,7 @@ pub fn verify_connect(purpose: Purpose, compact: &str) -> Result<Value> {
         .and_then(Value::as_str)
         .ok_or_else(|| err("invalid_signing_did"))?;
     let public = did_decode(did)?;
-    jws_verify(purpose, compact, &public)?;
+    jws_verify(purpose, compact, &public, None)?;
     Ok(value)
 }
 pub fn lp32(fields: &[&[u8]]) -> Result<Vec<u8>> {
@@ -282,7 +387,14 @@ pub fn lp32(fields: &[&[u8]]) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
-pub fn envelope_key(private: &[u8; 32], peer: &[u8], pair: &str) -> Result<Zeroizing<[u8; 32]>> {
+/// The X25519 BOOTSTRAP envelope key (PROTOCOL.md §7.2): HKDF-SHA256(X25519, salt
+/// "rendezvous-v1", info pairId). Wire 0.2 uses it ONLY for one-scan first contact, before a
+/// pair secret exists; an active pair uses [`crate::pq::PairSecret::envelope_key`].
+pub fn bootstrap_envelope_key(
+    private: &[u8; 32],
+    peer: &[u8],
+    pair: &str,
+) -> Result<Zeroizing<[u8; 32]>> {
     let shared = shared_secret(private, peer)?;
     let mut out = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(Some(b"rendezvous-v1"), shared.as_ref())
@@ -290,46 +402,36 @@ pub fn envelope_key(private: &[u8; 32], peer: &[u8], pair: &str) -> Result<Zeroi
         .map_err(|_| err("key_derivation_failed"))?;
     Ok(out)
 }
-/// The fixed head of the mailbox address's HKDF info; the pairId follows it unframed.
-pub const MAILBOX_ADDRESS_INFO_PREFIX: &str = "dayward/mailbox-address/v1|";
-fn is_pair_id(s: &str) -> bool {
+pub(crate) fn is_pair_id(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-/// The secret long-term mailbox address of an active pair (TRANSPORT.md 13.11):
-/// lowercase hex of HKDF-SHA256(IKM: X25519(private, peer), salt: "rendezvous-v1",
-/// info: "dayward/mailbox-address/v1|" followed by the pairId, L: 32).
-///
-/// A pairId is a hash of the two public DIDs, so anyone who saw both can compute it and fill
-/// a mailbox addressed by it; this address also needs one of the two agreement private keys.
-/// It replaces the pairId only as an active pair's relay mailbox id (and any relay route keyed
-/// by it): the envelope, dedupe and consent keep the pairId, and the one-scan deposit mailbox
-/// keeps its own address. Both peers must use the same rule. `peer` must come from the
-/// verified relationship record. The pairId is checked first (`invalid_pair_id`); a peer key
-/// that yields an all-zero secret is `degenerate_agreement_key`.
-pub fn mailbox_address(private: &[u8; 32], peer: &[u8], pair: &str) -> Result<String> {
-    if !is_pair_id(pair) {
-        return Err(err("invalid_pair_id"));
-    }
-    let shared = shared_secret(private, peer)?;
-    mailbox_address_from_shared_secret(shared.as_ref(), pair)
+/// Where a symmetric key comes from: an envelope key or a key-confirmation key.
+#[derive(Clone, Copy)]
+pub enum KeySource<'a> {
+    /// An active pair (wire 0.2): the pair's hybrid secret.
+    PairSecret(&'a crate::pq::PairSecret),
+    /// Raw X25519: own private key and the peer's agreement key (from the verified record).
+    /// Envelopes: one-scan first contact only. Key confirmation: the `rdv-kc-v1` legs.
+    X25519 {
+        own_private: &'a [u8; 32],
+        peer_agreement: &'a [u8],
+    },
 }
-/// [`mailbox_address`] from an already-computed X25519 output, for the conformance vectors
-/// and for an X25519 that lives elsewhere. An empty or all-zero secret is refused.
-pub fn mailbox_address_from_shared_secret(shared: &[u8], pair: &str) -> Result<String> {
-    if !is_pair_id(pair) {
-        return Err(err("invalid_pair_id"));
+/// The envelope key source (an alias, for reading call sites).
+pub type EnvelopeKey<'a> = KeySource<'a>;
+impl KeySource<'_> {
+    /// The envelope key for `pair` (PROTOCOL.md §7.2).
+    pub fn derive(&self, pair: &str) -> Result<Zeroizing<[u8; 32]>> {
+        match self {
+            Self::PairSecret(secret) => secret.envelope_key(pair),
+            Self::X25519 {
+                own_private,
+                peer_agreement,
+            } => bootstrap_envelope_key(own_private, peer_agreement, pair),
+        }
     }
-    if shared.iter().fold(0u8, |a, b| a | b) == 0 {
-        return Err(err("degenerate_agreement_key"));
-    }
-    let info = [MAILBOX_ADDRESS_INFO_PREFIX, pair].concat();
-    let mut out = Zeroizing::new([0u8; 32]);
-    Hkdf::<Sha256>::new(Some(b"rendezvous-v1"), shared)
-        .expand(info.as_bytes(), out.as_mut())
-        .map_err(|_| err("key_derivation_failed"))?;
-    Ok(out.iter().map(|b| format!("{b:02x}")).collect())
 }
 pub fn envelope_aad(sender: &str, recipient: &str) -> Result<Vec<u8>> {
     lp32(&[sender.as_bytes(), recipient.as_bytes()])
@@ -382,8 +484,7 @@ impl SealedEnvelope {
     /// Low-level AEAD operation; this does NOT authenticate sender attribution. Prefer open_signed.
     pub fn open(
         &self,
-        private: &[u8; 32],
-        peer_agreement: &[u8],
+        key: EnvelopeKey<'_>,
         expected_pair: &str,
         expected_recipient: Option<&str>,
     ) -> Result<Vec<u8>> {
@@ -397,7 +498,8 @@ impl SealedEnvelope {
         if self.sealed.len() < 28 {
             return Err(err("aead_authentication_failed"));
         }
-        let key = envelope_key(private, peer_agreement, expected_pair)
+        let key = key
+            .derive(expected_pair)
             .map_err(|_| err("aead_authentication_failed"))?;
         ChaCha20Poly1305::new_from_slice(key.as_ref())
             .map_err(|_| err("aead_authentication_failed"))?
@@ -415,7 +517,7 @@ impl SealedEnvelope {
 pub fn seal_signed(
     identity: &PairIdentity,
     recipient_did: &str,
-    recipient_agreement: &[u8],
+    key: EnvelopeKey<'_>,
     pair: &str,
     plaintext: &[u8],
 ) -> Result<String> {
@@ -424,7 +526,7 @@ pub fn seal_signed(
     if plaintext.len() > 1024 * 1024 {
         return Err(err("payload_too_large"));
     }
-    let key = envelope_key(identity.agreement_secret(), recipient_agreement, pair)?;
+    let key = key.derive(pair)?;
     let aad = envelope_aad(&sender_did, recipient_did)?;
     let mut nonce = [0u8; 12];
     OsRng
@@ -449,27 +551,30 @@ pub fn seal_signed(
         pair_id: pair.into(),
         sealed,
     };
-    jws_sign(
-        Purpose::Envelope,
-        &envelope.canonical_json()?,
-        identity.signing_secret(),
-    )
+    jws_sign(Purpose::Envelope, &envelope.canonical_json()?, identity)
 }
-/// Signature and sender binding precede pair/recipient checking and ECDH. Recipient check is mandatory here.
+/// Signature and sender binding precede pair/recipient checking and key derivation. The
+/// composite signature verifies under the peer DID's Ed25519 key AND the peer's PINNED
+/// ML-DSA-65 key. Recipient check is mandatory here.
 pub fn open_signed(
     compact: &str,
     peer_signing: &[u8],
-    private: &[u8; 32],
-    peer_agreement: &[u8],
+    peer_pq_signing: &[u8],
+    key: EnvelopeKey<'_>,
     pair: &str,
     own_did: &str,
 ) -> Result<Vec<u8>> {
-    let payload = jws_verify(Purpose::Envelope, compact, peer_signing)?;
+    let payload = jws_verify(
+        Purpose::Envelope,
+        compact,
+        peer_signing,
+        Some(peer_pq_signing),
+    )?;
     let envelope = SealedEnvelope::from_json(&payload)?;
     if envelope.sender_did != did_encode(peer_signing)? {
         return Err(err("sender_mismatch"));
     }
-    envelope.open(private, peer_agreement, pair, Some(own_did))
+    envelope.open(key, pair, Some(own_did))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfirmationLeg {
@@ -493,6 +598,17 @@ impl ConfirmationLeg {
             Self::OneScanReceipt => "rdv-kc-oslockreceipt-v1",
         }
     }
+    /// Wire 0.2: leg 3 (`.ack`) and the one-scan claim key from the PairSecret; every other
+    /// leg runs before a pair secret exists and stays X25519-keyed (`rdv-kc-v1`, §8.5.2).
+    pub fn uses_pair_secret(self) -> bool {
+        matches!(self, Self::Ack | Self::OneScanClaim)
+    }
+    fn binding_reason(self) -> &'static str {
+        match self {
+            Self::Ack => "invalid_accept_hash",
+            _ => "invalid_request_hash",
+        }
+    }
 }
 fn valid_session(session: &str) -> bool {
     fn trim(c: char) -> bool {
@@ -502,6 +618,7 @@ fn valid_session(session: &str) -> bool {
         && !session.trim_matches(trim).is_empty()
         && !has_disallowed_control(session)
 }
+/// The X25519 `rdv-kc-v1` confirmation key (leg 2 and the one-scan bootstrap legs).
 pub fn confirmation_key(
     private: &[u8; 32],
     peer: &[u8],
@@ -516,6 +633,16 @@ pub fn confirmation_key(
         .expand(&lp32(&[b"rdv-kc-v1", session.as_bytes()])?, key.as_mut())
         .map_err(|_| err("key_derivation_failed"))?;
     Ok(key)
+}
+/// The PairSecret-keyed `dayward/kc/v2` confirmation key (leg 3 and the one-scan claim).
+pub fn pair_confirmation_key(
+    secret: &crate::pq::PairSecret,
+    session: &str,
+) -> Result<Zeroizing<[u8; 32]>> {
+    if !valid_session(session) {
+        return Err(err("invalid_session_id"));
+    }
+    secret.confirmation_key(session)
 }
 /// Role-keyed transcript. Populate your own slots from your local identity and the peer slots from verified persisted state.
 #[derive(Clone, Debug)]
@@ -533,13 +660,8 @@ impl Transcript {
         if !valid_session(&self.session_id) {
             return Err(err("invalid_session_id"));
         }
-        if self.binding_hash.len() != 64
-            || !self
-                .binding_hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(err("invalid_request_hash"));
+        if !is_pair_id(&self.binding_hash) {
+            return Err(err(self.leg.binding_reason()));
         }
         did_decode(&self.initiator_did)?;
         did_decode(&self.responder_did)?;
@@ -555,17 +677,36 @@ impl Transcript {
             &self.responder_agreement_key,
         ])
     }
-    pub fn tag(&self, private: &[u8; 32], peer: &[u8]) -> Result<[u8; 32]> {
+    /// The leg's confirmation key from the matching source; a leg is keyed one way, never both
+    /// (`leg_requires_pair_secret`, `leg_requires_agreement_keys`).
+    pub fn key(&self, source: KeySource<'_>) -> Result<Zeroizing<[u8; 32]>> {
+        match (self.leg.uses_pair_secret(), source) {
+            (true, KeySource::PairSecret(secret)) => {
+                pair_confirmation_key(secret, &self.session_id)
+            }
+            (
+                false,
+                KeySource::X25519 {
+                    own_private,
+                    peer_agreement,
+                },
+            ) => confirmation_key(own_private, peer_agreement, &self.session_id),
+            (true, _) => Err(err("leg_requires_pair_secret")),
+            (false, _) => Err(err("leg_requires_agreement_keys")),
+        }
+    }
+    pub fn tag(&self, source: KeySource<'_>) -> Result<[u8; 32]> {
         let transcript = self.bytes()?;
-        let key = confirmation_key(private, peer, &self.session_id)?;
+        let key = self.key(source)?;
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.as_ref())
             .map_err(|_| err("key_derivation_failed"))?;
         mac.update(&transcript);
         Ok(mac.finalize().into_bytes().into())
     }
-    pub fn verify(&self, private: &[u8; 32], peer: &[u8], tag: &[u8]) -> Result<()> {
+    /// Constant-time tag check (`tag_mismatch`).
+    pub fn verify(&self, source: KeySource<'_>, tag: &[u8]) -> Result<()> {
         let transcript = self.bytes()?;
-        let key = confirmation_key(private, peer, &self.session_id)?;
+        let key = self.key(source)?;
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.as_ref())
             .map_err(|_| err("key_derivation_failed"))?;
         mac.update(&transcript);

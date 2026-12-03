@@ -5,6 +5,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+/// The wire protocol version this build speaks (Dayward 0.7). `"0.1"` (Dayward 0.6) is refused.
+pub const PROTOCOL_VERSION: &str = "0.2";
 fn err(reason: &str) -> Error {
     Error(reason.into())
 }
@@ -63,6 +65,21 @@ fn bin(m: &mut Map<String, Value>, v: &Value, k: &str, length: Option<usize>) ->
         return Err(err("malformed_payload"));
     }
     put(m, k, &STANDARD.encode(&b));
+    Ok(b)
+}
+/// A required standard-base64 field of an exact decoded length; a missing or undecodable
+/// field is `malformed_payload`, a wrong length is `reason`.
+fn sized(
+    m: &mut Map<String, Value>,
+    v: &Value,
+    k: &str,
+    length: usize,
+    reason: &str,
+) -> Result<Vec<u8>> {
+    let b = bin(m, v, k, None)?;
+    if b.len() != length {
+        return Err(err(reason));
+    }
     Ok(b)
 }
 fn did(m: &mut Map<String, Value>, v: &Value, k: &str, reason: &str) -> Result<()> {
@@ -143,7 +160,7 @@ pub fn normalize(kind: &str, v: &Value) -> Result<Value> {
             // version may carry values of either that this build does not know
             // (MESSAGES.md §9.6). A bare header has no version rule.
             let header = normalize("message_header", required(v, "header")?)?;
-            if header["protocol_version"] != "0.1" {
+            if header["protocol_version"] != PROTOCOL_VERSION {
                 return Err(err("unsupported_protocol_version"));
             }
             let intent = string(v, "intent")?;
@@ -257,7 +274,16 @@ pub fn normalize(kind: &str, v: &Value) -> Result<Value> {
                     .map_err(|_| err("invalid_agreement_key"))?;
                 date(&mut m, v, "sent_at")?;
             }
-            if kind != "connect_request" {
+            if kind == "connect_request" {
+                // Leg 1 commits to the initiator's ML-DSA-65 key; it carries no PQ key itself.
+                sized(
+                    &mut m,
+                    v,
+                    "initiator_pq_signing_key_commitment",
+                    32,
+                    "invalid_pq_signing_key_commitment",
+                )?;
+            } else {
                 let k = if kind == "connect_accept" {
                     "request_hash"
                 } else {
@@ -269,6 +295,50 @@ pub fn normalize(kind: &str, v: &Value) -> Result<Value> {
                 }
                 put(&mut m, k, s);
                 bin(&mut m, v, "key_confirmation", Some(32))?;
+                sized(
+                    &mut m,
+                    v,
+                    "pq_carrier_capability",
+                    16,
+                    "invalid_pq_carrier_capability",
+                )?;
+                sized(&mut m, v, "pq_carrier_hash", 32, "invalid_pq_carrier_hash")?;
+            }
+        }
+        // The two composite-signed connect PQ carriers (PROTOCOL.md §8.10.1).
+        "connect_accept_carrier" | "connect_ack_carrier" => {
+            let s = string(v, "session_id")?;
+            validate_text(s, 256, true, "invalid_session_id")?;
+            put(&mut m, "session_id", s);
+            did(&mut m, v, "signing_did", "invalid_signing_did")?;
+            let k = if kind == "connect_accept_carrier" {
+                "request_hash"
+            } else {
+                "accept_hash"
+            };
+            let s = string(v, k)?;
+            if !hex(s, 64) {
+                return Err(err("invalid_binding_hash"));
+            }
+            put(&mut m, k, s);
+            sized(
+                &mut m,
+                v,
+                "pq_carrier_capability",
+                16,
+                "invalid_pq_carrier_capability",
+            )?;
+            sized(
+                &mut m,
+                v,
+                "pq_signing_public_key",
+                1952,
+                "invalid_pq_signing_key",
+            )?;
+            if kind == "connect_accept_carrier" {
+                sized(&mut m, v, "kem_public_key", 1216, "invalid_kem_public_key")?;
+            } else {
+                sized(&mut m, v, "kem_ciphertext", 1120, "invalid_kem_ciphertext")?;
             }
         }
         "sealed_envelope" => {

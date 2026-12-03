@@ -25,14 +25,14 @@ impl DurableStore for Store {
     }
 }
 fn invite(a: &PairIdentity) -> Invite {
-    Invite::from_value(&json!({"capability":"42424242424242424242424242424242","expires_at":"2026-08-10T09:05:00Z","initiator_agreement_public_key":STANDARD.encode(a.agreement_public()),"initiator_did":a.did().unwrap(),"initiator_display_name":"Alice","session_id":"one-scan-security"})).unwrap()
+    Invite::from_value(&json!({"capability":"42424242424242424242424242424242","expires_at":"2026-08-10T09:05:00Z","initiator_agreement_public_key":STANDARD.encode(a.agreement_public()),"initiator_did":a.did().unwrap(),"initiator_display_name":"Alice","initiator_pq_signing_key_commitment":STANDARD.encode(a.pq_signing_key_commitment()),"session_id":"one-scan-security"})).unwrap()
 }
 fn time() -> i64 {
     1786352400
 }
 fn setup() -> (Session, Session, Store, Store, Vec<u8>) {
-    let a = PairIdentity::from_secrets([1; 32], [2; 32]);
-    let b = PairIdentity::from_secrets([3; 32], [4; 32]);
+    let a = PairIdentity::from_secrets([1; 32], [2; 32], [101; 32], [102; 32]);
+    let b = PairIdentity::from_secrets([3; 32], [4; 32], [103; 32], [104; 32]);
     let i = invite(&a);
     let (mut sa, mut sb) = (Store::default(), Store::default());
     let a = Session::shower(i.clone(), a, time(), 300, &mut sa).unwrap();
@@ -63,8 +63,10 @@ fn receipt_before_code_and_durable_human_gate() {
     sb.0 = None;
     sb.0 = Some(SessionRecord::from_persisted_bytes(&persisted).unwrap());
     let restored = Session::resume(
-        invite(&PairIdentity::from_secrets([1; 32], [2; 32])),
-        PairIdentity::from_secrets([3; 32], [4; 32]),
+        invite(&PairIdentity::from_secrets(
+            [1; 32], [2; 32], [101; 32], [102; 32],
+        )),
+        PairIdentity::from_secrets([3; 32], [4; 32], [103; 32], [104; 32]),
         &mut sb,
     )
     .unwrap();
@@ -83,6 +85,138 @@ fn receipt_before_code_and_durable_human_gate() {
     let pa = a.activate(&mut sa, || Ok(vec![]), time).unwrap();
     let pb = b.activate(&mut sb, || Ok(vec![]), time).unwrap();
     assert_eq!(pa, pb);
+    // Wire 0.2: both hold the same PairSecret (shower encapsulated, scanner decapsulated) and
+    // each pinned the other's ML-DSA-65 key; traffic is sealed under the PairSecret.
+    let (alice, bob) = (
+        a.active_pair(&mut sa).unwrap(),
+        b.active_pair(&mut sb).unwrap(),
+    );
+    assert_eq!(alice.pair_secret(), bob.pair_secret());
+    assert_eq!(
+        alice.mailbox_address().unwrap(),
+        bob.mailbox_address().unwrap()
+    );
+    let (ida, idb) = identities();
+    assert_eq!(
+        alice.peer_pq_signing_key(),
+        idb.pq_signing_public().as_slice()
+    );
+    assert_eq!(
+        bob.peer_pq_signing_key(),
+        ida.pq_signing_public().as_slice()
+    );
+    let sealed = dayward::crypto::seal_signed(
+        &ida,
+        alice.peer_did(),
+        dayward::crypto::KeySource::PairSecret(alice.pair_secret()),
+        alice.pair_id(),
+        b"hello",
+    )
+    .unwrap();
+    assert_eq!(
+        dayward::crypto::open_signed(
+            &sealed,
+            &dayward::crypto::did_decode(bob.peer_did()).unwrap(),
+            bob.peer_pq_signing_key(),
+            dayward::crypto::KeySource::PairSecret(bob.pair_secret()),
+            bob.pair_id(),
+            bob.own_did(),
+        )
+        .unwrap(),
+        b"hello"
+    );
+}
+fn identities() -> (PairIdentity, PairIdentity) {
+    (
+        PairIdentity::from_secrets([1; 32], [2; 32], [101; 32], [102; 32]),
+        PairIdentity::from_secrets([3; 32], [4; 32], [103; 32], [104; 32]),
+    )
+}
+/// Replace the wrapper's unsigned ML-DSA-65 key, as a relay could.
+fn with_pq_key(wrapper: &[u8], key: &[u8]) -> Vec<u8> {
+    let mut v: serde_json::Value = serde_json::from_slice(wrapper).unwrap();
+    v["sender_pq_signing_public_key"] = json!(STANDARD.encode(key));
+    serde_json::to_vec(&v).unwrap()
+}
+#[test]
+fn qr_commitment_authenticates_the_shower_and_its_key_is_pinned() {
+    let (a, b, mut sa, mut sb, w) = setup();
+    let mallory = PairIdentity::from_secrets([9; 32], [10; 32], [109; 32], [110; 32]);
+    let mut receipt = String::new();
+    a.lock_deposit(&w, &mut sa, time, |j| {
+        receipt = j.into();
+        Ok(())
+    })
+    .unwrap();
+    // A shower message whose ML-DSA-65 key is not the one the QR committed to is refused
+    // before anything is verified or pinned.
+    let before = sb.0.clone();
+    let swapped = with_pq_key(receipt.as_bytes(), &mallory.pq_signing_public());
+    assert_eq!(
+        b.receive_reply(&swapped, ReplyKind::LockReceipt, &mut sb, time)
+            .unwrap_err()
+            .0,
+        "pq_signing_key_commitment_mismatch"
+    );
+    assert!(sb.0 == before);
+    b.receive_reply(&receipt, ReplyKind::LockReceipt, &mut sb, time)
+        .unwrap();
+    a.approve(&mut sa, time()).unwrap();
+    b.approve(&mut sb, time()).unwrap();
+    let confirm = a.confirmation(&mut sa, time()).unwrap();
+    // After the pin, a later message with any other key is refused as a pin mismatch.
+    let before = sb.0.clone();
+    let swapped = with_pq_key(confirm.as_bytes(), &mallory.pq_signing_public());
+    assert_eq!(
+        b.receive_reply(&swapped, ReplyKind::Confirm, &mut sb, time)
+            .unwrap_err()
+            .0,
+        "pinned_pq_signing_key_mismatch"
+    );
+    assert!(sb.0 == before);
+    b.receive_reply(&confirm, ReplyKind::Confirm, &mut sb, time)
+        .unwrap();
+    // The shower requires the wrapper key to be the deposit's signed responder key.
+    let (a2, _, mut sa2, _, w2) = setup();
+    let swapped = with_pq_key(&w2, &mallory.pq_signing_public());
+    assert!(a2
+        .lock_deposit(&swapped, &mut sa2, time, |_| Ok(()))
+        .is_err());
+    a2.lock_deposit(&w2, &mut sa2, time, |_| Ok(())).unwrap();
+}
+#[test]
+fn dayward_0_6_qr_is_legacy_and_canonical_invite_without_commitment_is_malformed() {
+    let (a, _) = identities();
+    let old = json!({"capability":"42424242424242424242424242424242","expires_at":"2026-08-10T09:05:00Z","initiator_agreement_public_key":STANDARD.encode(a.agreement_public()),"initiator_did":a.did().unwrap(),"initiator_display_name":"Alice","session_id":"one-scan-security"});
+    let bytes = serde_json::to_vec(&old).unwrap();
+    let qr = format!("rdv1p:{}", dayward::crypto::b64url_encode(&bytes));
+    assert_eq!(Invite::parse_qr(&qr).err().unwrap().0, "legacy_protocol");
+    assert_eq!(Invite::parse(&bytes).err().unwrap().0, "malformed_payload");
+    // A generated invite carries the commitment and round-trips through its QR.
+    let fresh = Invite::generate(&a, "Alice", "s-1", time(), 300).unwrap();
+    assert_eq!(
+        fresh.pq_signing_key_commitment(),
+        a.pq_signing_key_commitment().to_vec()
+    );
+    let qr = fresh.qr_text().unwrap();
+    assert_eq!(
+        Invite::parse_qr(&qr).unwrap().canonical_bytes().unwrap(),
+        fresh.canonical_bytes().unwrap()
+    );
+    // The shower must hold the key its QR commits to.
+    let (_, b) = identities();
+    let mut wrong = old.clone();
+    wrong["initiator_pq_signing_key_commitment"] =
+        json!(STANDARD.encode(b.pq_signing_key_commitment()));
+    let invite = Invite::from_value(&wrong).unwrap();
+    let mut store = Store::default();
+    assert_eq!(
+        Session::shower(invite, a, time(), 300, &mut store)
+            .err()
+            .unwrap()
+            .0,
+        "local_identity_mismatch"
+    );
 }
 #[test]
 fn failed_receipt_emit_never_exposes_code_and_lock_never_moves() {
@@ -113,7 +247,7 @@ fn receipt_retry_after_crash_appends_the_identical_jws() {
     sa.0 = Some(SessionRecord::from_persisted_bytes(&persisted).unwrap());
     let restarted = Session::resume_from_store(
         "one-scan-security",
-        PairIdentity::from_secrets([1; 32], [2; 32]),
+        PairIdentity::from_secrets([1; 32], [2; 32], [101; 32], [102; 32]),
         &mut sa,
     )
     .unwrap();
@@ -192,8 +326,24 @@ fn clock_rechecked_after_network_and_wrong_receipt_rejected() {
 #[test]
 fn duplicate_keys_and_reply_discriminants_rejected() {
     assert!(Invite::parse(br#"{"session_id":"a","session_id":"b"}"#).is_err());
-    let r = json!({"session_id":"a","deposit_hash":"a".repeat(64),"declined_deposit_hash":"a".repeat(64),"key_confirmation":STANDARD.encode([0;32])});
+    let mut r = json!({"session_id":"a","deposit_hash":"a".repeat(64),"declined_deposit_hash":"a".repeat(64),"key_confirmation":STANDARD.encode([0;32])});
+    // Wire 0.2: a confirm also requires its X-Wing ciphertext; a decline does not.
+    assert_eq!(
+        one_scan::Reply::from_value(ReplyKind::Confirm, &r)
+            .unwrap_err()
+            .0,
+        "malformed_payload"
+    );
+    assert!(one_scan::Reply::from_value(ReplyKind::Decline, &r).is_ok());
+    r["kem_ciphertext"] = json!(STANDARD.encode([1u8; 1120]));
     assert!(one_scan::Reply::from_value(ReplyKind::Confirm, &r).is_ok());
+    r["kem_ciphertext"] = json!(STANDARD.encode([1u8; 1119]));
+    assert_eq!(
+        one_scan::Reply::from_value(ReplyKind::Confirm, &r)
+            .unwrap_err()
+            .0,
+        "invalid_kem_ciphertext"
+    );
     assert_eq!(one_scan::check_code_digits(&[255; 32]).unwrap(), "639935");
 }
 
@@ -202,8 +352,10 @@ fn receipt_for_another_scanner_cannot_unlock_digits() {
     let (a, b, mut sa, mut sb, w) = setup();
     let mut sc = Store::default();
     let (c, _) = Session::scanner(
-        invite(&PairIdentity::from_secrets([1; 32], [2; 32])),
-        PairIdentity::from_secrets([5; 32], [6; 32]),
+        invite(&PairIdentity::from_secrets(
+            [1; 32], [2; 32], [101; 32], [102; 32],
+        )),
+        PairIdentity::from_secrets([5; 32], [6; 32], [105; 32], [106; 32]),
         "Mallory",
         time(),
         300,
@@ -226,7 +378,7 @@ fn receipt_for_another_scanner_cannot_unlock_digits() {
 }
 #[test]
 fn scanner_deadline_is_clamped_and_network_failure_never_activates() {
-    let a = PairIdentity::from_secrets([1; 32], [2; 32]);
+    let a = PairIdentity::from_secrets([1; 32], [2; 32], [101; 32], [102; 32]);
     let far = Invite::generate(&a, "Alice", "future", time(), 86_400).unwrap();
     assert_eq!(far.effective_deadline(time(), 300).unwrap(), time() + 300);
     let (a, b, mut sa, mut sb, w) = setup();
@@ -287,7 +439,9 @@ fn deadline_rechecked_after_receipt_append() {
 
 #[test]
 fn qr_hash_binds_exact_scanned_bytes_and_limit_matches_reference() {
-    let i = invite(&PairIdentity::from_secrets([1; 32], [2; 32]));
+    let i = invite(&PairIdentity::from_secrets(
+        [1; 32], [2; 32], [101; 32], [102; 32],
+    ));
     let canonical = i.canonical_bytes().unwrap();
     let value: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
     let spaced = serde_json::to_vec_pretty(&value).unwrap();
@@ -316,16 +470,21 @@ fn invalid_unrelated_declines_do_not_block_activation() {
     a.lock_deposit(&w, &mut sa, time, |_| Ok(())).unwrap();
     a.approve(&mut sa, time()).unwrap();
     a.emit_confirmation(&mut sa, time, |_| Ok(())).unwrap();
-    let attacker = PairIdentity::from_secrets([7; 32], [8; 32]);
-    let owner = PairIdentity::from_secrets([1; 32], [2; 32]);
+    let attacker = PairIdentity::from_secrets([7; 32], [8; 32], [107; 32], [108; 32]);
+    let owner = PairIdentity::from_secrets([1; 32], [2; 32], [101; 32], [102; 32]);
     let i = invite(&owner);
     let fake=serde_json::to_vec(&json!({"session_id":i.session_id(),"declined_deposit_hash":"a".repeat(64),"key_confirmation":STANDARD.encode([0;32])})).unwrap();
-    let unrelated = dayward::crypto::seal_signed(
-        &attacker,
-        &owner.did().unwrap(),
-        &owner.agreement_public(),
-        &i.mailbox_id().unwrap(),
-        &fake,
+    let unrelated = String::from_utf8(
+        one_scan::FirstContact::seal(
+            &attacker,
+            &owner.did().unwrap(),
+            &owner.agreement_public(),
+            &i.mailbox_id().unwrap(),
+            &fake,
+        )
+        .unwrap()
+        .canonical_bytes()
+        .unwrap(),
     )
     .unwrap();
     assert!(a
@@ -366,7 +525,7 @@ fn confirm_outbox_blocks_activation_until_append_and_survives_restart() {
     sa.0 = Some(SessionRecord::from_persisted_bytes(&persisted).unwrap());
     let resumed = Session::resume_from_store(
         "one-scan-security",
-        PairIdentity::from_secrets([1; 32], [2; 32]),
+        PairIdentity::from_secrets([1; 32], [2; 32], [101; 32], [102; 32]),
         &mut sa,
     )
     .unwrap();
@@ -387,7 +546,7 @@ fn confirm_outbox_blocks_activation_until_append_and_survives_restart() {
     // Already-active restart still permits idempotent re-emission of queued bytes.
     let resumed = Session::resume_from_store(
         "one-scan-security",
-        PairIdentity::from_secrets([1; 32], [2; 32]),
+        PairIdentity::from_secrets([1; 32], [2; 32], [101; 32], [102; 32]),
         &mut sa,
     )
     .unwrap();
@@ -459,7 +618,7 @@ fn persisted_signed_material_and_gate_corruption_fail_closed() {
         assert!(
             Session::resume_from_store(
                 "one-scan-security",
-                PairIdentity::from_secrets([1; 32], [2; 32]),
+                PairIdentity::from_secrets([1; 32], [2; 32], [101; 32], [102; 32]),
                 &mut corrupted
             )
             .is_err(),
@@ -476,7 +635,7 @@ fn persisted_signed_material_and_gate_corruption_fail_closed() {
         Some(SessionRecord::from_persisted_bytes(&serde_json::to_vec(&v).unwrap()).unwrap());
     assert!(Session::resume_from_store(
         "one-scan-security",
-        PairIdentity::from_secrets([3; 32], [4; 32]),
+        PairIdentity::from_secrets([3; 32], [4; 32], [103; 32], [104; 32]),
         &mut scanner
     )
     .is_err());
@@ -490,7 +649,9 @@ fn outer_key_with_the_same_shared_secret_is_refused() {
     // X25519 secret. A relay can swap it in, because the outer key is not signed.
     const TWIN: &str = "TM3IkggQJJ315bad42YAmusdEgTDOFuI/7EYR053XmM=";
     let (a, _, mut sa, _, w) = setup();
-    let i = invite(&PairIdentity::from_secrets([1; 32], [2; 32]));
+    let i = invite(&PairIdentity::from_secrets(
+        [1; 32], [2; 32], [101; 32], [102; 32],
+    ));
     let mailbox = i.mailbox_id().unwrap();
     let mut v: serde_json::Value = serde_json::from_slice(&w).unwrap();
     assert_ne!(v["sender_agreement_public_key"], TWIN);

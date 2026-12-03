@@ -3,7 +3,7 @@
 //! Same contract as every other port's gate on main: the vectors directory comes from
 //! the command line or `DAYWARD_VECTORS`; every `*.json` file is loaded and hashed with
 //! the framed digest of `tools/interop/pin_vectors.py`; the inventory must hold exactly
-//! the twelve required sets, each non-empty with unique case names; the per-set counts
+//! the fifteen required sets, each non-empty with unique case names; the per-set counts
 //! and the digest must equal `Spec/vector_manifest.json` (`DAYWARD_VECTOR_MANIFEST`, or
 //! `vector_manifest.json` beside the vectors directory); every case of every set runs
 //! through a registered runner. Anything else is not full conformance.
@@ -13,9 +13,9 @@
 //! unregistered kind or leg, a malformed vector, a wrong output), which fails the case
 //! whatever it expected, so an unknown case can never pass as "rejected".
 use crate::{
-    crypto, messages,
+    connect, crypto, messages,
     one_scan::{self, Deposit, FirstContact, Invite, Reply, ReplyKind},
-    transport, wire,
+    pq, transport, wire,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Every set a full run requires, in no particular order.
-pub const REQUIRED_SETS: [&str; 12] = [
+pub const REQUIRED_SETS: [&str; 15] = [
     "did_key",
     "pair_id",
     "jws",
@@ -36,6 +36,9 @@ pub const REQUIRED_SETS: [&str; 12] = [
     "one_scan_receipt",
     "timestamps",
     "mailbox_address",
+    "pair_secret",
+    "pq_carrier",
+    "pq_keys",
 ];
 
 type Protocol = crate::Result<()>;
@@ -71,6 +74,22 @@ fn key32(c: &Value, k: &str) -> std::result::Result<[u8; 32], String> {
         .try_into()
         .map_err(|_| format!("vector field {k} is not 32 bytes"))
 }
+fn hx(c: &Value, k: &str) -> std::result::Result<Vec<u8>, String> {
+    let h = s(c, k)?;
+    if h.len() % 2 != 0 {
+        return Err(format!("vector field {k} is not hex"));
+    }
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16))
+        .collect::<std::result::Result<Vec<u8>, _>>()
+        .map_err(|_| format!("vector field {k} is not hex"))
+}
+fn seed(c: &Value, k: &str) -> std::result::Result<[u8; 32], String> {
+    hx(c, k)?
+        .try_into()
+        .map_err(|_| format!("vector field {k} is not 32 bytes"))
+}
 fn i(c: &Value, k: &str) -> std::result::Result<i64, String> {
     c.get(k)
         .and_then(Value::as_i64)
@@ -95,6 +114,9 @@ pub fn runner(set: &str) -> Option<Runner> {
         "one_scan" | "one_scan_receipt" => run_one_scan,
         "timestamps" => run_timestamps,
         "mailbox_address" => run_mailbox_address,
+        "pair_secret" => run_pair_secret,
+        "pq_carrier" => run_pq_carrier,
+        "pq_keys" => run_pq_keys,
         _ => return None,
     })
 }
@@ -140,15 +162,32 @@ fn run_jws(c: &Value) -> Outcome {
         "connect_request" => crypto::Purpose::ConnectRequest,
         "connect_accept" => crypto::Purpose::ConnectAccept,
         "connect_ack" => crypto::Purpose::ConnectAck,
+        "connect_accept_carrier" => crypto::Purpose::ConnectAcceptCarrier,
+        "connect_ack_carrier" => crypto::Purpose::ConnectAckCarrier,
         other => return Err(format!("unregistered purpose {other}")),
+    };
+    let pq_key = match c.get("pq_public_key_b64").and_then(Value::as_str) {
+        Some(_) => Some(b(c, "pq_public_key_b64")?),
+        None => None,
     };
     let payload = p!(crypto::jws_verify(
         purpose,
         s(c, "compact_jws")?,
-        &b(c, "public_key_b64")?
+        &b(c, "public_key_b64")?,
+        pq_key.as_deref()
     ));
     if accept(c) {
         ensure(payload == b(c, "payload_b64")?, "payload")?;
+        ensure(
+            purpose.header() == s(c, "protected_header_utf8")?.as_bytes(),
+            "protected header",
+        )?;
+        let alg = if purpose.is_composite() {
+            pq::COMPOSITE_ALG
+        } else {
+            "EdDSA"
+        };
+        ensure(alg == s(c, "alg")?, "alg")?;
     }
     Ok(Ok(()))
 }
@@ -170,11 +209,26 @@ fn run_envelope(c: &Value) -> Outcome {
     let e = p!(crypto::SealedEnvelope::from_json(
         s(c, "sealed_envelope_json_utf8")?.as_bytes()
     ));
-    let private = key32(c, "recipient_agreement_private_key_b64")?;
-    let sender = b(c, "sender_agreement_public_key_b64")?;
+    let secret;
+    let private;
+    let sender;
+    let key = match s(c, "key_source")? {
+        "pair_secret" => {
+            secret = p!(pq::PairSecret::from_bytes(&b(c, "pair_secret_b64")?));
+            crypto::KeySource::PairSecret(&secret)
+        }
+        "bootstrap_x25519" => {
+            private = key32(c, "recipient_agreement_private_key_b64")?;
+            sender = b(c, "sender_agreement_public_key_b64")?;
+            crypto::KeySource::X25519 {
+                own_private: &private,
+                peer_agreement: &sender,
+            }
+        }
+        other => return Err(format!("unregistered key_source {other}")),
+    };
     let plaintext = p!(e.open(
-        &private,
-        &sender,
+        key,
         s(c, "pair_id")?,
         c.get("expected_recipient_did").and_then(Value::as_str),
     ));
@@ -185,8 +239,7 @@ fn run_envelope(c: &Value) -> Outcome {
             "aad",
         )?;
         ensure(
-            p!(crypto::envelope_key(&private, &sender, s(c, "pair_id")?)).as_ref()
-                == b(c, "derived_key_b64")?.as_slice(),
+            p!(key.derive(s(c, "pair_id")?)).as_ref() == b(c, "derived_key_b64")?.as_slice(),
             "derived key",
         )?;
     }
@@ -214,20 +267,42 @@ fn run_key_confirmation(c: &Value) -> Outcome {
         other => return Err(format!("unregistered key_confirmation leg {other}")),
     };
     let t = transcript(c, leg)?;
-    let private = key32(c, "my_agreement_private_key_b64")?;
-    let peer = b(c, "peer_agreement_public_key_b64")?;
-    p!(t.verify(&private, &peer, &b(c, "tag_b64")?));
-    if accept(c) {
-        ensure(p!(t.bytes()) == b(c, "transcript_b64")?, "transcript")?;
-        ensure(
-            p!(t.tag(&private, &peer)).to_vec() == b(c, "tag_b64")?,
-            "tag",
-        )?;
-        ensure(
-            p!(crypto::confirmation_key(&private, &peer, &t.session_id)).as_ref()
-                == b(c, "confirmation_key_b64")?.as_slice(),
-            "confirmation key",
-        )?;
+    let tag = b(c, "tag_b64")?;
+    if leg.uses_pair_secret() {
+        // Leg 3 (wire 0.2): keyed from the PairSecret.
+        let secret = p!(pq::PairSecret::from_bytes(&b(c, "pair_secret_b64")?));
+        let source = crypto::KeySource::PairSecret(&secret);
+        p!(t.verify(source, &tag));
+        if accept(c) {
+            ensure(p!(t.bytes()) == b(c, "transcript_b64")?, "transcript")?;
+            ensure(p!(t.tag(source)).to_vec() == tag, "tag")?;
+            ensure(leg.label() == s(c, "label_utf8")?, "label")?;
+            ensure(
+                p!(crypto::pair_confirmation_key(&secret, &t.session_id)).as_ref()
+                    == b(c, "confirmation_key_b64")?.as_slice(),
+                "confirmation key",
+            )?;
+            ensure(
+                p!(crypto::lp32(&[b"dayward/kc/v2", t.session_id.as_bytes()]))
+                    == b(c, "hkdf_info_b64")?,
+                "hkdf info",
+            )?;
+            ensure(pq::PAIR_SECRET_SALT == s(c, "hkdf_salt_utf8")?, "hkdf salt")?;
+        }
+    } else {
+        // Leg 2: X25519-keyed (`rdv-kc-v1`).
+        let private = key32(c, "my_agreement_private_key_b64")?;
+        let peer = b(c, "peer_agreement_public_key_b64")?;
+        let source = crypto::KeySource::X25519 {
+            own_private: &private,
+            peer_agreement: &peer,
+        };
+        p!(t.verify(source, &tag));
+        if accept(c) {
+            ensure(p!(t.bytes()) == b(c, "transcript_b64")?, "transcript")?;
+            ensure(p!(t.tag(source)).to_vec() == tag, "tag")?;
+            ensure(leg.label() == s(c, "label_utf8")?, "label")?;
+        }
     }
     Ok(Ok(()))
 }
@@ -274,6 +349,71 @@ fn run_links(c: &Value) -> Outcome {
             &policy
         ));
         ensure(rebuilt == raw, "rebuilt link")?;
+        if let Some(n) = c.get("url_utf8_bytes").and_then(Value::as_u64) {
+            ensure(raw.len() as u64 == n, "url length")?;
+            ensure(raw.len() <= transport::MAX_CONNECT_LINK_BYTES, "link cap")?;
+        }
+        if kind != LinkKind::Invite {
+            ensure(
+                untrusted.jws().ok() == Some(s(c, "payload_jws")?),
+                "payload jws",
+            )?;
+        }
+        if c.get("carrier_b64u").is_some() {
+            let carrier = String::from_utf8(b(c, "carrier_b64u")?)
+                .map_err(|_| "carrier is not UTF-8".to_string())?;
+            ensure(
+                carrier.len() as u64 == c["carrier_bytes"].as_u64().unwrap_or(0),
+                "carrier bytes",
+            )?;
+            ensure(
+                pq::hex(&pq::carrier_hash(carrier.as_bytes())) == s(c, "carrier_hash_hex")?,
+                "carrier hash",
+            )?;
+            ensure(
+                pq::carrier_message_id(carrier.as_bytes()) == s(c, "carrier_message_id")?,
+                "carrier message id",
+            )?;
+            let leg = p!(connect::VerifiedLeg::from_link(
+                &raw,
+                kind,
+                &policy,
+                1_785_674_096
+            ));
+            let capability = {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD
+                    .decode(s(leg.value(), "pq_carrier_capability")?)
+                    .map_err(|_| "pq_carrier_capability is not base64".to_string())?
+            };
+            ensure(
+                p!(pq::carrier_mailbox(&capability)) == s(c, "carrier_mailbox")?,
+                "carrier mailbox",
+            )?;
+            // Leg 3's commitment lives in leg 1, which this case does not carry: the
+            // carrier's own key stands in, so this checks §8.10.3 steps 2-5 and 7.
+            let commitment = if kind == LinkKind::ConnectAck {
+                let payload = p!(crypto::jws_payload_for_purpose(
+                    crypto::Purpose::ConnectAckCarrier,
+                    &carrier
+                ));
+                let v = p!(wire::parse_json(&payload));
+                let key = {
+                    use base64::Engine;
+                    base64::engine::general_purpose::STANDARD
+                        .decode(s(&v, "pq_signing_public_key")?)
+                        .map_err(|_| "pq_signing_public_key is not base64".to_string())?
+                };
+                Some(p!(pq::pq_signing_key_commitment(&key)))
+            } else {
+                None
+            };
+            p!(connect::verify_carrier(
+                &leg,
+                &[carrier],
+                commitment.as_ref().map(|c| c.as_slice())
+            ));
+        }
     }
     Ok(Ok(()))
 }
@@ -412,18 +552,31 @@ fn run_one_scan(c: &Value) -> Outcome {
             None
         }
         "key_confirmation" => {
-            let t = transcript(c, one_scan_leg(s(c, "leg")?)?)?;
-            let private = key32(c, "my_agreement_private_key_b64")?;
-            let peer = match c.get("wrong_peer_agreement_public_key_b64") {
-                Some(_) => b(c, "wrong_peer_agreement_public_key_b64")?,
-                None => b(c, "peer_agreement_public_key_b64")?,
-            };
-            p!(t.verify(&private, &peer, &b(c, "tag_b64")?));
-            if accept(c) {
-                ensure(
-                    p!(t.tag(&private, &peer)).to_vec() == b(c, "tag_b64")?,
-                    "tag",
-                )?;
+            let leg = one_scan_leg(s(c, "leg")?)?;
+            let t = transcript(c, leg)?;
+            let tag = b(c, "tag_b64")?;
+            if leg.uses_pair_secret() {
+                // The claim (wire 0.2): keyed from the PairSecret.
+                let secret = p!(pq::PairSecret::from_bytes(&b(c, "pair_secret_b64")?));
+                let source = crypto::KeySource::PairSecret(&secret);
+                p!(t.verify(source, &tag));
+                if accept(c) {
+                    ensure(p!(t.tag(source)).to_vec() == tag, "tag")?;
+                }
+            } else {
+                let private = key32(c, "my_agreement_private_key_b64")?;
+                let peer = match c.get("wrong_peer_agreement_public_key_b64") {
+                    Some(_) => b(c, "wrong_peer_agreement_public_key_b64")?,
+                    None => b(c, "peer_agreement_public_key_b64")?,
+                };
+                let source = crypto::KeySource::X25519 {
+                    own_private: &private,
+                    peer_agreement: &peer,
+                };
+                p!(t.verify(source, &tag));
+                if accept(c) {
+                    ensure(p!(t.tag(source)).to_vec() == tag, "tag")?;
+                }
             }
             if let Some(code) = c.get("check_code").and_then(Value::as_str) {
                 ensure(
@@ -442,25 +595,188 @@ fn run_one_scan(c: &Value) -> Outcome {
 }
 fn run_mailbox_address(c: &Value) -> Outcome {
     let pair = s(c, "pair_id")?;
-    let address = match s(c, "kind")? {
-        "key_agreement" => {
-            let mine = key32(c, "my_agreement_private_key_b64")?;
-            let peer = b(c, "peer_agreement_public_key_b64")?;
-            p!(crypto::mailbox_address(&mine, &peer, pair))
-        }
-        "shared_secret" => {
-            let shared = b(c, "shared_secret_b64")?;
-            p!(crypto::mailbox_address_from_shared_secret(&shared, pair))
-        }
-        kind => return Err(format!("unhandled mailbox_address kind {kind}")),
-    };
+    let address = p!(pq::mailbox_address(&b(c, "pair_secret_b64")?, pair));
     if accept(c) {
         ensure(address == s(c, "mailbox_address")?, "mailbox address")?;
-        let info = [crypto::MAILBOX_ADDRESS_INFO_PREFIX, pair].concat();
+        let info = [pq::MAILBOX_ADDRESS_INFO_PREFIX, pair].concat();
         ensure(info == s(c, "hkdf_info_utf8")?, "hkdf info")?;
-        let shared = b(c, "shared_secret_b64")?;
-        let again = p!(crypto::mailbox_address_from_shared_secret(&shared, pair));
-        ensure(again == address, "address from the stated shared secret")?;
+        let secret = p!(pq::PairSecret::from_bytes(&b(c, "pair_secret_b64")?));
+        ensure(
+            p!(secret.mailbox_address(pair)) == address,
+            "typed mailbox address",
+        )?;
+    }
+    Ok(Ok(()))
+}
+fn run_pair_secret(c: &Value) -> Outcome {
+    let z = hx(c, "z_hex")?;
+    let ss = hx(c, "ss_hex")?;
+    let pair = s(c, "pair_id")?;
+    let transcript = hx(c, "transcript_hex")?;
+    let secret = p!(pq::derive_pair_secret(&z, &ss, pair, &transcript));
+    if accept(c) {
+        ensure(
+            secret.as_bytes().to_vec() == hx(c, "pair_secret_hex")?,
+            "pair secret",
+        )?;
+        ensure(pq::PAIR_SECRET_SALT == s(c, "hkdf_salt_utf8")?, "hkdf salt")?;
+        ensure(
+            p!(pq::pair_secret_info(pair, &transcript)) == hx(c, "hkdf_info_hex")?,
+            "hkdf info",
+        )?;
+        ensure(
+            Sha256::digest(&transcript).to_vec() == hx(c, "transcript_sha256_hex")?,
+            "transcript hash",
+        )?;
+        // Rebuild the transcript from its named fields through the typed API.
+        let fields = c
+            .get("transcript_fields")
+            .and_then(Value::as_array)
+            .ok_or("transcript_fields missing")?;
+        let mut named = BTreeMap::new();
+        for f in fields {
+            named.insert(s(f, "name")?.to_owned(), hx(f, "hex")?);
+        }
+        let field = |k: &str| {
+            named
+                .get(k)
+                .cloned()
+                .ok_or_else(|| format!("transcript field {k} missing"))
+        };
+        let text = |k: &str| -> std::result::Result<String, String> {
+            String::from_utf8(field(k)?).map_err(|_| format!("transcript field {k} not UTF-8"))
+        };
+        let parties = pq::PairSecretParties {
+            initiator_did: text("initiator_did")?,
+            initiator_agreement_key: field("initiator_agreement_public_key")?,
+            initiator_pq_signing_key: field("initiator_pq_signing_public_key")?,
+            responder_did: text("responder_did")?,
+            responder_agreement_key: field("responder_agreement_public_key")?,
+            responder_pq_signing_key: field("responder_pq_signing_public_key")?,
+            responder_kem_public_key: field("responder_kem_public_key")?,
+        };
+        let carriers = if named.contains_key("accept_carrier_capability") {
+            Some(pq::ConnectCarrierBinding {
+                accept_capability: field("accept_carrier_capability")?
+                    .try_into()
+                    .map_err(|_| "accept capability length")?,
+                accept_hash: field("accept_carrier_hash")?
+                    .try_into()
+                    .map_err(|_| "accept hash length")?,
+                ack_capability: field("ack_carrier_capability")?
+                    .try_into()
+                    .map_err(|_| "ack capability length")?,
+                ack_hash: field("ack_carrier_hash")?
+                    .try_into()
+                    .map_err(|_| "ack hash length")?,
+            })
+        } else {
+            None
+        };
+        let rebuilt = p!(parties.transcript(&field("kem_ciphertext")?, carriers.as_ref()));
+        ensure(rebuilt == transcript, "typed transcript")?;
+        ensure(
+            p!(pq::pq_signing_key_commitment(
+                &parties.initiator_pq_signing_key
+            ))
+            .to_vec()
+                == field("initiator_pq_signing_key_commitment")?,
+            "commitment field",
+        )?;
+    }
+    Ok(Ok(()))
+}
+fn run_pq_carrier(c: &Value) -> Outcome {
+    if c.get("capability_hex").is_some() {
+        let mailbox = p!(pq::carrier_mailbox(&hx(c, "capability_hex")?));
+        if accept(c) {
+            ensure(mailbox == s(c, "mailbox")?, "carrier mailbox")?;
+        }
+        return Ok(Ok(()));
+    }
+    let mut candidates = Vec::new();
+    for x in c
+        .get("candidates")
+        .and_then(Value::as_array)
+        .ok_or("candidates missing")?
+    {
+        candidates.push(if x.get("hex").is_some() {
+            hx(x, "hex")?
+        } else {
+            let count = x
+                .get("repeat_count")
+                .and_then(Value::as_u64)
+                .ok_or("repeat_count missing")?;
+            s(x, "repeat_unit_utf8")?
+                .repeat(count as usize)
+                .into_bytes()
+        });
+    }
+    let index = p!(pq::select_carrier(
+        &candidates,
+        &hx(c, "expected_hash_hex")?
+    ));
+    if accept(c) {
+        ensure(
+            Some(index as u64) == c["selected_index"].as_u64(),
+            "selected index",
+        )?;
+    }
+    Ok(Ok(()))
+}
+fn run_pq_keys(c: &Value) -> Outcome {
+    match s(c, "kind")? {
+        "mldsa65_keygen" => ensure(
+            pq::mldsa65_public_key(&seed(c, "seed_hex")?) == hx(c, "public_key_hex")?,
+            "ML-DSA-65 public key",
+        )?,
+        "xwing_keygen" => ensure(
+            pq::xwing_public_key(&seed(c, "seed_hex")?) == hx(c, "public_key_hex")?,
+            "X-Wing public key",
+        )?,
+        "xwing_decapsulate" => {
+            let ss = p!(pq::xwing_decapsulate(
+                &seed(c, "seed_hex")?,
+                &hx(c, "ciphertext_hex")?
+            ));
+            ensure(
+                ss.to_vec() == hx(c, "shared_secret_hex")?,
+                "X-Wing shared secret",
+            )?;
+        }
+        "composite_signature" => {
+            let ed_seed = seed(c, "ed25519_seed_hex")?;
+            let ml_seed = seed(c, "mldsa65_seed_hex")?;
+            let ed_pk: [u8; 32] = ed25519_dalek::SigningKey::from_bytes(&ed_seed)
+                .verifying_key()
+                .to_bytes();
+            ensure(
+                ed_pk.to_vec() == hx(c, "ed25519_public_key_hex")?,
+                "Ed25519 key",
+            )?;
+            let ml_pk = pq::mldsa65_public_key(&ml_seed);
+            ensure(ml_pk == hx(c, "mldsa65_public_key_hex")?, "ML-DSA-65 key")?;
+            ensure(pq::COMPOSITE_LABEL == s(c, "label_utf8")?, "label")?;
+            ensure(
+                pq::COMPOSITE_LABEL.as_bytes() == hx(c, "mldsa65_context_hex")?.as_slice(),
+                "ML-DSA context",
+            )?;
+            let input = s(c, "signing_input_utf8")?.as_bytes();
+            ensure(
+                p!(pq::composite_message(&ed_pk, &ml_pk, input)) == hx(c, "m_prime_hex")?,
+                "M'",
+            )?;
+            p!(pq::composite_verify(
+                &ed_pk,
+                &ml_pk,
+                input,
+                &hx(c, "signature_hex")?
+            ));
+            // A fresh (hedged) signature from the same seeds verifies too.
+            let fresh = p!(pq::composite_sign(&ed_seed, &ml_seed, input));
+            p!(pq::composite_verify(&ed_pk, &ml_pk, input, &fresh));
+        }
+        other => return Err(format!("unregistered pq_keys kind {other}")),
     }
     Ok(Ok(()))
 }

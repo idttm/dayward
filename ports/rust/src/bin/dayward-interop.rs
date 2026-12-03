@@ -7,10 +7,15 @@
 //! Every security value the matrix relies on is computed here by this port's own
 //! code: QR hash, mailbox, deposit binding hash, tags and their constant-time checks.
 //! The keys arrive from the matrix and are synthetic; nothing here logs them.
+//!
+//! Wire 0.2 fields: `pq_signing` and `kem` (32-byte seeds) complete an identity for
+//! `seal`/`first_seal`; `pq_public` is the sender's ML-DSA-65 key for `open`; `pair_secret`
+//! keys `seal`/`open` and the PairSecret legs of `tag`/`verify` (`ack`, `one_scan_claim`).
 use base64::{engine::general_purpose::STANDARD, Engine};
 use dayward::{
-    crypto::{self, ConfirmationLeg, PairIdentity, Transcript},
+    crypto::{self, ConfirmationLeg, KeySource, PairIdentity, Transcript},
     one_scan::{Deposit, FirstContact, Invite, Reply, ReplyKind},
+    pq::PairSecret,
     wire,
 };
 use serde_json::{json, Value};
@@ -42,6 +47,20 @@ fn key(r: &Value, k: &str) -> Result<[u8; 32], Failure> {
     bytes(r, k)?
         .try_into()
         .map_err(|_| Failure::Adapter(format!("field {k} is not 32 bytes")))
+}
+fn pair_secret(r: &Value) -> Result<Option<PairSecret>, Failure> {
+    match r.get("pair_secret") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => Ok(Some(PairSecret::from_bytes(&bytes(r, "pair_secret")?)?)),
+    }
+}
+fn identity(r: &Value) -> Result<PairIdentity, Failure> {
+    Ok(PairIdentity::from_secrets(
+        key(r, "signing")?,
+        key(r, "private")?,
+        key(r, "pq_signing")?,
+        key(r, "kem")?,
+    ))
 }
 fn leg(name: &str) -> Result<ConfirmationLeg, Failure> {
     Ok(match name {
@@ -79,14 +98,25 @@ fn run(r: &Value) -> Out {
                 responder_did: field(r, "b_did")?.into(),
                 responder_agreement_key: bytes(r, "b_key")?,
             };
-            let private = key(r, "private")?;
-            let peer = bytes(r, "peer")?;
+            let secret = pair_secret(r)?;
+            let (private, peer);
+            let source = match secret.as_ref() {
+                Some(secret) if t.leg.uses_pair_secret() => KeySource::PairSecret(secret),
+                _ => {
+                    private = key(r, "private")?;
+                    peer = bytes(r, "peer")?;
+                    KeySource::X25519 {
+                        own_private: &private,
+                        peer_agreement: &peer,
+                    }
+                }
+            };
             if op == "verify" {
                 // This port's own constant-time verification; refuses any mismatch.
-                t.verify(&private, &peer, &bytes(r, "tag")?)?;
+                t.verify(source, &bytes(r, "tag")?)?;
                 return Ok(Vec::new());
             }
-            Ok(t.tag(&private, &peer)?.to_vec())
+            Ok(t.tag(source)?.to_vec())
         }
         // The raw QR bytes as this port's decoder retains them, hashed.
         "qr_hash" => Ok(Invite::parse_qr(field(r, "qr")?)?
@@ -99,7 +129,7 @@ fn run(r: &Value) -> Out {
             .deposit_binding_hash()
             .into_bytes()),
         op @ ("seal" | "first_seal") => {
-            let identity = PairIdentity::from_secrets(key(r, "signing")?, key(r, "private")?);
+            let identity = identity(r)?;
             let peer = bytes(r, "peer")?;
             let (recipient, mailbox) = (field(r, "recipient")?, field(r, "mailbox")?);
             let payload = bytes(r, "payload")?;
@@ -109,7 +139,15 @@ fn run(r: &Value) -> Out {
                         .canonical_bytes()?,
                 );
             }
-            let jws = crypto::seal_signed(&identity, recipient, &peer, mailbox, &payload)?;
+            let secret = pair_secret(r)?;
+            let source = match secret.as_ref() {
+                Some(secret) => KeySource::PairSecret(secret),
+                None => KeySource::X25519 {
+                    own_private: identity.agreement_secret(),
+                    peer_agreement: &peer,
+                },
+            };
+            let jws = crypto::seal_signed(&identity, recipient, source, mailbox, &payload)?;
             Ok(wire::canonical_json(&json!({ "jws": jws }))?)
         }
         "first_open" => {
@@ -127,11 +165,24 @@ fn run(r: &Value) -> Out {
                 .get("jws")
                 .and_then(Value::as_str)
                 .ok_or_else(|| dayward::Error("malformed_payload".into()))?;
+            let secret = pair_secret(r)?;
+            let (private, peer);
+            let source = match secret.as_ref() {
+                Some(secret) => KeySource::PairSecret(secret),
+                None => {
+                    private = key(r, "private")?;
+                    peer = bytes(r, "peer")?;
+                    KeySource::X25519 {
+                        own_private: &private,
+                        peer_agreement: &peer,
+                    }
+                }
+            };
             Ok(crypto::open_signed(
                 jws,
                 &bytes(r, "signing_public")?,
-                &key(r, "private")?,
-                &bytes(r, "peer")?,
+                &bytes(r, "pq_public")?,
+                source,
                 field(r, "mailbox")?,
                 field(r, "recipient")?,
             )?)
