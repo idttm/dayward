@@ -38,14 +38,15 @@ impl AuthenticatedMessage {
             .peer_did()
             .ok_or_else(|| err("missing_peer_identity"))?;
         let peer_signing = crypto::did_decode(peer_did)?;
-        let peer_agreement = session
-            .peer_agreement_key()
+        let peer_pq = session
+            .peer_pq_signing_key()
             .ok_or_else(|| err("missing_peer_identity"))?;
+        let secret = session.pair_secret()?;
         let bytes = crypto::open_signed(
             compact,
             &peer_signing,
-            identity.agreement_secret(),
-            peer_agreement,
+            peer_pq,
+            crypto::KeySource::PairSecret(&secret),
             pair,
             session.own_did(),
         )?;
@@ -68,8 +69,8 @@ impl AuthenticatedMessage {
         let bytes = crypto::open_signed(
             compact,
             &peer_signing,
-            identity.agreement_secret(),
-            pair.peer_agreement(),
+            pair.peer_pq_signing_key(),
+            crypto::KeySource::PairSecret(pair.pair_secret()),
             pair.pair_id(),
             pair.own_did(),
         )?;
@@ -429,7 +430,7 @@ mod tests {
         serde_json::json!({"proposal_id":id,"title":"Meet","slots":[slot()]})
     }
     fn msg(pair: &str, id: &str, kind: &str, body: Value) -> AuthenticatedMessage {
-        let value = serde_json::json!({"header":{"protocol_version":"0.1","context_id":"context","message_id":id,"sent_at":"2026-08-01T00:00:00Z"},"intent":"meet.invite.v1","body_type":kind,"body":body});
+        let value = serde_json::json!({"header":{"protocol_version":"0.2","context_id":"context","message_id":id,"sent_at":"2026-08-01T00:00:00Z"},"intent":"meet.invite.v1","body_type":kind,"body":body});
         AuthenticatedMessage {
             pair: pair.into(),
             value: messages::normalize("protocol_message", &value).unwrap(),

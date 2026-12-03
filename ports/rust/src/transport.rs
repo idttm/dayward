@@ -11,6 +11,9 @@ use url::Url;
 pub const MAX_BODY_BYTES: usize = 65_536;
 pub const MAX_FRAGMENT_BYTES: usize = 32_768;
 pub const MAX_PAYLOAD_BYTES: usize = 24_576;
+/// Every connect link a sender builds is at most this many UTF-8 bytes (TRANSPORT.md §14.4).
+/// Receivers do not refuse longer links (the bound is enforced when BUILDING, `link_too_long`).
+pub const MAX_CONNECT_LINK_BYTES: usize = 1_536;
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 const MAX_CURSOR_JUMP: i64 = 1_000_000;
 fn err(s: &str) -> Error {
@@ -113,11 +116,31 @@ pub fn check_freshness(sent_at: i64, now: i64, max_age: i64, future_skew: i64) -
     Ok(())
 }
 /// Unauthenticated payload. Never treat this result as proof of identity or consent.
+/// `/i/`: the decoded protocol-message JSON. `/connect*` (wire 0.2, `#j=`): the compact JWS
+/// itself, as a JSON string.
 #[derive(Debug)]
 pub struct UntrustedLink {
     pub kind: LinkKind,
     pub segment: String,
     pub payload: Value,
+}
+impl UntrustedLink {
+    /// The compact JWS of a connect link (`malformed_payload` for an `/i/` link).
+    pub fn jws(&self) -> Result<&str> {
+        match (&self.payload, self.kind) {
+            (Value::String(jws), k) if k != LinkKind::Invite => Ok(jws),
+            _ => Err(err("malformed_payload")),
+        }
+    }
+}
+fn compact_jws_shape(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
 }
 /// Grammar/size/strict-JSON parsing only. Prefer `parse_verified_connect_link` for connect.
 pub fn parse_untrusted_link(
@@ -156,6 +179,33 @@ pub fn parse_untrusted_link(
     let fragment = frag
         .filter(|s| !s.is_empty())
         .ok_or_else(|| err("missing_fragment"))?;
+    if expected != LinkKind::Invite {
+        // Wire 0.2: a connect fragment is `j=` + the compact JWS verbatim. The 0.6 `p=`
+        // grammar on a connect path is refused as `invalid_link` (TRANSPORT.md §14.2).
+        if fragment.starts_with("p=") {
+            return Err(err("invalid_link"));
+        }
+        let jws = fragment
+            .strip_prefix("j=")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| err("invalid_fragment_payload"))?;
+        if jws.len() > MAX_FRAGMENT_BYTES {
+            return Err(err("payload_too_large"));
+        }
+        if !compact_jws_shape(jws) {
+            return Err(err("invalid_fragment_payload"));
+        }
+        // The decoded-payload cap bounds the JWS payload segment once base64url-decoded.
+        let segment_bytes = jws.split('.').nth(1).unwrap_or("").len() / 4 * 3;
+        if segment_bytes > MAX_PAYLOAD_BYTES {
+            return Err(err("payload_too_large"));
+        }
+        return Ok(UntrustedLink {
+            kind: expected,
+            segment: segment.into(),
+            payload: Value::String(jws.into()),
+        });
+    }
     let encoded = fragment
         .strip_prefix("p=")
         .filter(|s| !s.is_empty())
@@ -182,6 +232,9 @@ pub fn parse_untrusted_link(
         payload,
     })
 }
+/// Build a link. `/i/`: `payload` is the protocol message. `/connect*`: `payload` is the
+/// leg's compact JWS as a JSON string; it is verified (proof of possession, wire fields,
+/// path binding) and the link must fit in [`MAX_CONNECT_LINK_BYTES`] (`link_too_long`).
 pub fn build_link(
     kind: LinkKind,
     segment: &str,
@@ -189,40 +242,19 @@ pub fn build_link(
     policy: &LinkPolicy,
 ) -> Result<String> {
     segment_check(kind, segment)?;
-    let canonical_payload = if kind == LinkKind::Invite {
-        let message = crate::messages::normalize("protocol_message", payload)?;
-        if message
-            .pointer("/header/context_id")
-            .and_then(Value::as_str)
-            != Some(segment)
-        {
-            return Err(err("context_mismatch"));
-        }
-        message
-    } else {
-        let jws = payload
-            .get("jws")
-            .and_then(Value::as_str)
-            .ok_or_else(|| err("malformed_payload"))?;
-        let purpose = match kind {
-            LinkKind::ConnectRequest => crate::crypto::Purpose::ConnectRequest,
-            LinkKind::ConnectAccept => crate::crypto::Purpose::ConnectAccept,
-            LinkKind::ConnectAck => crate::crypto::Purpose::ConnectAck,
-            LinkKind::Invite => unreachable!(),
-        };
-        let signed = crate::crypto::verify_connect(purpose, jws)?;
-        let wire_kind = match kind {
-            LinkKind::ConnectRequest => "connect_request",
-            LinkKind::ConnectAccept => "connect_accept",
-            _ => "connect_ack",
-        };
-        crate::messages::normalize(wire_kind, &signed)?;
-        if signed.get("session_id").and_then(Value::as_str) != Some(segment) {
-            return Err(err("session_mismatch"));
-        }
-        json!({"jws":jws})
-    };
-    let bytes = crate::wire::canonical_json(&canonical_payload)?;
+    if kind != LinkKind::Invite {
+        let jws = payload.as_str().ok_or_else(|| err("malformed_payload"))?;
+        return build_connect_link(kind, segment, jws, policy);
+    }
+    let message = crate::messages::normalize("protocol_message", payload)?;
+    if message
+        .pointer("/header/context_id")
+        .and_then(Value::as_str)
+        != Some(segment)
+    {
+        return Err(err("context_mismatch"));
+    }
+    let bytes = crate::wire::canonical_json(&message)?;
     if bytes.len() > MAX_PAYLOAD_BYTES {
         return Err(err("payload_too_large"));
     }
@@ -237,6 +269,44 @@ pub fn build_link(
         segment,
         encoded
     ))
+}
+fn connect_purpose(kind: LinkKind) -> Result<(crate::crypto::Purpose, &'static str)> {
+    use crate::crypto::Purpose;
+    Ok(match kind {
+        LinkKind::ConnectRequest => (Purpose::ConnectRequest, "connect_request"),
+        LinkKind::ConnectAccept => (Purpose::ConnectAccept, "connect_accept"),
+        LinkKind::ConnectAck => (Purpose::ConnectAck, "connect_ack"),
+        LinkKind::Invite => return Err(err("invalid_link_kind")),
+    })
+}
+/// `https://<host>/<connect prefix>/<session_id>#j=<compact JWS>` (wire 0.2).
+pub fn build_connect_link(
+    kind: LinkKind,
+    segment: &str,
+    jws: &str,
+    policy: &LinkPolicy,
+) -> Result<String> {
+    segment_check(kind, segment)?;
+    let (purpose, wire_kind) = connect_purpose(kind)?;
+    if !compact_jws_shape(jws) {
+        return Err(err("malformed_payload"));
+    }
+    let signed = crate::crypto::verify_connect(purpose, jws)?;
+    crate::messages::normalize(wire_kind, &signed)?;
+    if signed.get("session_id").and_then(Value::as_str) != Some(segment) {
+        return Err(err("session_mismatch"));
+    }
+    let link = format!(
+        "https://{}/{}/{}#j={}",
+        policy.hosts[0],
+        kind.prefix(),
+        segment,
+        jws
+    );
+    if link.len() > MAX_CONNECT_LINK_BYTES {
+        return Err(err("link_too_long"));
+    }
+    Ok(link)
 }
 /// `verify` MUST verify pinned JWS purpose, signature, sender DID and wire field
 /// validation, returning the authenticated payload. It must not merely decode it.
@@ -255,11 +325,7 @@ where
         return Err(err("invalid_link_kind"));
     }
     let link = parse_untrusted_link(raw, kind, policy)?;
-    let jws = link
-        .payload
-        .get("jws")
-        .and_then(Value::as_str)
-        .ok_or_else(|| err("malformed_payload"))?;
+    let jws = link.jws()?;
     let payload = verify(kind, jws).map_err(|_| err("proof_of_possession_failed"))?;
     if payload.get("session_id").and_then(Value::as_str) != Some(&link.segment) {
         return Err(err("session_mismatch"));
@@ -306,19 +372,13 @@ where
 /// then enforces path binding and freshness. This does not replace stateful key
 /// confirmation/activation or the application's affirmative human gate.
 pub fn parse_link(raw: &str, kind: LinkKind, policy: &LinkPolicy, now: i64) -> Result<Value> {
-    use crate::crypto::Purpose;
     if kind == LinkKind::Invite {
         parse_invite_link(raw, policy, now, |v| {
             crate::messages::normalize("protocol_message", &v)
         })
     } else {
         parse_verified_connect_link(raw, kind, policy, now, |kind, jws| {
-            let (purpose, wire_kind) = match kind {
-                LinkKind::ConnectRequest => (Purpose::ConnectRequest, "connect_request"),
-                LinkKind::ConnectAccept => (Purpose::ConnectAccept, "connect_accept"),
-                LinkKind::ConnectAck => (Purpose::ConnectAck, "connect_ack"),
-                LinkKind::Invite => return Err(err("invalid_link_kind")),
-            };
+            let (purpose, wire_kind) = connect_purpose(kind)?;
             crate::messages::normalize(wire_kind, &crate::crypto::verify_connect(purpose, jws)?)
         })
     }
@@ -913,18 +973,26 @@ mod tests {
         assert!(check_freshness(301, 0, 259200, 300).is_err());
         assert!(check_freshness(300, 0, 259200, 300).is_ok());
         assert!(check_freshness(i64::MIN, i64::MAX, 1, 1).is_err());
-        let link = format!(
+        // Wire 0.2: a `#p=` fragment on a connect path is refused outright.
+        let legacy = format!(
             "https://links.partner.example.com/connect/00000000-0000-0000-0000-000000000000#p={}",
             URL_SAFE_NO_PAD.encode(br#"{"jws":"signed"}"#)
         );
+        assert_eq!(
+            parse_untrusted_link(&legacy, LinkKind::ConnectRequest, &p)
+                .unwrap_err()
+                .0,
+            "invalid_link"
+        );
+        let link = "https://links.partner.example.com/connect/00000000-0000-0000-0000-000000000000#j=eyJhIjoxfQ.eyJiIjoxfQ.c2ln";
         assert!(
-            parse_verified_connect_link(&link, LinkKind::ConnectRequest, &p, 0, |_, _| Err(err(
+            parse_verified_connect_link(link, LinkKind::ConnectRequest, &p, 0, |_, _| Err(err(
                 "signature_invalid"
             )))
             .is_err()
         );
         assert_eq!(
-            parse_verified_connect_link(&link, LinkKind::ConnectRequest, &p, 0, |_, _| Ok(
+            parse_verified_connect_link(link, LinkKind::ConnectRequest, &p, 0, |_, _| Ok(
                 json!({"session_id":"other"})
             ))
             .unwrap_err()
