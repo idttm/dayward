@@ -1,4 +1,9 @@
 // Test-only JSON-lines adapter; never handles production keys.
+//
+// Wire 0.2: seal/first_seal also take "pq_signing" (the 32-byte ML-DSA-65
+// seed) and open takes "pq_public" (the pinned ML-DSA-65 key), because every
+// envelope is composite-signed; tag/verify on a PairSecret-keyed leg
+// (one_scan_claim, ack) take "pair_secret" instead of private/peer.
 package main
 
 import (
@@ -40,6 +45,19 @@ func run(r map[string]string) ([]byte, error) {
 			return nil, fmt.Errorf("unknown leg")
 		}
 		tr := dayward.Transcript{Leg: leg, SessionID: r["session"], BindingHash: r["hash"], Initiator: dayward.PartyIdentity{DID: r["a_did"], AgreementPublicKey: b("a_key")}, Responder: dayward.PartyIdentity{DID: r["b_did"], AgreementPublicKey: b("b_key")}}
+		if leg.UsesPairSecret() {
+			ps, e := dayward.NewPairSecret(b("pair_secret"))
+			if e != nil {
+				return nil, e
+			}
+			if r["op"] == "verify" {
+				if e := tr.VerifyTagWithPairSecret(ps, b("tag")); e != nil {
+					return nil, e
+				}
+				return []byte{}, nil
+			}
+			return tr.TagWithPairSecret(ps)
+		}
 		if r["op"] == "verify" {
 			// The port's own constant-time verification.
 			if e := tr.VerifyTag(b("private"), b("peer"), b("tag")); e != nil {
@@ -70,11 +88,16 @@ func run(r map[string]string) ([]byte, error) {
 		}
 		return []byte(v.DepositBindingHash()), nil
 	case "seal", "first_seal":
-		signing := ed25519.NewKeyFromSeed(b("signing"))
-		did, e := dayward.EncodeDIDKey(signing.Public().(ed25519.PublicKey))
+		ed := ed25519.NewKeyFromSeed(b("signing"))
+		did, e := dayward.EncodeDIDKey(ed.Public().(ed25519.PublicKey))
 		if e != nil {
 			return nil, e
 		}
+		pq, e := dayward.NewMLDSA65PrivateKey(b("pq_signing"))
+		if e != nil {
+			return nil, e
+		}
+		signing := dayward.CompositeSigningKey{Ed25519: ed, MLDSA65: pq}
 		opts := dayward.SealOptions{PairID: r["mailbox"], SenderDID: did, RecipientDID: r["recipient"], MyAgreementPrivateKey: b("private"), PeerAgreementPublicKey: b("peer")}
 		if r["op"] == "first_seal" {
 			v, e := dayward.SealOneScanFirstContact(b("payload"), opts, signing)
@@ -97,14 +120,14 @@ func run(r map[string]string) ([]byte, error) {
 		if e != nil {
 			return nil, e
 		}
-		pt, _, e := v.Open(b("private"), r["mailbox"], r["recipient"])
+		pt, _, e := v.OpenFirstContact(b("private"), r["mailbox"], r["recipient"])
 		return pt, e
 	case "open":
 		var s dayward.SignedEnvelope
 		if e := s.UnmarshalJSON(b("payload")); e != nil {
 			return nil, e
 		}
-		_, pt, e := dayward.OpenSigned(&s, ed25519.PublicKey(b("signing_public")), dayward.OpenOptions{PairID: r["mailbox"], MyAgreementPrivateKey: b("private"), PeerAgreementPublicKey: b("peer"), ExpectedRecipientDID: r["recipient"]})
+		_, pt, e := dayward.OpenSigned(&s, dayward.CompositeVerifyingKey{Ed25519: ed25519.PublicKey(b("signing_public")), MLDSA65: b("pq_public")}, dayward.OpenOptions{PairID: r["mailbox"], MyAgreementPrivateKey: b("private"), PeerAgreementPublicKey: b("peer"), ExpectedRecipientDID: r["recipient"]})
 		return pt, e
 	}
 	return nil, fmt.Errorf("unknown operation")

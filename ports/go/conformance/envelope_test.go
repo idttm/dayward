@@ -15,10 +15,21 @@ func init() { runners["envelope"] = runEnvelope }
 // ChaCha20-Poly1305 authenticating the length-prefixed AAD over the two DIDs.
 func runEnvelope(t *testing.T, _ *Set, c *Case) {
 	envelopeJSON := []byte(c.Str(t, "sealed_envelope_json_utf8"))
-	opts := dayward.OpenOptions{
-		PairID:                 c.Str(t, "pair_id"),
-		MyAgreementPrivateKey:  c.B64(t, "recipient_agreement_private_key_b64"),
-		PeerAgreementPublicKey: c.B64(t, "sender_agreement_public_key_b64"),
+	opts := dayward.OpenOptions{PairID: c.Str(t, "pair_id")}
+	var ps *dayward.PairSecret
+	switch src := c.Str(t, "key_source"); src {
+	case "pair_secret":
+		p, err := dayward.NewPairSecret(c.B64(t, "pair_secret_b64"))
+		if err != nil {
+			t.Fatalf("case %q: pair secret: %v", c.Name, err)
+		}
+		ps = &p
+		opts.PairSecret = ps
+	case "bootstrap_x25519":
+		opts.MyAgreementPrivateKey = c.B64(t, "recipient_agreement_private_key_b64")
+		opts.PeerAgreementPublicKey = c.B64(t, "sender_agreement_public_key_b64")
+	default:
+		t.Fatalf("case %q: unknown key_source %q", c.Name, src)
 	}
 	if did, ok := c.OptStr("expected_recipient_did"); ok {
 		opts.ExpectedRecipientDID = did
@@ -41,7 +52,12 @@ func runEnvelope(t *testing.T, _ *Set, c *Case) {
 	}
 	// The intermediate values the set publishes, so a failure localises to the
 	// step that actually diverged rather than to "the tag did not match".
-	key, err := dayward.MessageKey(opts.MyAgreementPrivateKey, opts.PeerAgreementPublicKey, opts.PairID)
+	var key []byte
+	if ps != nil {
+		key, err = ps.EnvelopeKey(opts.PairID)
+	} else {
+		key, err = dayward.BootstrapMessageKey(opts.MyAgreementPrivateKey, opts.PeerAgreementPublicKey, opts.PairID)
+	}
 	if err != nil {
 		t.Fatalf("deriving the message key failed: %v", err)
 	}
@@ -56,6 +72,7 @@ func runEnvelope(t *testing.T, _ *Set, c *Case) {
 		PairID:                 opts.PairID,
 		SenderDID:              env.SenderDID,
 		RecipientDID:           env.RecipientDID,
+		PairSecret:             ps,
 		MyAgreementPrivateKey:  opts.MyAgreementPrivateKey,
 		PeerAgreementPublicKey: opts.PeerAgreementPublicKey,
 	})

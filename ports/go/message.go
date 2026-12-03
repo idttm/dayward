@@ -9,7 +9,7 @@ import (
 
 // ProtocolVersion is the only version this build speaks. There is no
 // negotiation: SECURITY.md §17 is explicit that a mismatch is a hard stop.
-const ProtocolVersion = "0.1"
+const ProtocolVersion = "0.2"
 
 // Intent identifies what a negotiation is for.
 type Intent string

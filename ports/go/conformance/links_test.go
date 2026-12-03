@@ -1,6 +1,8 @@
 package conformance
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -112,22 +114,86 @@ func runConnectLink(t *testing.T, c *Case, cfg dayward.LinkConfig, leg dayward.C
 	}
 	checkAccept(t, c, err)
 
-	if want, ok := c.OptStr("payload_json_b64"); ok {
-		_ = want
-		// Accepted, so re-parsing for the compact JWS cannot fail; kept as a
-		// separate call rather than threading compact back out of the verifier,
-		// since only THIS check needs it.
-		_, compact, parseErr := cfg.ParseConnectLink(leg, raw)
-		if parseErr != nil {
-			t.Fatalf("case %q: re-parsing an accepted link failed: %v", c.Name, parseErr)
-		}
-		rebuilt, err := cfg.BuildConnectLink(leg, sessionID, compact)
+	_, compact, parseErr := cfg.ParseConnectLink(leg, raw)
+	if parseErr != nil {
+		t.Fatalf("case %q: re-parsing an accepted link failed: %v", c.Name, parseErr)
+	}
+	if want, ok := c.OptStr("payload_jws"); ok && compact != want {
+		t.Fatalf("fragment JWS differs from payload_jws")
+	}
+	if want, ok := c.OptInt("url_utf8_bytes"); ok && int64(len(raw)) != want {
+		t.Fatalf("link is %d UTF-8 bytes, vector says %d", len(raw), want)
+	}
+	if len(raw) > dayward.MaxConnectLinkUTF8Bytes {
+		t.Fatalf("link is %d bytes, over the 1536-byte cap", len(raw))
+	}
+	rebuilt, err := cfg.BuildConnectLink(leg, sessionID, compact)
+	if err != nil {
+		t.Fatalf("rebuilding the connect link failed: %v", err)
+	}
+	if rebuilt != raw {
+		t.Fatalf("rebuilt link differs\n got: %s\nwant: %s", rebuilt, raw)
+	}
+	if c.Has("carrier_b64u") {
+		checkLinkCarrier(t, c, leg, compact)
+	}
+}
+
+// checkLinkCarrier checks a leg-2 or leg-3 link's real, signed PQ carrier:
+// size, hash (= the link's pq_carrier_hash and the relay messageId), mailbox,
+// selection by hash, and the full carrier verification against the link.
+func checkLinkCarrier(t *testing.T, c *Case, leg dayward.ConnectLeg, compact string) {
+	carrier := c.B64(t, "carrier_b64u")
+	if want := c.Int(t, "carrier_bytes"); int64(len(carrier)) != want {
+		t.Fatalf("carrier is %d bytes, vector says %d", len(carrier), want)
+	}
+	hash := dayward.PQCarrierHash(carrier)
+	if hex.EncodeToString(hash) != c.Str(t, "carrier_hash_hex") || hex.EncodeToString(hash) != c.Str(t, "carrier_message_id") {
+		t.Fatalf("carrier hash / messageId differ")
+	}
+	if _, _, err := dayward.SelectPQCarrier([][]byte{[]byte("junk"), carrier}, hash); err != nil {
+		t.Fatalf("selecting the carrier failed: %v", err)
+	}
+	var capability, linkHash []byte
+	switch leg {
+	case dayward.ConnectLegAccept:
+		acc, err := dayward.VerifyConnectAcceptJWS(compact)
 		if err != nil {
-			t.Fatalf("rebuilding the connect link failed: %v", err)
+			t.Fatal(err)
 		}
-		if rebuilt != raw {
-			t.Fatalf("rebuilt link differs\n got: %s\nwant: %s", rebuilt, raw)
+		capability, linkHash = acc.PQCarrierCapability, acc.PQCarrierHash
+		if _, err := dayward.VerifyAcceptCarrier(carrier, acc); err != nil {
+			t.Fatalf("leg-2 carrier does not verify: %v", err)
 		}
+	case dayward.ConnectLegAck:
+		ack, err := dayward.VerifyConnectAckJWS(compact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		capability, linkHash = ack.PQCarrierCapability, ack.PQCarrierHash
+		// links.json's leg-3 case does not carry leg 1's commitment; use the
+		// carrier's own key in its place (shared resolution 17).
+		payload, err := dayward.PeekJWSPayload(string(carrier), dayward.PurposeConnectAckCarrier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ackCarrier, err := dayward.DecodeConnectAckCarrier(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		commitment := dayward.PQSigningKeyCommitment(ackCarrier.PQSigningPublicKey)
+		if _, err := dayward.VerifyAckCarrier(carrier, ack, commitment); err != nil {
+			t.Fatalf("leg-3 carrier does not verify: %v", err)
+		}
+	default:
+		t.Fatalf("leg %s has no carrier", leg)
+	}
+	if !bytes.Equal(linkHash, hash) {
+		t.Fatalf("the link's pq_carrier_hash is not the carrier's SHA-256")
+	}
+	mailbox, err := dayward.PQCarrierMailbox(capability)
+	if err != nil || mailbox != c.Str(t, "carrier_mailbox") {
+		t.Fatalf("carrier mailbox %s (%v), vector says %s", mailbox, err, c.Str(t, "carrier_mailbox"))
 	}
 }
 

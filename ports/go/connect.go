@@ -27,6 +27,10 @@ type ConnectRequest struct {
 	AgreementPublicKey []byte
 	SentAt             Time
 	SessionID          string
+	// InitiatorPQSigningKeyCommitment is SHA-256 of the initiator's ML-DSA-65
+	// public key (32 bytes, PROTOCOL.md §3.6). Leg 1 carries no PQ key; the
+	// key itself arrives on the leg-3 carrier and MUST hash to this.
+	InitiatorPQSigningKeyCommitment []byte
 }
 
 // BodyType implements Body.
@@ -43,7 +47,13 @@ func (r *ConnectRequest) Validate() error {
 	if err := ValidateAgreementPublicKey(r.AgreementPublicKey); err != nil {
 		return err
 	}
-	return validateIdentifier(r.SessionID, "session_id", MaxSessionIDScalars, ReasonInvalidSessionID)
+	if err := validateIdentifier(r.SessionID, "session_id", MaxSessionIDScalars, ReasonInvalidSessionID); err != nil {
+		return err
+	}
+	if len(r.InitiatorPQSigningKeyCommitment) != PQSigningKeyCommitmentSize {
+		return fail(ReasonInvalidPQSigningKeyCommitment, "initiator_pq_signing_key_commitment must be 32 bytes")
+	}
+	return nil
 }
 
 func (r *ConnectRequest) canonical() (obj, error) {
@@ -51,11 +61,12 @@ func (r *ConnectRequest) canonical() (obj, error) {
 		return nil, err
 	}
 	return obj{
-		"agreement_public_key": r.AgreementPublicKey,
-		"display_name":         r.DisplayName,
-		"sent_at":              r.SentAt,
-		"session_id":           r.SessionID,
-		"signing_did":          r.SigningDID,
+		"agreement_public_key":                r.AgreementPublicKey,
+		"display_name":                        r.DisplayName,
+		"initiator_pq_signing_key_commitment": r.InitiatorPQSigningKeyCommitment,
+		"sent_at":                             r.SentAt,
+		"session_id":                          r.SessionID,
+		"signing_did":                         r.SigningDID,
 	}, nil
 }
 
@@ -81,6 +92,11 @@ type ConnectAccept struct {
 	RequestHash string
 	// KeyConfirmation is the 32-byte rdv-kc-v1 tag. Required.
 	KeyConfirmation []byte
+	// PQCarrierCapability (16 bytes, fresh per link) names the leg-2
+	// carrier's relay mailbox; PQCarrierHash is SHA-256 of the carrier's exact
+	// bytes (PROTOCOL.md §8.10).
+	PQCarrierCapability []byte
+	PQCarrierHash       []byte
 }
 
 // BodyType implements Body.
@@ -106,7 +122,7 @@ func (a *ConnectAccept) Validate() error {
 	if len(a.KeyConfirmation) != KeyConfirmationTagSize {
 		return fail(ReasonMalformedPayload, "key_confirmation must be exactly 32 bytes")
 	}
-	return nil
+	return validateCarrierRef(a.PQCarrierCapability, a.PQCarrierHash)
 }
 
 func (a *ConnectAccept) canonical() (obj, error) {
@@ -114,13 +130,15 @@ func (a *ConnectAccept) canonical() (obj, error) {
 		return nil, err
 	}
 	return obj{
-		"agreement_public_key": a.AgreementPublicKey,
-		"display_name":         a.DisplayName,
-		"key_confirmation":     a.KeyConfirmation,
-		"request_hash":         a.RequestHash,
-		"sent_at":              a.SentAt,
-		"session_id":           a.SessionID,
-		"signing_did":          a.SigningDID,
+		"agreement_public_key":  a.AgreementPublicKey,
+		"display_name":          a.DisplayName,
+		"key_confirmation":      a.KeyConfirmation,
+		"pq_carrier_capability": a.PQCarrierCapability,
+		"pq_carrier_hash":       a.PQCarrierHash,
+		"request_hash":          a.RequestHash,
+		"sent_at":               a.SentAt,
+		"session_id":            a.SessionID,
+		"signing_did":           a.SigningDID,
 	}, nil
 }
 
@@ -141,6 +159,9 @@ type ConnectAck struct {
 	SigningDID      string
 	AcceptHash      string
 	KeyConfirmation []byte
+	// The leg-3 carrier's capability and hash (PROTOCOL.md §8.10).
+	PQCarrierCapability []byte
+	PQCarrierHash       []byte
 }
 
 // Validate applies PROTOCOL.md §8.2.
@@ -157,7 +178,7 @@ func (a *ConnectAck) Validate() error {
 	if len(a.KeyConfirmation) != KeyConfirmationTagSize {
 		return fail(ReasonMalformedPayload, "key_confirmation must be exactly 32 bytes")
 	}
-	return nil
+	return validateCarrierRef(a.PQCarrierCapability, a.PQCarrierHash)
 }
 
 func (a *ConnectAck) canonical() (obj, error) {
@@ -165,10 +186,12 @@ func (a *ConnectAck) canonical() (obj, error) {
 		return nil, err
 	}
 	return obj{
-		"accept_hash":      a.AcceptHash,
-		"key_confirmation": a.KeyConfirmation,
-		"session_id":       a.SessionID,
-		"signing_did":      a.SigningDID,
+		"accept_hash":           a.AcceptHash,
+		"key_confirmation":      a.KeyConfirmation,
+		"pq_carrier_capability": a.PQCarrierCapability,
+		"pq_carrier_hash":       a.PQCarrierHash,
+		"session_id":            a.SessionID,
+		"signing_did":           a.SigningDID,
 	}, nil
 }
 
@@ -206,23 +229,29 @@ type rawConnectRequest struct {
 	AgreementPublicKey *string `json:"agreement_public_key"`
 	SentAt             *Time   `json:"sent_at"`
 	SessionID          *string `json:"session_id"`
+	Commitment         *string `json:"initiator_pq_signing_key_commitment"`
 }
 
 func (r rawConnectRequest) decode() (*ConnectRequest, error) {
 	if r.DisplayName == nil || r.SigningDID == nil || r.AgreementPublicKey == nil ||
-		r.SentAt == nil || r.SessionID == nil {
+		r.SentAt == nil || r.SessionID == nil || r.Commitment == nil {
 		return nil, fail(ReasonMalformedPayload, "connect request is missing a required member")
 	}
 	key, err := decodeStdBase64(*r.AgreementPublicKey, "agreement_public_key", ReasonMalformedAgreementKey)
 	if err != nil {
 		return nil, err
 	}
+	commitment, err := decodeStdBase64(*r.Commitment, "initiator_pq_signing_key_commitment", ReasonInvalidPQSigningKeyCommitment)
+	if err != nil {
+		return nil, err
+	}
 	out := &ConnectRequest{
-		DisplayName:        *r.DisplayName,
-		SigningDID:         *r.SigningDID,
-		AgreementPublicKey: key,
-		SentAt:             *r.SentAt,
-		SessionID:          *r.SessionID,
+		DisplayName:                     *r.DisplayName,
+		SigningDID:                      *r.SigningDID,
+		AgreementPublicKey:              key,
+		SentAt:                          *r.SentAt,
+		SessionID:                       *r.SessionID,
+		InitiatorPQSigningKeyCommitment: commitment,
 	}
 	return out, out.Validate()
 }
@@ -237,13 +266,15 @@ func DecodeConnectRequest(data []byte) (*ConnectRequest, error) {
 }
 
 type rawConnectAccept struct {
-	DisplayName        *string `json:"display_name"`
-	SigningDID         *string `json:"signing_did"`
-	AgreementPublicKey *string `json:"agreement_public_key"`
-	SentAt             *Time   `json:"sent_at"`
-	SessionID          *string `json:"session_id"`
-	RequestHash        *string `json:"request_hash"`
-	KeyConfirmation    *string `json:"key_confirmation"`
+	DisplayName         *string `json:"display_name"`
+	SigningDID          *string `json:"signing_did"`
+	AgreementPublicKey  *string `json:"agreement_public_key"`
+	SentAt              *Time   `json:"sent_at"`
+	SessionID           *string `json:"session_id"`
+	RequestHash         *string `json:"request_hash"`
+	KeyConfirmation     *string `json:"key_confirmation"`
+	PQCarrierCapability *string `json:"pq_carrier_capability"`
+	PQCarrierHash       *string `json:"pq_carrier_hash"`
 }
 
 func (r rawConnectAccept) decode() (*ConnectAccept, error) {
@@ -264,14 +295,20 @@ func (r rawConnectAccept) decode() (*ConnectAccept, error) {
 	if err != nil {
 		return nil, err
 	}
+	capability, hash, err := decodeCarrierRef(r.PQCarrierCapability, r.PQCarrierHash)
+	if err != nil {
+		return nil, err
+	}
 	out := &ConnectAccept{
-		DisplayName:        *r.DisplayName,
-		SigningDID:         *r.SigningDID,
-		AgreementPublicKey: key,
-		SentAt:             *r.SentAt,
-		SessionID:          *r.SessionID,
-		RequestHash:        *r.RequestHash,
-		KeyConfirmation:    tag,
+		DisplayName:         *r.DisplayName,
+		SigningDID:          *r.SigningDID,
+		AgreementPublicKey:  key,
+		SentAt:              *r.SentAt,
+		SessionID:           *r.SessionID,
+		RequestHash:         *r.RequestHash,
+		KeyConfirmation:     tag,
+		PQCarrierCapability: capability,
+		PQCarrierHash:       hash,
 	}
 	return out, out.Validate()
 }
@@ -286,10 +323,12 @@ func DecodeConnectAccept(data []byte) (*ConnectAccept, error) {
 }
 
 type rawConnectAck struct {
-	SessionID       *string `json:"session_id"`
-	SigningDID      *string `json:"signing_did"`
-	AcceptHash      *string `json:"accept_hash"`
-	KeyConfirmation *string `json:"key_confirmation"`
+	SessionID           *string `json:"session_id"`
+	SigningDID          *string `json:"signing_did"`
+	AcceptHash          *string `json:"accept_hash"`
+	KeyConfirmation     *string `json:"key_confirmation"`
+	PQCarrierCapability *string `json:"pq_carrier_capability"`
+	PQCarrierHash       *string `json:"pq_carrier_hash"`
 }
 
 // ---------------------------------------------------------------------------
@@ -329,7 +368,7 @@ func verifyLeg[T any](compact string, purpose Purpose, decode func([]byte) (T, e
 		return zero, failCause(ReasonInvalidDID, "signing_did is not a valid did:key", err)
 	}
 	// 4. The actual cryptographic check, over the whole compact string.
-	if _, err := VerifyJWS(compact, purpose, public); err != nil {
+	if _, err := VerifyJWS(compact, purpose, CompositeVerifyingKey{Ed25519: public}); err != nil {
 		// 5. On failure the peeked value is discarded here and is never
 		// observed by anything else.
 		return zero, err
@@ -377,7 +416,7 @@ func SignConnectLeg(purpose Purpose, value interface {
 	if err != nil {
 		return "", err
 	}
-	return SignJWS(purpose, payload, private)
+	return SignJWS(purpose, payload, CompositeSigningKey{Ed25519: private})
 }
 
 // DecodeConnectAck parses a leg-3 payload from its canonical wire bytes.
@@ -396,11 +435,44 @@ func DecodeConnectAck(data []byte) (*ConnectAck, error) {
 	if err != nil {
 		return nil, err
 	}
+	capability, hash, err := decodeCarrierRef(raw.PQCarrierCapability, raw.PQCarrierHash)
+	if err != nil {
+		return nil, err
+	}
 	out := &ConnectAck{
-		SessionID:       *raw.SessionID,
-		SigningDID:      *raw.SigningDID,
-		AcceptHash:      *raw.AcceptHash,
-		KeyConfirmation: tag,
+		SessionID:           *raw.SessionID,
+		SigningDID:          *raw.SigningDID,
+		AcceptHash:          *raw.AcceptHash,
+		KeyConfirmation:     tag,
+		PQCarrierCapability: capability,
+		PQCarrierHash:       hash,
 	}
 	return out, out.Validate()
+}
+
+// validateCarrierRef checks a link leg's pq_carrier_capability (16 bytes) and
+// pq_carrier_hash (32 bytes).
+func validateCarrierRef(capability, hash []byte) error {
+	if len(capability) != PQCarrierCapabilitySize {
+		return fail(ReasonInvalidPQCarrierCapability, "pq_carrier_capability must be 16 bytes")
+	}
+	if len(hash) != PQCarrierHashSize {
+		return fail(ReasonInvalidPQCarrierHash, "pq_carrier_hash must be 32 bytes")
+	}
+	return nil
+}
+
+func decodeCarrierRef(capability, hash *string) ([]byte, []byte, error) {
+	if capability == nil || hash == nil {
+		return nil, nil, fail(ReasonMalformedPayload, "pq_carrier_capability and pq_carrier_hash are required")
+	}
+	c, err := decodeStdBase64(*capability, "pq_carrier_capability", ReasonInvalidPQCarrierCapability)
+	if err != nil {
+		return nil, nil, err
+	}
+	h, err := decodeStdBase64(*hash, "pq_carrier_hash", ReasonInvalidPQCarrierHash)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c, h, nil
 }

@@ -21,6 +21,15 @@ const DefaultLinkHost = "share.example.com"
 const (
 	InvitePathPrefix = "/i/"
 	FragmentPrefix   = "p="
+	// ConnectFragmentPrefix: since wire 0.2 a connect link's fragment is "j="
+	// followed by the leg's compact JWS verbatim — no {"jws":…} wrapper and no
+	// second base64 layer (TRANSPORT.md §14.2).
+	ConnectFragmentPrefix = "j="
+	// MaxConnectLinkUTF8Bytes: every connect link MUST stay at or under this
+	// (pasted into chats, rendered as a QR). Enforced when BUILDING a link
+	// (link_too_long); receivers do not refuse longer links yet (shared
+	// resolution 8).
+	MaxConnectLinkUTF8Bytes = 1536
 
 	// MaxFragmentUTF8Bytes bounds the fragment text BEFORE base64 decoding, and
 	// is measured in UTF-8 BYTES, not characters. Measuring in characters is a
@@ -100,7 +109,7 @@ type parsedLink struct {
 // The raw string is checked as it arrived, with no URL normalisation: nothing
 // may turn a link outside the grammar into one inside it. Percent-encoding, a
 // query or a second segment fails the segment's own charset check, in the caller.
-func (cfg LinkConfig) parseCommon(raw, prefix string, segmentEmpty Reason) (*parsedLink, error) {
+func (cfg LinkConfig) parseCommon(raw, prefix, fragmentPrefix string, segmentEmpty Reason) (*parsedLink, error) {
 	// The fragment's size cap must be measured on the bytes that actually
 	// arrived.
 	head, fragment, hasFragment := strings.Cut(raw, "#")
@@ -128,9 +137,13 @@ func (cfg LinkConfig) parseCommon(raw, prefix string, segmentEmpty Reason) (*par
 	if !hasFragment || fragment == "" {
 		return nil, fail(ReasonMissingFragment, "the payload rides in the fragment and there is none")
 	}
-	payload, ok := strings.CutPrefix(fragment, FragmentPrefix)
+	if fragmentPrefix == ConnectFragmentPrefix && strings.HasPrefix(fragment, FragmentPrefix) {
+		// The 0.6 connect grammar (shared resolution 7: invalid_link for now).
+		return nil, fail(ReasonInvalidLink, `a connect link carries "j=", not the 0.6 "p=" fragment`)
+	}
+	payload, ok := strings.CutPrefix(fragment, fragmentPrefix)
 	if !ok || payload == "" {
-		return nil, fail(ReasonInvalidFragmentPayload, `the fragment must begin with the literal "p="`)
+		return nil, fail(ReasonInvalidFragmentPayload, "the fragment must begin with the literal "+fragmentPrefix)
 	}
 	// Byte-counted, and before any decode.
 	if len(payload) > MaxFragmentUTF8Bytes {
@@ -211,7 +224,7 @@ func (cfg LinkConfig) BuildInviteLink(contextID string, m *ProtocolMessage) (str
 // any calendar write or other irreversible effect. Every string in it is
 // attacker-controlled text that your UI will render.
 func (cfg LinkConfig) ParseInviteLink(raw string) (contextID string, m *ProtocolMessage, err error) {
-	link, err := cfg.parseCommon(raw, InvitePathPrefix, ReasonMissingContextID)
+	link, err := cfg.parseCommon(raw, InvitePathPrefix, FragmentPrefix, ReasonMissingContextID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -236,7 +249,8 @@ func (cfg LinkConfig) ParseInviteLink(raw string) (contextID string, m *Protocol
 }
 
 // BuildConnectLink renders one of the three /connect* links around a compact
-// JWS. The fragment carries {"jws":"…"} canonically encoded.
+// JWS: https://<host>/<prefix>/<session_id>#j=<compact JWS>. A link over 1536
+// UTF-8 bytes is refused (link_too_long).
 func (cfg LinkConfig) BuildConnectLink(leg ConnectLeg, sessionID, compactJWS string) (string, error) {
 	if !isUUID(sessionID) {
 		return "", fail(ReasonInvalidLink, "a connect link's path segment must be a UUID")
@@ -244,15 +258,14 @@ func (cfg LinkConfig) BuildConnectLink(leg ConnectLeg, sessionID, compactJWS str
 	if compactJWS == "" {
 		return "", fail(ReasonInvalidLink, "no jws to carry")
 	}
-	payload, err := canonicalBytes(obj{"jws": compactJWS})
-	if err != nil {
+	if _, err := splitCompactShape(compactJWS); err != nil {
 		return "", err
 	}
-	encoded := b64url.EncodeToString(payload)
-	if len(encoded) > MaxFragmentUTF8Bytes {
-		return "", fail(ReasonPayloadTooLarge, "fragment would exceed its byte cap")
+	link := "https://" + cfg.host() + leg.prefix + sessionID + "#" + ConnectFragmentPrefix + compactJWS
+	if len(link) > MaxConnectLinkUTF8Bytes {
+		return "", fail(ReasonLinkTooLong, "a connect link must stay at or under 1536 UTF-8 bytes")
 	}
-	return "https://" + cfg.host() + leg.prefix + sessionID + "#" + FragmentPrefix + encoded, nil
+	return link, nil
 }
 
 // ParseConnectLink parses one of the three /connect* links and returns the
@@ -261,14 +274,15 @@ func (cfg LinkConfig) BuildConnectLink(leg ConnectLeg, sessionID, compactJWS str
 // A parser MUST be told which leg it expects and reject a different prefix
 // outright, before decoding anything — hence the leg argument.
 //
-// Every grammar-level failure is reported as ErrInvalidLink, the one reason
-// links.json uses for this family. The specific cause is
-// preserved as the wrapped error, so errors.Is(err, ErrWrongScheme) still
-// answers a support question that "handshake failed" would not.
+// Grammar failures are reported as ErrInvalidLink (the cause is wrapped, so
+// errors.Is(err, ErrWrongScheme) still answers a support question); a fragment
+// that is not "j=" + a compact JWS is invalid_fragment_payload (shared
+// resolution 15); an oversized JWS payload is payload_too_large.
 func (cfg LinkConfig) ParseConnectLink(leg ConnectLeg, raw string) (sessionID, compactJWS string, err error) {
-	link, err := cfg.parseCommon(raw, leg.prefix, ReasonInvalidLink)
+	link, err := cfg.parseCommon(raw, leg.prefix, ConnectFragmentPrefix, ReasonInvalidLink)
 	if err != nil {
-		if ReasonOf(err) == ReasonPayloadTooLarge {
+		switch ReasonOf(err) {
+		case ReasonPayloadTooLarge, ReasonInvalidFragmentPayload, ReasonInvalidLink:
 			return "", "", err
 		}
 		return "", "", failCause(ReasonInvalidLink, "connect link grammar refused this URL", err)
@@ -276,15 +290,38 @@ func (cfg LinkConfig) ParseConnectLink(leg ConnectLeg, raw string) (sessionID, c
 	if !isUUID(link.segment) {
 		return "", "", fail(ReasonInvalidLink, "a connect link's path segment must be a UUID")
 	}
-	data, err := decodeFragment(link.payload)
+	parts, err := splitCompactShape(link.payload)
 	if err != nil {
-		return "", "", err
+		return "", "", failCause(ReasonInvalidFragmentPayload, "the fragment is not a compact JWS", err)
 	}
-	var signed SignedEnvelope // {"jws":"…"} — the identical shape all three legs use
-	if err := signed.UnmarshalJSON(data); err != nil {
-		return "", "", err
+	// The decoded-payload cap bounds the JWS payload segment once decoded.
+	if b64url.DecodedLen(len(parts[1])) > MaxDecodedPayloadBytes {
+		return "", "", fail(ReasonPayloadTooLarge, "decoded JWS payload exceeds its byte cap")
 	}
-	return link.segment, signed.JWS, nil
+	return link.segment, link.payload, nil
+}
+
+// splitCompactShape checks only that s is three non-empty dot-separated
+// base64url segments; the JWS layer does the full §5 checks later.
+func splitCompactShape(s string) ([]string, error) {
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return nil, fail(ReasonWrongPartCount, "a compact JWS is exactly three dot-separated segments")
+	}
+	for _, p := range parts {
+		if p == "" {
+			return nil, fail(ReasonWrongPartCount, "a compact JWS segment may not be empty")
+		}
+		for i := 0; i < len(p); i++ {
+			c := p[i]
+			switch {
+			case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+			default:
+				return nil, fail(ReasonMalformedBase64, "segment contains a character outside the base64url alphabet")
+			}
+		}
+	}
+	return parts, nil
 }
 
 // The session-id binding check (PROTOCOL.md §8.4, transcript binding) is

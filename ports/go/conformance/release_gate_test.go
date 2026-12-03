@@ -49,7 +49,7 @@ func validateInventory(t *testing.T, sets []*Set) {
 			h.Write(part)
 		}
 	}
-	for _, name := range []string{"did_key", "pair_id", "jws", "wire_encoding", "envelope", "key_confirmation", "links", "relay_http", "one_scan", "one_scan_receipt", "timestamps", "mailbox_address"} {
+	for _, name := range []string{"did_key", "pair_id", "jws", "wire_encoding", "envelope", "key_confirmation", "links", "relay_http", "one_scan", "one_scan_receipt", "timestamps", "mailbox_address", "pair_secret", "pq_keys", "pq_carrier"} {
 		if !names[name] {
 			t.Fatalf("missing required set %s", name)
 		}

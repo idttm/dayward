@@ -42,11 +42,20 @@ func runKeyConfirmation(t *testing.T, _ *Set, c *Case) {
 			AgreementPublicKey: c.B64(t, "responder_agreement_public_key_b64"),
 		},
 	}
-	mine := c.B64(t, "my_agreement_private_key_b64")
-	peer := c.B64(t, "peer_agreement_public_key_b64")
 	tag := c.B64(t, "tag_b64")
-
-	err := tr.VerifyTag(mine, peer, tag)
+	var mine, peer []byte
+	var ps dayward.PairSecret
+	var err error
+	if leg.UsesPairSecret() {
+		ps, err = dayward.NewPairSecret(c.B64(t, "pair_secret_b64"))
+		if err == nil {
+			err = tr.VerifyTagWithPairSecret(ps, tag)
+		}
+	} else {
+		mine = c.B64(t, "my_agreement_private_key_b64")
+		peer = c.B64(t, "peer_agreement_public_key_b64")
+		err = tr.VerifyTag(mine, peer, tag)
+	}
 	if c.Expected(t) == "reject" {
 		checkReject(t, c, err, reason)
 		return
@@ -69,18 +78,28 @@ func runKeyConfirmation(t *testing.T, _ *Set, c *Case) {
 			t.Fatalf("transcript contains 0x7c; the encoding is length-prefixed, never separator-joined")
 		}
 	}
+	salt, info := dayward.KeyConfirmationHKDFSalt, dayward.ConfirmationKeyInfo(tr.SessionID)
+	if leg.UsesPairSecret() {
+		salt, info = dayward.PairSecretHKDFSalt, dayward.ConfirmationKeyV2Info(tr.SessionID)
+	}
 	if _, ok := c.OptStr("hkdf_salt_utf8"); ok {
-		if got, want := dayward.KeyConfirmationHKDFSalt, c.Str(t, "hkdf_salt_utf8"); got != want {
+		if got, want := salt, c.Str(t, "hkdf_salt_utf8"); got != want {
 			t.Fatalf("hkdf salt %q, want %q", got, want)
 		}
 	}
 	if _, ok := c.OptStr("hkdf_info_b64"); ok {
-		if got, want := dayward.ConfirmationKeyInfo(tr.SessionID), c.B64(t, "hkdf_info_b64"); !bytes.Equal(got, want) {
+		if got, want := info, c.B64(t, "hkdf_info_b64"); !bytes.Equal(got, want) {
 			t.Fatalf("hkdf info %x, want %x", got, want)
 		}
 	}
 	if _, ok := c.OptStr("confirmation_key_b64"); ok {
-		got, err := dayward.ConfirmationKey(mine, peer, tr.SessionID)
+		var got []byte
+		var err error
+		if leg.UsesPairSecret() {
+			got, err = ps.ConfirmationKey(tr.SessionID)
+		} else {
+			got, err = dayward.ConfirmationKey(mine, peer, tr.SessionID)
+		}
 		if err != nil {
 			t.Fatalf("deriving K_conf failed: %v", err)
 		}

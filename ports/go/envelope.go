@@ -1,7 +1,6 @@
 package dayward
 
 import (
-	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
@@ -106,15 +105,17 @@ func DecodeSealedEnvelope(data []byte) (*SealedEnvelope, error) {
 	return e, e.Validate()
 }
 
-// MessageKey derives the AEAD key for a pair (PROTOCOL.md §7.2):
+// BootstrapMessageKey derives the classical-only BOOTSTRAP AEAD key
+// (PROTOCOL.md §7.2), used since wire 0.2 ONLY for the one-scan first-contact
+// messages before a PairSecret exists (TRANSPORT.md §13.10). An active pair
+// uses PairSecret.EnvelopeKey.
 //
 //	Z = X25519(myAgreementPrivateKey, peerAgreementPublicKey)
 //	K = HKDF-SHA256(IKM: Z, salt: "rendezvous-v1", info: UTF8(pairId), L: 32)
 //
 // info is the pairId's bytes with NO framing at all — no length prefix, no
-// separator, no wrapper. Binding pairId there is what makes the same two
-// agreement keys derive a different message key per relationship.
-func MessageKey(myPrivate, peerPublic []byte, pairID string) ([]byte, error) {
+// separator, no wrapper.
+func BootstrapMessageKey(myPrivate, peerPublic []byte, pairID string) ([]byte, error) {
 	shared, err := agree(myPrivate, peerPublic)
 	if err != nil {
 		return nil, err
@@ -138,8 +139,13 @@ func EnvelopeAAD(senderDID, recipientDID string) []byte {
 }
 
 // SealOptions carries what Seal needs beyond the plaintext.
+//
+// The key source is EITHER PairSecret (an active pair, wire 0.2) OR the two
+// X25519 fields (the one-scan bootstrap key), never both.
 type SealOptions struct {
-	PairID string
+	// PairSecret, when set, keys the envelope from the pair's hybrid secret.
+	PairSecret *PairSecret
+	PairID     string
 	// SenderDID is your own DID for this pair. It goes in the AAD.
 	SenderDID string
 	// RecipientDID is the peer's DID for this pair.
@@ -156,7 +162,7 @@ type SealOptions struct {
 // The 12-byte nonce is drawn fresh from the system CSPRNG for every call. It is
 // never derived, never a counter, never reused.
 func Seal(plaintext []byte, opts SealOptions) (*SealedEnvelope, error) {
-	key, err := MessageKey(opts.MyAgreementPrivateKey, opts.PeerAgreementPublicKey, opts.PairID)
+	key, err := envelopeKey(opts.PairSecret, opts.MyAgreementPrivateKey, opts.PeerAgreementPublicKey, opts.PairID)
 	if err != nil {
 		return nil, err
 	}
@@ -179,8 +185,12 @@ func Seal(plaintext []byte, opts SealOptions) (*SealedEnvelope, error) {
 	return e, e.Validate()
 }
 
-// OpenOptions carries what Open needs beyond the envelope.
+// OpenOptions carries what Open needs beyond the envelope. The key source is
+// EITHER PairSecret OR the two X25519 fields (bootstrap), never both.
 type OpenOptions struct {
+	// PairSecret, when set, keys the envelope from the pair's hybrid secret
+	// (an active pair). Leave nil for a one-scan bootstrap envelope.
+	PairSecret *PairSecret
 	// PairID is the pair you believe you are opening under. It is compared to
 	// the envelope's own pair_id before any crypto work.
 	PairID string
@@ -223,7 +233,7 @@ func (e *SealedEnvelope) Open(opts OpenOptions) ([]byte, error) {
 	if opts.ExpectedRecipientDID != "" && !DIDKeyEquals(e.RecipientDID, opts.ExpectedRecipientDID) {
 		return nil, fail(ReasonRecipientMismatch, "envelope is addressed to another recipient")
 	}
-	key, err := MessageKey(opts.MyAgreementPrivateKey, opts.PeerAgreementPublicKey, e.PairID)
+	key, err := envelopeKey(opts.PairSecret, opts.MyAgreementPrivateKey, opts.PeerAgreementPublicKey, e.PairID)
 	if err != nil {
 		// Fail closed at key agreement rather than deriving some key from a
 		// degenerate point and only failing at the tag — but report it as an
@@ -253,13 +263,14 @@ type SignedEnvelope struct {
 	JWS string
 }
 
-// SignEnvelope serializes e canonically and signs those bytes.
-func SignEnvelope(e *SealedEnvelope, private ed25519.PrivateKey) (*SignedEnvelope, error) {
+// SignEnvelope serializes e canonically and composite-signs those bytes
+// (DW-MLDSA65-Ed25519-v1).
+func SignEnvelope(e *SealedEnvelope, key CompositeSigningKey) (*SignedEnvelope, error) {
 	payload, err := e.CanonicalJSON()
 	if err != nil {
 		return nil, err
 	}
-	compact, err := SignJWS(PurposeEnvelope, payload, private)
+	compact, err := SignJWS(PurposeEnvelope, payload, key)
 	if err != nil {
 		return nil, err
 	}
@@ -289,14 +300,15 @@ func (s *SignedEnvelope) UnmarshalJSON(data []byte) error {
 // OpenSigned performs the full receive path of PROTOCOL.md §7.5, in the
 // normative order.
 //
-// peerSigningKey is the Ed25519 key you have ON RECORD for this pair's peer —
-// never a key derived from anything inside the message. Step 2, re-encoding
+// peer is the Ed25519 key and the PINNED ML-DSA-65 key you have ON RECORD for
+// this pair's peer — never keys derived from anything inside the message. Both
+// halves of the composite signature must verify. Step 2, re-encoding
 // that key as a did:key and requiring it to equal the carried sender_did, is
 // what closes strip-and-re-sign: without it, anyone who intercepts an envelope
 // can re-sign the identical SealedEnvelope bytes with their own key and hand it
 // on, with sender_did still naming the original sender.
-func OpenSigned(s *SignedEnvelope, peerSigningKey ed25519.PublicKey, opts OpenOptions) (envelope *SealedEnvelope, plaintext []byte, err error) {
-	payload, err := VerifyJWS(s.JWS, PurposeEnvelope, peerSigningKey)
+func OpenSigned(s *SignedEnvelope, peer CompositeVerifyingKey, opts OpenOptions) (envelope *SealedEnvelope, plaintext []byte, err error) {
+	payload, err := VerifyJWS(s.JWS, PurposeEnvelope, peer)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -304,7 +316,7 @@ func OpenSigned(s *SignedEnvelope, peerSigningKey ed25519.PublicKey, opts OpenOp
 	if err != nil {
 		return nil, nil, err
 	}
-	signerDID, err := EncodeDIDKey(peerSigningKey)
+	signerDID, err := EncodeDIDKey(peer.Ed25519)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -316,4 +328,16 @@ func OpenSigned(s *SignedEnvelope, peerSigningKey ed25519.PublicKey, opts OpenOp
 		return nil, nil, err
 	}
 	return e, pt, nil
+}
+
+// envelopeKey picks the key source: the PairSecret for an active pair, else the
+// X25519 bootstrap key. Supplying both is refused rather than guessed at.
+func envelopeKey(ps *PairSecret, myPrivate, peerPublic []byte, pairID string) ([]byte, error) {
+	if ps != nil {
+		if len(myPrivate) != 0 || len(peerPublic) != 0 {
+			return nil, fail(ReasonLegRequiresPairSecret, "an envelope is keyed from the pair secret OR the bootstrap X25519 keys, never both")
+		}
+		return ps.EnvelopeKey(pairID)
+	}
+	return BootstrapMessageKey(myPrivate, peerPublic, pairID)
 }

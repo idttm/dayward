@@ -23,10 +23,18 @@ func runJWS(t *testing.T, _ *Set, c *Case) {
 		t.Fatalf("purpose %s pins %q, vector says %q", name, purpose.ProtectedHeader(), want)
 	}
 
-	pub := ed25519.PublicKey(c.B64(t, "public_key_b64"))
+	key := dayward.CompositeVerifyingKey{
+		Ed25519: ed25519.PublicKey(c.B64(t, "public_key_b64")),
+		MLDSA65: c.B64(t, "pq_public_key_b64"),
+	}
 	compact := c.Str(t, "compact_jws")
+	if alg, ok := c.OptStr("alg"); ok {
+		if want := alg == dayward.CompositeAlgorithm; purpose.IsComposite() != want {
+			t.Fatalf("purpose %s: composite=%v, vector alg %q", name, purpose.IsComposite(), alg)
+		}
+	}
 
-	payload, err := dayward.VerifyJWS(compact, purpose, pub)
+	payload, err := dayward.VerifyJWS(compact, purpose, key)
 	if c.Expected(t) == "reject" {
 		checkReject(t, c, err, reason)
 		return

@@ -24,6 +24,10 @@ const keyConfirmationInfoLabel = "rdv-kc-v1"
 type ConfirmationLeg struct {
 	name  string
 	label string
+	// pairSecret: keyed from the PairSecret (dayward/kc/v2) rather than X25519
+	// (rdv-kc-v1). Wire 0.2: leg 3 (ack) and the one-scan claim. Leg 2 is
+	// X25519-keyed because no PairSecret exists when the responder sends it.
+	pairSecret bool
 }
 
 // The legs that carry a tag: two of the connect handshake, and the one-scan
@@ -31,13 +35,13 @@ type ConfirmationLeg struct {
 // precedes use, because neither side becomes usable before the tag covering it
 // verifies.
 var (
-	LegAccept         = ConfirmationLeg{"accept", "rdv-kc-accept-v1"}
-	LegAck            = ConfirmationLeg{"ack", "rdv-kc-ack-v1"}
-	LegOneScanDeposit = ConfirmationLeg{"one_scan_deposit", "rdv-kc-osdep-v1"}
-	LegOneScanClaim   = ConfirmationLeg{"one_scan_claim", "rdv-kc-osclaim-v1"}
-	LegCheckCode      = ConfirmationLeg{"check_code", "rdv-checkcode-v1"}
-	LegOneScanDecline = ConfirmationLeg{"one_scan_decline", "rdv-kc-osdecline-v1"}
-	LegOneScanReceipt = ConfirmationLeg{"one_scan_receipt", "rdv-kc-oslockreceipt-v1"}
+	LegAccept         = ConfirmationLeg{"accept", "rdv-kc-accept-v1", false}
+	LegAck            = ConfirmationLeg{"ack", "rdv-kc-ack-v1", true}
+	LegOneScanDeposit = ConfirmationLeg{"one_scan_deposit", "rdv-kc-osdep-v1", false}
+	LegOneScanClaim   = ConfirmationLeg{"one_scan_claim", "rdv-kc-osclaim-v1", true}
+	LegCheckCode      = ConfirmationLeg{"check_code", "rdv-checkcode-v1", false}
+	LegOneScanDecline = ConfirmationLeg{"one_scan_decline", "rdv-kc-osdecline-v1", false}
+	LegOneScanReceipt = ConfirmationLeg{"one_scan_receipt", "rdv-kc-oslockreceipt-v1", false}
 )
 
 // LegByName looks a leg up by its machine name ("accept", "one_scan_deposit", …).
@@ -66,6 +70,19 @@ func (l ConfirmationLeg) String() string { return l.name }
 
 // Label returns the transcript label this leg pins.
 func (l ConfirmationLeg) Label() string { return l.label }
+
+// UsesPairSecret reports whether the leg's tag is keyed from the PairSecret
+// (dayward/kc/v2) rather than X25519 (rdv-kc-v1).
+func (l ConfirmationLeg) UsesPairSecret() bool { return l.pairSecret }
+
+// mismatchReason is the refusal of a wrong tag: key_confirmation_mismatch for
+// the lock receipt (as one_scan_receipt.json names it), tag_mismatch elsewhere.
+func (l ConfirmationLeg) mismatchReason() Reason {
+	if l == LegOneScanReceipt {
+		return ReasonKeyConfirmationMismatch
+	}
+	return ReasonTagMismatch
+}
 
 func (l ConfirmationLeg) bindingHashReason() Reason {
 	if l == LegAck {
@@ -232,6 +249,9 @@ func ConfirmationKey(myPrivate, peerPublic []byte, sessionID string) ([]byte, er
 // role slots on purpose: which key you hold has nothing to do with which role
 // slot your identity belongs in.
 func (tr Transcript) Tag(myPrivate, peerPublic []byte) ([]byte, error) {
+	if tr.Leg.pairSecret {
+		return nil, fail(ReasonLegRequiresPairSecret, "leg "+tr.Leg.name+" is keyed from the pair secret")
+	}
 	transcript, err := tr.Encode()
 	if err != nil {
 		return nil, err
@@ -252,7 +272,42 @@ func (tr Transcript) VerifyTag(myPrivate, peerPublic, tag []byte) error {
 		return err
 	}
 	if !hmac.Equal(want, tag) {
-		return fail(ReasonTagMismatch, "key confirmation tag does not match the transcript")
+		return fail(tr.Leg.mismatchReason(), "key confirmation tag does not match the transcript")
+	}
+	return nil
+}
+
+// TagWithPairSecret computes the tag of a PairSecret-keyed leg (leg 3, one-scan
+// claim): HMAC-SHA256(K_conf, transcript) with K_conf = HKDF-SHA256(PairSecret,
+// "dayward-v2", LP32(["dayward/kc/v2", session_id]), 32). Refused for an
+// X25519-keyed leg (leg_requires_agreement_keys): a leg is keyed one way,
+// never both.
+func (tr Transcript) TagWithPairSecret(ps PairSecret) ([]byte, error) {
+	if !tr.Leg.pairSecret {
+		return nil, fail(ReasonLegRequiresAgreementKeys, "leg "+tr.Leg.name+" is keyed from X25519 agreement keys")
+	}
+	transcript, err := tr.Encode()
+	if err != nil {
+		return nil, err
+	}
+	key, err := ps.ConfirmationKey(tr.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(transcript)
+	return mac.Sum(nil), nil
+}
+
+// VerifyTagWithPairSecret recomputes a PairSecret-keyed tag and compares it in
+// constant time (tag_mismatch).
+func (tr Transcript) VerifyTagWithPairSecret(ps PairSecret, tag []byte) error {
+	want, err := tr.TagWithPairSecret(ps)
+	if err != nil {
+		return err
+	}
+	if !hmac.Equal(want, tag) {
+		return fail(tr.Leg.mismatchReason(), "key confirmation tag does not match the transcript")
 	}
 	return nil
 }
