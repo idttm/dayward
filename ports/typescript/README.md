@@ -1,57 +1,115 @@
 # @dayward/kit: the Dayward protocol in TypeScript
 
-A library for the [Dayward protocol](../../README.md): `did:key` identities, the three-leg connect
-handshake, sealed and signed envelopes, link carriage and the relay mailbox client. It implements the
-message formats and the cryptography; storage, user interface and human approval are yours.
+A library for the [Dayward protocol](../../README.md): hybrid post-quantum pair identities
+(`did:key` Ed25519 + ML-DSA-65, X25519 + X-Wing), the three-leg connect handshake with its PQ
+carriers, the one-scan flow, sealed and composite-signed envelopes, link carriage and the relay
+mailbox client. It implements the message formats and the cryptography; storage, user interface and
+human approval are yours.
 
-Requires Node 22.18 or later. ESM only, strict TypeScript. No runtime dependencies: the cryptography
-is `node:crypto`.
+**Status: wire 0.2 (Dayward 0.7).** Version 0.7.0 of this package speaks only wire 0.2; a Dayward 0.6
+token or QR is refused as `legacy_protocol`, so both devices must run 0.7.
+
+Requires Node 22.18 or later. ESM only, strict TypeScript. Classical cryptography is `node:crypto`;
+ML-DSA-65 and X-Wing come from [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum)
+0.7.1, pinned exactly (with `@noble/curves`, `@noble/hashes` and `@noble/ciphers` 2.4.0 under it).
 
 ## Install
 
 The package is not on npm. Build it from a checkout, then install it by path:
 
 ```bash
-git clone --branch v0.6.0 https://github.com/idttm/dayward.git
+git clone --branch v0.7.0 https://github.com/idttm/dayward.git
 cd dayward/ports/typescript && npm ci && npm run build
 cd /path/to/your/project && npm install /path/to/dayward/ports/typescript
 ```
+
+## Connect two peers
+
+Three EdDSA-signed legs, each carried to the other device **by a human** as a link of at most 1536
+bytes (`https://<host>/connect…/<session UUID>#j=<compact JWS>`), plus two composite-signed PQ
+carriers that the legs name by capability and hash and that travel through a relay mailbox. Both
+devices are in one process here for brevity; `relay` is any `RelayClient`.
+
+```ts
+import { randomUUID } from 'node:crypto';
+import {
+  Instant, PairIdentity, buildConnectLink, checkFreshness, completeConnectAsResponder,
+  fetchConnectCarrierCandidates, makeConnectAccept, makeConnectAck, makeConnectRequest,
+  parseConnectLink, postConnectCarrier,
+} from '@dayward/kit';
+
+const LINKS = { host: 'share.example.com' };                 // your own link host
+const sessionId = randomUUID();
+
+// ─── A, the initiator. A per-relationship identity: never reused across relationships. ───
+const a = PairIdentity.generate();                           // persist its seeds in the keychain
+const request = makeConnectRequest({ initiator: a, displayName: 'Alex', sentAt: Instant.now(), sessionId });
+const link1 = buildConnectLink('request', request.compactJws, sessionId, LINKS);   // to B, by hand
+
+// ─── B receives the link. Show displayName (unverified) and get an affirmative action. ───
+const seenByB = parseConnectLink(link1, 'request', LINKS);
+checkFreshness(seenByB.value.sentAt, Instant.now());
+const b = PairIdentity.generate();
+const accepted = makeConnectAccept({ receivedRequest: seenByB, responder: b, displayName: 'Bailey', sentAt: Instant.now() });
+await postConnectCarrier(relay, accepted.carrier);           // X-Wing + ML-DSA keys, composite-signed
+const link2 = buildConnectLink('accept', accepted.accept.compactJws, sessionId, LINKS);
+
+// ─── A verifies leg 2 and its carrier, encapsulates, and derives the PairSecret. ───
+const seenByA = parseConnectLink(link2, 'accept', LINKS);
+const acked = makeConnectAck({
+  sentRequest: request,                                      // from A's OWN row
+  receivedAccept: seenByA,
+  acceptCarrierCandidates: await fetchConnectCarrierCandidates(relay, seenByA.value.pqCarrierCapability),
+  initiator: a,
+});
+await postConnectCarrier(relay, acked.carrier);
+const link3 = buildConnectLink('ack', acked.ack.compactJws, sessionId, LINKS);
+// acked.pairId, acked.pairSecret, acked.peer (pin peer.pqSigningPublicKey): A is active.
+
+// ─── B checks leg 3 and its carrier against B's OWN record, then decapsulates. ───
+const seenAck = parseConnectLink(link3, 'ack', LINKS);
+const done = completeConnectAsResponder({
+  receivedRequest: seenByB, sentAccept: accepted.accept, receivedAck: seenAck,
+  ackCarrierCandidates: await fetchConnectCarrierCandidates(relay, seenAck.value.pqCarrierCapability),
+  responder: b,
+});
+// done.pairSecret equals acked.pairSecret.
+```
+
+The carrier is selected by its SHA-256 among everything in the carrier mailbox, so junk written there
+by anyone else is skipped; a missing, altered or oversized carrier is `carrier_missing`,
+`carrier_hash_mismatch` or `carrier_too_large`, and A's ML-DSA key must hash to the leg-1 commitment
+(`pq_signing_key_commitment_mismatch`). The lower-level pieces (`signConnectRequest`,
+`verifyConnectAcceptCarrier`, `roleKeyedInputs`, `derivePairSecret`, …) stay exported.
 
 ## Seal a message
 
 ```ts
 import {
-  Ed25519PrivateKey, X25519PrivateKey, decodeSignedEnvelope, deriveMailboxAddress,
-  derivePairIdChecked, encodeSignedEnvelope, openSigned, seal,
+  CompositeVerifyingKey, decodeSignedEnvelope, deriveMailboxAddress, encodeSignedEnvelope, openSigned, seal,
 } from '@dayward/kit';
-
-const alice = { sign: Ed25519PrivateKey.generate(), agree: X25519PrivateKey.generate() };
-const bob = { sign: Ed25519PrivateKey.generate(), agree: X25519PrivateKey.generate() };
-const pair = derivePairIdChecked(alice.sign.toDid(), bob.sign.toDid());   // the same on both sides
 
 const jws = seal({
   plaintext: new TextEncoder().encode('hello'),
-  myAgreementPrivateKey: alice.agree, mySigningPrivateKey: alice.sign,
-  peerAgreementPublicKey: bob.agree.publicKey,
-  senderDid: alice.sign.toDid(), recipientDid: bob.sign.toDid(), pairId: pair,
+  mySigningKey: a.signing,                                   // Ed25519 + ML-DSA-65
+  senderDid: a.did, recipientDid: b.did,
+  pairId: acked.pairId, pairSecret: acked.pairSecret,
 });
-const body = encodeSignedEnvelope(jws);                                   // {"jws":"…"}
+const body = encodeSignedEnvelope(jws);                      // {"jws":"…"}
 
 const opened = openSigned({
   compactJws: decodeSignedEnvelope(body),
-  peerSigningPublicKey: alice.sign.publicKey,                             // from YOUR record of the pair
-  myAgreementPrivateKey: bob.agree, peerAgreementPublicKey: alice.agree.publicKey,
-  pairId: pair, expectedRecipientDid: bob.sign.toDid(),
+  peerSigningKey: CompositeVerifyingKey.fromDid(done.peer.did, done.peer.pqSigningPublicKey),   // YOUR record
+  pairSecret: done.pairSecret, pairId: done.pairId, expectedRecipientDid: b.did,
 });
 
-const mailbox = deriveMailboxAddress(alice.agree, bob.agree.publicKey, pair);
+const mailbox = deriveMailboxAddress(done.pairSecret, done.pairId);
 ```
 
 `mailbox` is the relay mailbox id of an active pair
-([TRANSPORT §13.11](../../Spec/TRANSPORT.md#1311-the-long-term-mailbox-address--derived-from-the-shared-secret-not-from-the-pairid)).
-Never use the bare `pairId` there: anyone who saw both DIDs can compute it and fill the mailbox. The
-`pairId` stays the envelope's `pair_id` and the dedupe key, and the one-scan deposit mailbox keeps
-its own id. Both peers must use the same rule.
+([TRANSPORT §13.11](../../Spec/TRANSPORT.md)), derived from the PairSecret. Never use the bare
+`pairId` there: anyone who saw both DIDs can compute it and fill the mailbox. The `pairId` stays the
+envelope's `pair_id` and the dedupe key, and the one-scan deposit mailbox keeps its own id.
 
 ## Send it through a relay
 
@@ -84,110 +142,23 @@ one row alone did not fit, and `insecure_relay_url` means the base URL was refus
 HTTP exchange: one call that asks for smaller pages, or drains several, makes several exchanges and can
 take several times as long.
 
-## Connect two peers
+## One scan
 
-Three signed legs, each carried to the other device **by a human**: a link pasted into a chat, a
-scanned code. Both devices are in one process here for brevity.
-
-```ts
-import { randomUUID } from 'node:crypto';
-import {
-  Ed25519PrivateKey, Instant, X25519PrivateKey, buildConnectLink, checkFreshness, compactJwsHash,
-  computeTag, derivePairIdChecked, parseConnectLink, roleKeyedInputs, signConnectAccept,
-  signConnectAck, signConnectRequest, verifyTag,
-} from '@dayward/kit';
-
-const LINKS = { host: 'share.example.com' };                  // your own link host
-
-// ─── A, the initiator. A per-relationship identity: never reused across relationships. ───
-const aSign = Ed25519PrivateKey.generate();
-const aAgree = X25519PrivateKey.generate();
-const aDid = aSign.toDid();
-const sessionId = randomUUID();
-
-const leg1 = signConnectRequest({
-  displayName: 'Alex', signingDid: aDid, agreementPublicKey: aAgree.publicKey,
-  sentAt: Instant.now(), sessionId,
-}, aSign);
-
-const link1 = buildConnectLink('request', leg1, sessionId, LINKS);   // send this to B, by hand
-const aRequestHash = compactJwsHash(leg1.jws);                // persist it — see below
-
-// ─── B receives the link. ───
-const seen = parseConnectLink(link1, 'request', LINKS);
-checkFreshness(seen.value.sentAt, Instant.now());
-// Show seen.value.displayName to a human and get an affirmative action.
-// NOTHING may be persisted as a relationship before that, and the name is NOT verified.
-
-const bSign = Ed25519PrivateKey.generate();
-const bAgree = X25519PrivateKey.generate();
-const bDid = bSign.toDid();
-const bPeer = { did: seen.value.signingDid, agreementPublicKey: seen.value.agreementPublicKey };
-const me   = { did: bDid, agreementPublicKey: bAgree.publicKey };
-
-const tag2 = computeTag(roleKeyedInputs({
-  leg: 'accept',
-  sessionId,
-  bindingHash: compactJwsHash(seen.compactJws),
-  myRole: 'responder',        // B sent leg 2 → B is the responder, on BOTH devices, forever
-  me,                         // always your OWN local identity
-  peer: bPeer,                // always what you PERSISTED for the peer
-  myAgreementPrivateKey: bAgree,
-}));
-
-const leg2 = signConnectAccept({
-  displayName: 'Bailey', signingDid: bDid, agreementPublicKey: bAgree.publicKey,
-  sentAt: Instant.now(), sessionId,
-  requestHash: compactJwsHash(seen.compactJws),
-  keyConfirmation: tag2,
-}, bSign);
-const link2 = buildConnectLink('accept', leg2, sessionId, LINKS);
-
-// ─── A verifies leg 2. A's human approves here too, before A stores the pair. ───
-const acc = parseConnectLink(link2, 'accept', LINKS);
-checkFreshness(acc.value.sentAt, Instant.now());
-if (acc.value.requestHash !== aRequestHash) throw new Error('wrong link pasted');  // cheap gate FIRST
-const aPeer = { did: acc.value.signingDid, agreementPublicKey: acc.value.agreementPublicKey };
-
-verifyTag(roleKeyedInputs({
-  leg: 'accept', sessionId,
-  bindingHash: aRequestHash,          // from A's OWN row, never from the message
-  myRole: 'initiator',
-  me: { did: aDid, agreementPublicKey: aAgree.publicKey },
-  peer: aPeer,
-  myAgreementPrivateKey: aAgree,
-}), acc.value.keyConfirmation);
-
-const pairId = derivePairIdChecked(aDid, aPeer.did);   // both sides get the same string
-
-// ─── Leg 3 closes it. ───
-const acceptHash = compactJwsHash(acc.compactJws);
-const leg3 = signConnectAck({
-  sessionId, signingDid: aDid, acceptHash,
-  keyConfirmation: computeTag(roleKeyedInputs({
-    leg: 'ack', sessionId, bindingHash: acceptHash, myRole: 'initiator',
-    me: { did: aDid, agreementPublicKey: aAgree.publicKey }, peer: aPeer,
-    myAgreementPrivateKey: aAgree,
-  })),
-}, aSign);
-const link3 = buildConnectLink('ack', leg3, sessionId, LINKS);
-
-// ─── B checks leg 3 against B's OWN record, never against the ack itself. ───
-const ack = parseConnectLink(link3, 'ack', LINKS);
-if (ack.value.signingDid !== bPeer.did) throw new Error('not the peer of this session');
-if (ack.value.acceptHash !== compactJwsHash(leg2.jws)) throw new Error('not an answer to this accept');
-verifyTag(roleKeyedInputs({
-  leg: 'ack', sessionId, bindingHash: compactJwsHash(leg2.jws), myRole: 'responder',
-  me, peer: bPeer, myAgreementPrivateKey: bAgree,
-}), ack.value.keyConfirmation);
-```
+The QR carries `initiator_pq_signing_key_commitment`; the deposit carries the scanner's X-Wing and
+ML-DSA-65 keys; the confirm carries the X-Wing ciphertext; every first-contact wrapper carries its
+sender's ML-DSA-65 key. `sealFirstContact` / `openFirstContact` (with `senderPq: { commitment }` on
+the scanner's side), `checkDepositAgainstWrapper`, `oneScanPairSecretParties` with
+`encapsulatePairSecret` / `decapsulatePairSecret`, and a PairSecret-keyed `one_scan_claim` tag make
+up the flow; `test/one-scan.test.ts` runs it end to end.
 
 ## Rules the library cannot enforce for you
 
 - **Role slots are keyed by role.** `roleKeyedInputs` takes `myRole`, `me` and `peer`, never a
   "sender": `initiator` is whoever sent leg 1, on both devices, for every leg.
 - **`me` is your local identity, `peer` is what you persisted**, never a value taken out of the
-  message you are verifying. The same holds for `peerSigningPublicKey` and `peerAgreementPublicKey`.
+  message you are verifying. The same holds for `peerSigningKey` and `peerAgreementPublicKey`.
+- **Pin the peer's ML-DSA-65 key** when the pair goes active and verify every envelope against it.
+- **The PairSecret is long-term key material.** Keep it (and the identity seeds) in the keychain.
 - **Deduplicate** on `(pairId, header.message_id)` before any side effect. The envelope has no replay
   protection.
 - **Keep the compact JWS string as received.** `requestHash` and `acceptHash` are digests of it.
@@ -203,12 +174,15 @@ verifyTag(roleKeyedInputs({
 | Module | What it holds |
 |---|---|
 | `keys` | Ed25519 and X25519 keys, `did:key`, point validation |
+| `pq` | ML-DSA-65, X-Wing, the composite key, `PairIdentity`, the key commitment |
+| `pair-secret` | the hybrid PairSecret, its ten- and fourteen-field transcripts |
 | `pair-id`, `mailbox-address` | the pair identifier; the secret mailbox address |
-| `jws` | compact JWS with five pinned purposes |
+| `jws` | compact JWS with seven pinned purposes; 0.6 headers refused as `legacy_protocol` |
 | `wire` | message header and all nine `body_type` values |
-| `connect` | the three legs, signing, proof of possession |
-| `envelope` | seal, open, `{"jws":"…"}` |
-| `key-confirmation` | `rdv-kc-v1` transcript, key and tag |
+| `connect` | the three legs and two carriers, signing, proof of possession, carrier selection |
+| `connect-flow` | make request / accept / ack, complete as responder, carrier relay glue |
+| `envelope` | seal, open, `{"jws":"…"}`; PairSecret key, bootstrap key for first contact |
+| `key-confirmation` | `rdv-kc-v1` (X25519) and `dayward/kc/v2` (PairSecret) keys and tags |
 | `one-scan` | QR, deposit, receipt, confirm, decline, check code, first-contact envelope |
 | `links` | `/i/` and `/connect*` links, size caps, freshness |
 | `relay` | mailbox client, preflight, cursor, error mapping |
@@ -223,7 +197,7 @@ npm run typecheck
 npm run build
 ```
 
-`npm test` runs the unit tests and then all 286 cases of the twelve vector sets, and checks their
+`npm test` runs the unit tests and then all 330 cases of the fifteen vector sets, and checks their
 counts and digest against `Spec/vector_manifest.json`. A missing set or a skipped case fails it. See
 [docs/CONFORMANCE.md](../../docs/CONFORMANCE.md). Conformance does not certify an application's
 storage, consent or user interface.
@@ -243,6 +217,9 @@ mailbox id. See [Spec/SECURITY.md](../../Spec/SECURITY.md).
 ## Choices the specification leaves open
 
 - A `/connect*` link reports every segment failure as `invalid_link`.
+- Reason strings the specification does not name: `degenerate_pair_secret` (a stored PairSecret of
+  32 zero bytes), `request_hash_mismatch`, `accept_hash_mismatch` and `peer_mismatch` (the
+  connect-flow gates).
 - `protocol_version` is checked once, in `decodeProtocolMessage`, so every path inherits it.
 - Links are checked on the raw string: exactly `https://<host>/`, with no userinfo, port, query,
   percent-escape, dot segment, space or control character.

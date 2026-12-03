@@ -119,7 +119,46 @@ export type DaywardErrorCode =
   // The exchange did not finish before its deadline. Retryable.
   | 'response_timeout'
   // A 2xx body is longer than `maxResponseBytes`. `list` and `drain` ask for a smaller page first.
-  | 'response_too_large';
+  | 'response_too_large'
+  // ---- wire 0.2 (Dayward 0.7, hybrid post-quantum) ----
+  // A Dayward 0.6 JWS header literal (PROTOCOL.md §5.2) or a 0.6 one-scan QR (TRANSPORT.md
+  // §13.10.2). A refusal, never a fallback: "the other phone must update".
+  | 'legacy_protocol'
+  // A key of the wrong type was handed to a purpose (an Ed25519 key for a composite purpose, or
+  // the reverse). A programming error, never a wire condition.
+  | 'algorithm_not_allowed_for_purpose'
+  // §3.6: post-quantum values of the wrong length, refused at decode.
+  | 'invalid_pq_signing_key'
+  | 'invalid_kem_public_key'
+  | 'invalid_kem_ciphertext'
+  | 'invalid_pq_signing_key_commitment'
+  // SHA-256 of a presented ML-DSA-65 key is not the commitment made earlier (leg 1, the QR).
+  | 'pq_signing_key_commitment_mismatch'
+  // A first-contact message carries an ML-DSA-65 key other than the one already pinned.
+  | 'pq_signing_key_mismatch'
+  // §8.9: the X-Wing shared secret is not 32 bytes, or decapsulation failed.
+  | 'decapsulation_failed'
+  // A PairSecret, or a value claimed to be one, that is not exactly 32 bytes.
+  | 'invalid_pair_secret_length'
+  // A PairSecret of 32 zero bytes. Not pinned by a vector; the reference calls it degenerateSecret.
+  | 'degenerate_pair_secret'
+  // §8.5.2: a leg keyed one way was given the other key source.
+  | 'leg_requires_pair_secret'
+  | 'leg_requires_agreement_keys'
+  // The ack's `accept_hash` is not 64 lowercase hex (key_confirmation.json).
+  | 'invalid_accept_hash'
+  // §8.10: the connect PQ carriers.
+  | 'invalid_pq_carrier_capability'
+  | 'invalid_pq_carrier_hash'
+  | 'carrier_missing'
+  | 'carrier_too_large'
+  | 'carrier_hash_mismatch'
+  | 'carrier_signer_mismatch'
+  | 'carrier_binding_mismatch'
+  // §8.6: the connect flow's cheap gates.
+  | 'request_hash_mismatch'
+  | 'accept_hash_mismatch'
+  | 'peer_mismatch';
 
 /** The only error type this library throws for protocol-level failures. */
 export class DaywardError extends Error {

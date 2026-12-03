@@ -1,6 +1,6 @@
 import * as os from '../../src/one-scan.ts';
-import { X25519PrivateKey, X25519PublicKey, type Did } from '../../src/keys.ts';
-import { computeTag, verifyTag, type ConnectLeg, type ConfirmationInputs } from '../../src/key-confirmation.ts';
+import { computeTag, verifyTag } from '../../src/key-confirmation.ts';
+import { confirmationInputsOf } from './key-confirmation.ts';
 import { fromBase64Url, toBase64Url } from '../../src/internal/bytes.ts';
 import { expectEqual, score, type CaseHandler } from '../harness.ts';
 
@@ -30,13 +30,7 @@ export const oneScan: CaseHandler = c => score(c, () => {
       expectEqual(os.depositBindingHash(os.decodeFirstContact(bytes(field))), c.deposit_hash_hex, 'deposit hash');
     }
   } else if (kind === 'key_confirmation') {
-    const inputs: ConfirmationInputs = {
-      leg: str('leg') as ConnectLeg, sessionId: str('session_id'), bindingHash: str('binding_hash'),
-      initiator: { did: str('initiator_did') as Did, agreementPublicKey: X25519PublicKey.fromBytes(bytes('initiator_agreement_public_key_b64')) },
-      responder: { did: str('responder_did') as Did, agreementPublicKey: X25519PublicKey.fromBytes(bytes('responder_agreement_public_key_b64')) },
-      myAgreementPrivateKey: X25519PrivateKey.fromBytes(bytes('my_agreement_private_key_b64')),
-      peerAgreementPublicKey: X25519PublicKey.fromBytes(bytes(c.wrong_peer_agreement_public_key_b64 ? 'wrong_peer_agreement_public_key_b64' : 'peer_agreement_public_key_b64')),
-    };
+    const inputs = confirmationInputsOf(c, c.wrong_peer_agreement_public_key_b64 ? 'wrong_peer_agreement_public_key_b64' : undefined);
     verifyTag(inputs, bytes('tag_b64'));
     if (c.expected !== 'reject') {
       expectEqual(toBase64Url(computeTag(inputs)), c.tag_b64, 'tag');

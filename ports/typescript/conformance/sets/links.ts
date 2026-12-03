@@ -4,11 +4,21 @@ import {
   parseInviteLink,
   type ConnectLegName,
   type LinkConfig,
+  MAX_CONNECT_LINK_UTF8_BYTES,
 } from '../../src/links.ts';
 import { canonicalize, parseJson } from '../../src/internal/json.ts';
 import { encodeProtocolMessage } from '../../src/wire.ts';
-import { fromBase64Url } from '../../src/internal/bytes.ts';
-import { expectEqual, fail as failCase, score, type CaseHandler, type VectorCase } from '../harness.ts';
+import { fromBase64Url, toHexLower } from '../../src/internal/bytes.ts';
+import {
+  carrierHash,
+  carrierMailbox,
+  carrierMessageId,
+  verifyConnectAckCarrier,
+  verifyConnectAcceptCarrier,
+  type ConnectAccept,
+  type ConnectAck,
+} from '../../src/connect.ts';
+import { ConformanceMismatch, expectEqual, fail as failCase, score, type CaseHandler, type VectorCase } from '../harness.ts';
 
 /**
  * `links.json` — the carried-link grammar.
@@ -16,8 +26,8 @@ import { expectEqual, fail as failCase, score, type CaseHandler, type VectorCase
  * `signature_reproducibility` is PER CASE here, and it decides what a case can be scored on.
  * The `/i/` case is `"full"`: it carries no signature, so the URL is rebuilt from the decoded
  * message and compared byte for byte. The three `/connect*` cases are `"verify_only"`: their
- * fragments embed hedged Ed25519 signatures that cannot be reproduced, so they are parsed and
- * verified, never rebuilt.
+ * `#j=` fragments are compact JWS whose signatures (and the composite-signed carriers of legs
+ * 2 and 3) are hedged, so they are parsed and verified, never rebuilt.
  */
 /**
  * `rejected_at` says WHICH LAYER refuses a case: the URL grammar, the payload decode, or the
@@ -65,11 +75,28 @@ export const links: CaseHandler = (c, set) => {
 
     const parsed = parseConnectLink(url, leg, config);
     if (c.expected === 'reject') return;
-    expectEqual(
-      canonicalize(parseJson(fromBase64Url(c.payload_json_b64 as string))),
-      canonicalize({ jws: parsed.compactJws }),
-      'canonical payload',
-    );
+    // Wire 0.2: the fragment IS the compact JWS (`#j=`), and the whole link fits 1536 bytes.
+    expectEqual(parsed.compactJws, c.payload_jws, 'compact JWS');
+    expectEqual(String(Buffer.byteLength(url, 'utf8')), String(c.url_utf8_bytes), 'url UTF-8 bytes');
+    if (Buffer.byteLength(url, 'utf8') > MAX_CONNECT_LINK_UTF8_BYTES) throw new ConformanceMismatch('connect link over 1536 bytes');
+    if (leg === 'request') return;
+
+    // Legs 2 and 3 name a PQ carrier: check its bytes, hash, mailbox and relay id, then verify it
+    // against the leg exactly as a client would after fetching it from the carrier mailbox.
+    const carrier = fromBase64Url(c.carrier_b64u as string);
+    expectEqual(String(carrier.length), String(c.carrier_bytes), 'carrier bytes');
+    expectEqual(toHexLower(carrierHash(carrier)), c.carrier_hash_hex, 'carrier hash');
+    expectEqual(carrierMessageId(carrier), c.carrier_message_id, 'carrier message id');
+    const value = parsed.value as ConnectAccept | ConnectAck;
+    expectEqual(toHexLower(value.pqCarrierHash), c.carrier_hash_hex, 'leg pq_carrier_hash');
+    expectEqual(carrierMailbox(value.pqCarrierCapability), c.carrier_mailbox, 'carrier mailbox');
+    if (leg === 'accept') {
+      verifyConnectAcceptCarrier([carrier], value as ConnectAccept);
+    } else {
+      const leg1 = (set.cases as readonly VectorCase[]).find((x) => x.name === 'accept_connect_link_leg1') as VectorCase;
+      const request = parseConnectLink(urlOf(leg1), 'request', config).value;
+      verifyConnectAckCarrier([carrier], value as ConnectAck, request.initiatorPqSigningKeyCommitment);
+    }
   });
 
   if (outcome.kind !== 'pass' || c.rejected_at === undefined) return outcome;

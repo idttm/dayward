@@ -4,11 +4,11 @@ import { describe, it } from 'node:test';
 import {
   DEFAULT_LINK_CONFIG,
   DaywardError,
-  Ed25519PrivateKey,
   MAX_BODY_BYTES,
+  PairIdentity,
+  PairSecret,
   RelayClient,
   RelayError,
-  X25519PrivateKey,
   X25519PublicKey,
   canonicalize,
   decodeAppendResponse,
@@ -120,7 +120,7 @@ describe('integers', () => {
     }
     const counter = (round: string) =>
       decodeProtocolMessage(
-        '{"header":{"context_id":"c","message_id":"m","protocol_version":"0.1","sent_at":"2026-08-02T12:34:56Z"},' +
+        '{"header":{"context_id":"c","message_id":"m","protocol_version":"0.2","sent_at":"2026-08-02T12:34:56Z"},' +
           '"intent":"meet.invite.v1","body_type":"counter","body":{"proposal_id":"p","title":"t",' +
           `"round":${round},"slots":[{"start":"2026-08-02T12:00:00Z","end":"2026-08-02T13:00:00Z"}]}}`,
       );
@@ -294,30 +294,22 @@ describe('relay pages', () => {
 });
 
 describe('signed envelopes', () => {
-  const alice = { sign: Ed25519PrivateKey.generate(), agree: X25519PrivateKey.generate() };
-  const bob = { sign: Ed25519PrivateKey.generate(), agree: X25519PrivateKey.generate() };
-  const pairId = derivePairIdChecked(alice.sign.toDid(), bob.sign.toDid());
-  const params = {
-    plaintext: utf8('hello'),
-    myAgreementPrivateKey: alice.agree,
-    mySigningPrivateKey: alice.sign,
-    peerAgreementPublicKey: bob.agree.publicKey,
-    senderDid: alice.sign.toDid(),
-    recipientDid: bob.sign.toDid(),
-    pairId,
-  };
+  const alice = PairIdentity.generate();
+  const bob = PairIdentity.generate();
+  const pairId = derivePairIdChecked(alice.did, bob.did);
+  const pairSecret = PairSecret.fromBytes(new Uint8Array(32).fill(7));
+  const common = { plaintext: utf8('hello'), mySigningKey: alice.signing, senderDid: alice.did, recipientDid: bob.did, pairId };
 
   it('travel in a relay body as {"jws":"…"}', () => {
-    const jws = seal(params);
+    const jws = seal({ ...common, pairSecret });
     const body = encodeSignedEnvelope(jws);
     strictEqual(body, JSON.stringify({ jws }));
     const plaintext = openSigned({
       compactJws: decodeSignedEnvelope(body),
-      peerSigningPublicKey: alice.sign.publicKey,
-      myAgreementPrivateKey: bob.agree,
-      peerAgreementPublicKey: alice.agree.publicKey,
+      peerSigningKey: alice.signing.publicKey,
+      pairSecret,
       pairId,
-      expectedRecipientDid: bob.sign.toDid(),
+      expectedRecipientDid: bob.did,
     });
     strictEqual(fromUtf8(plaintext), 'hello');
     throws(() => decodeSignedEnvelope(jws), code('malformed_payload'));
@@ -327,7 +319,7 @@ describe('signed envelopes', () => {
   it('the first-contact wrapper key is not authenticated', () => {
     // u and its inverse mod p give one shared secret, so opening proves nothing about the key.
     const p = 2n ** 255n - 19n;
-    const message = sealFirstContact(params);
+    const message = sealFirstContact({ ...common, myAgreementPrivateKey: alice.agreement, peerAgreementPublicKey: bob.agreement.publicKey });
     const raw = Buffer.from(message.senderAgreementPublicKey.toBase64(), 'base64').reverse();
     let base = BigInt(`0x${raw.toString('hex')}`);
     let inverse = 1n;
@@ -339,8 +331,8 @@ describe('signed envelopes', () => {
     ok(other !== message.senderAgreementPublicKey.toBase64());
     const opened = openFirstContact(
       { ...message, senderAgreementPublicKey: X25519PublicKey.fromBase64(other) },
-      { myAgreementPrivateKey: bob.agree, pairId, expectedRecipientDid: bob.sign.toDid() },
+      { myAgreementPrivateKey: bob.agreement, pairId, expectedRecipientDid: bob.did, senderPq: { fromWrapper: true } },
     );
-    strictEqual(opened.senderDid, alice.sign.toDid());
+    strictEqual(opened.senderDid, alice.did);
   });
 });

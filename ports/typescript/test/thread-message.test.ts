@@ -29,7 +29,7 @@ const code = (c: string) => (e: { code?: string }) => e.code === c;
 const header = (extra: Record<string, string> = {}): Record<string, string> => ({
   context_id: 'ctx-1',
   message_id: 'm-1',
-  protocol_version: '0.1',
+  protocol_version: '0.2',
   sent_at: '2026-08-02T12:34:56Z',
   ...extra,
 });

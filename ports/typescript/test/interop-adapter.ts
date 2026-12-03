@@ -1,20 +1,34 @@
-// Test-only JSON-lines adapter. Not part of the published build.
+// Test-only JSON-lines adapter for tools/interop/matrix.py. Not part of the published build.
+//
+// Wire 0.2 request fields beyond the 0.6 ones (all base64 unless noted):
+//   tag / verify      `pair_secret` — when present the leg is PairSecret-keyed (ack, one_scan_claim);
+//                     otherwise `private` + `peer` as before.
+//   seal / first_seal `mldsa_seed` (32 bytes) — the sender's ML-DSA-65 seed; `seal` also needs
+//                     `pair_secret`. `first_seal` keeps `private` + `peer` (the bootstrap key).
+//   open              `pair_secret`, `mldsa_public` (the sender's pinned ML-DSA-65 key, 1952 bytes);
+//                     `private` and `peer` are no longer used.
+//   first_open        `commitment` (optional, 32 bytes): the QR's initiator_pq_signing_key_commitment;
+//                     without it the wrapper's own ML-DSA key is taken (the shower's side).
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import * as os from '../src/one-scan.ts';
 import { Ed25519PrivateKey, Ed25519PublicKey, X25519PrivateKey, X25519PublicKey, type Did } from '../src/keys.ts';
 import { computeTag, verifyTag, type ConfirmationInputs, type ConnectLeg } from '../src/key-confirmation.ts';
 import { openSigned, seal } from '../src/envelope.ts';
+import { PairSecret } from '../src/pair-secret.ts';
+import { CompositeSigningKey, CompositeVerifyingKey, MlDsa65PrivateKey } from '../src/pq.ts';
 import { DaywardError } from '../src/errors.ts';
 
 function run(r: Record<string, string>): Uint8Array {
-  const str = (k: string): string => { const v = r[k]; if(v === undefined) throw new Error(`missing ${k}`); return v; };
+  const str = (k: string): string => { const v = r[k]; if (v === undefined) throw new Error(`missing ${k}`); return v; };
   const b = (k: string): Uint8Array => Buffer.from(str(k), 'base64');
   if (r.op === 'canonical') return os.encodeOneScan(str('kind') as os.OneScanKind, os.decodeOneScan(str('kind') as os.OneScanKind, b('payload')));
   const inputs = (): ConfirmationInputs => ({ leg: str('leg') as ConnectLeg, sessionId: str('session'), bindingHash: str('hash'),
     initiator: { did: str('a_did') as Did, agreementPublicKey: X25519PublicKey.fromBytes(b('a_key')) },
     responder: { did: str('b_did') as Did, agreementPublicKey: X25519PublicKey.fromBytes(b('b_key')) },
-    myAgreementPrivateKey: X25519PrivateKey.fromBytes(b('private')), peerAgreementPublicKey: X25519PublicKey.fromBytes(b('peer')) });
+    ...(r.pair_secret !== undefined
+      ? { pairSecret: PairSecret.fromBytes(b('pair_secret')) }
+      : { myAgreementPrivateKey: X25519PrivateKey.fromBytes(b('private')), peerAgreementPublicKey: X25519PublicKey.fromBytes(b('peer')) }) });
   if (r.op === 'tag') return computeTag(inputs());
   // The port's own constant-time verification; throws a DaywardError on any mismatch.
   if (r.op === 'verify') { verifyTag(inputs(), b('tag')); return new Uint8Array(0); }
@@ -26,19 +40,26 @@ function run(r: Record<string, string>): Uint8Array {
   }
   if (r.op === 'deposit_hash') return Buffer.from(os.depositBindingHash(os.decodeFirstContact(b('payload'))), 'utf8');
   if (r.op === 'seal' || r.op === 'first_seal') {
-    const signing = Ed25519PrivateKey.fromSeed(b('signing'));
-    const params = { plaintext: b('payload'), myAgreementPrivateKey: X25519PrivateKey.fromBytes(b('private')),
-      mySigningPrivateKey: signing, peerAgreementPublicKey: X25519PublicKey.fromBytes(b('peer')),
-      senderDid: signing.toDid(), recipientDid: str('recipient') as Did, pairId: str('mailbox') };
-    return r.op === 'seal' ? Buffer.from(JSON.stringify({ jws: seal(params) })) : os.encodeFirstContact(os.sealFirstContact(params));
+    const ed = Ed25519PrivateKey.fromSeed(b('signing'));
+    const common = { plaintext: b('payload'), mySigningKey: new CompositeSigningKey(ed, MlDsa65PrivateKey.fromSeed(b('mldsa_seed'))),
+      senderDid: ed.toDid(), recipientDid: str('recipient') as Did, pairId: str('mailbox') };
+    if (r.op === 'seal') return Buffer.from(JSON.stringify({ jws: seal({ ...common, pairSecret: PairSecret.fromBytes(b('pair_secret')) }) }));
+    return os.encodeFirstContact(os.sealFirstContact({ ...common,
+      myAgreementPrivateKey: X25519PrivateKey.fromBytes(b('private')), peerAgreementPublicKey: X25519PublicKey.fromBytes(b('peer')) }));
   }
-  const params = { myAgreementPrivateKey: X25519PrivateKey.fromBytes(b('private')), pairId: str('mailbox'), expectedRecipientDid: str('recipient') as Did };
-  if (r.op === 'first_open') return os.openFirstContact(os.decodeFirstContact(b('payload')), params).plaintext;
-  if (r.op === 'open') return openSigned({ ...params, compactJws: (JSON.parse(Buffer.from(b('payload')).toString()) as {jws:string}).jws,
-    peerSigningPublicKey: Ed25519PublicKey.fromBytes(b('signing_public')), peerAgreementPublicKey: X25519PublicKey.fromBytes(b('peer')) });
+  if (r.op === 'first_open') {
+    return os.openFirstContact(os.decodeFirstContact(b('payload')), {
+      myAgreementPrivateKey: X25519PrivateKey.fromBytes(b('private')), pairId: str('mailbox'), expectedRecipientDid: str('recipient') as Did,
+      senderPq: r.commitment !== undefined ? { commitment: b('commitment') } : { fromWrapper: true } }).plaintext;
+  }
+  if (r.op === 'open') {
+    return openSigned({ compactJws: (JSON.parse(Buffer.from(b('payload')).toString()) as { jws: string }).jws,
+      peerSigningKey: CompositeVerifyingKey.from(Ed25519PublicKey.fromBytes(b('signing_public')), b('mldsa_public')),
+      pairSecret: PairSecret.fromBytes(b('pair_secret')), pairId: str('mailbox'), expectedRecipientDid: str('recipient') as Did });
+  }
   throw new Error('unknown operation');
 }
 for await (const line of createInterface({ input: process.stdin })) {
-  try { process.stdout.write(JSON.stringify({ok:true, data:Buffer.from(run(JSON.parse(line) as Record<string,string>)).toString('base64')})+'\n'); }
-  catch(e) { process.stdout.write(JSON.stringify(e instanceof DaywardError ? {ok:false,error:e.code} : {ok:false,adapter_error:String(e)})+'\n'); }
+  try { process.stdout.write(JSON.stringify({ ok: true, data: Buffer.from(run(JSON.parse(line) as Record<string, string>)).toString('base64') }) + '\n'); }
+  catch (e) { process.stdout.write(JSON.stringify(e instanceof DaywardError ? { ok: false, error: e.code } : { ok: false, adapter_error: String(e) }) + '\n'); }
 }

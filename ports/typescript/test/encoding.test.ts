@@ -48,13 +48,13 @@ describe('canonical JSON', () => {
     strictEqual(
       canonicalize(
         encodeMessageHeader({
-          protocolVersion: '0.1',
+          protocolVersion: '0.2',
           contextId: 'ctx',
           messageId: 'm-1',
           sentAt: Instant.parse('2026-08-02T12:34:56Z'),
         }),
       ),
-      '{"context_id":"ctx","message_id":"m-1","protocol_version":"0.1","sent_at":"2026-08-02T12:34:56Z"}',
+      '{"context_id":"ctx","message_id":"m-1","protocol_version":"0.2","sent_at":"2026-08-02T12:34:56Z"}',
     );
   });
 });

@@ -4,7 +4,6 @@ import { fromBase64Url, toBase64Url, utf8, utf8ByteLength } from './internal/byt
 import { canonicalBytes } from './internal/json.ts';
 import { PINNED_PROTECTED_HEADERS } from './jws.ts';
 import {
-  decodeSignedLeg,
   verifyConnectAccept,
   verifyConnectAck,
   verifyConnectRequest,
@@ -44,6 +43,11 @@ export type ConnectLegName = keyof typeof CONNECT_PATH_PREFIXES;
 
 const SCHEME = 'https://';
 const FRAGMENT_PREFIX = 'p=';
+/** Connect links (wire 0.2) carry the compact JWS verbatim after `j=` (TRANSPORT.md §14.2). */
+const CONNECT_FRAGMENT_PREFIX = 'j=';
+const COMPACT_JWS = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+/** Every connect link MUST stay at or under this many UTF-8 bytes (TRANSPORT.md §14.4). */
+export const MAX_CONNECT_LINK_UTF8_BYTES = 1536;
 
 /** Checked BEFORE base64 decoding, and measured in UTF-8 BYTES, not characters. */
 export const MAX_FRAGMENT_UTF8_BYTES = 32_768;
@@ -70,22 +74,23 @@ export function buildInviteLink(message: ProtocolMessage, config: LinkConfig = D
 
 export function buildConnectLink(
   leg: ConnectLegName,
-  signed: { readonly jws: string },
+  compactJws: string,
   sessionId: string,
   config: LinkConfig = DEFAULT_LINK_CONFIG,
 ): string {
   if (!UUID.test(sessionId)) fail('invalid_link', 'a connect link path segment must be a UUID');
-  return buildUrl(config.host, CONNECT_PATH_PREFIXES[leg], sessionId, canonicalBytes({ jws: signed.jws }));
+  if (!COMPACT_JWS.test(compactJws)) fail('invalid_link', 'a connect fragment is a compact JWS');
+  const url = `https://${config.host}${CONNECT_PATH_PREFIXES[leg]}${sessionId}#${CONNECT_FRAGMENT_PREFIX}${compactJws}`;
+  if (utf8ByteLength(url) > MAX_CONNECT_LINK_UTF8_BYTES) {
+    fail('payload_too_large', `a connect link is at most ${MAX_CONNECT_LINK_UTF8_BYTES} UTF-8 bytes`);
+  }
+  return url;
 }
 
 // ---------------------------------------------------------------------------
 // Parsing
 // ---------------------------------------------------------------------------
 
-interface ParsedShell {
-  readonly segment: string;
-  readonly payload: Uint8Array;
-}
 
 /**
  * The URL grammar and the size caps. Everything here runs BEFORE any decode of the payload,
@@ -104,7 +109,8 @@ function parseShell(
   prefix: string,
   config: LinkConfig,
   onSegment: (segment: string) => void,
-): ParsedShell {
+  fragmentPrefix: string = FRAGMENT_PREFIX,
+): ParsedFragment {
   // Scheme FIRST, before host or path are trusted for anything.
   if (!url.startsWith(SCHEME)) fail('wrong_scheme', 'a Dayward link is https, always');
   if (CONTROL_OR_SPACE.test(url)) fail('invalid_link', 'a link carries no space or control character');
@@ -122,8 +128,12 @@ function parseShell(
   if (hashAt < 0) fail('missing_fragment', 'the payload rides in the fragment');
   const fragment = url.slice(hashAt + 1);
   if (fragment.length === 0) fail('missing_fragment', 'empty fragment');
-  if (!fragment.startsWith(FRAGMENT_PREFIX)) fail('invalid_fragment_payload', "the fragment must begin with 'p='");
-  const text = fragment.slice(FRAGMENT_PREFIX.length);
+  if (fragmentPrefix === CONNECT_FRAGMENT_PREFIX && fragment.startsWith(FRAGMENT_PREFIX)) {
+    // The 0.6 connect grammar, `p=` + base64url({"jws":…}): refused, never decoded.
+    fail('invalid_link', "a connect link carries 'j=' and the compact JWS since wire 0.2");
+  }
+  if (!fragment.startsWith(fragmentPrefix)) fail('invalid_fragment_payload', `the fragment must begin with '${fragmentPrefix}'`);
+  const text = fragment.slice(fragmentPrefix.length);
   if (text.length === 0) fail('invalid_fragment_payload', 'empty payload');
 
   // BYTES, not characters. A fragment of 4-byte emoji passes a character check while
@@ -132,12 +142,22 @@ function parseShell(
   if (utf8ByteLength(text) > MAX_FRAGMENT_UTF8_BYTES) {
     fail('payload_too_large', `fragment over ${MAX_FRAGMENT_UTF8_BYTES} UTF-8 bytes`);
   }
+  return { segment, text };
+}
 
+interface ParsedFragment {
+  readonly segment: string;
+  /** The fragment after its prefix, size-capped but not yet decoded. */
+  readonly text: string;
+}
+
+/** base64url → bytes, with the decoded-payload cap checked before any JSON decode. */
+function decodeFragmentPayload(text: string): Uint8Array {
   const payload = fromBase64Url(text, 'invalid_fragment_payload', 'invalid_fragment_payload');
   if (payload.length > MAX_DECODED_PAYLOAD_BYTES) {
     fail('payload_too_large', `decoded payload over ${MAX_DECODED_PAYLOAD_BYTES} bytes`);
   }
-  return { segment, payload };
+  return payload;
 }
 
 export interface ParsedInviteLink {
@@ -163,7 +183,7 @@ export function parseInviteLink(url: string, config: LinkConfig = DEFAULT_LINK_C
     if (!CONTEXT_ID.test(segment)) fail('invalid_context_id', 'context id is not [A-Za-z0-9._-]{1,128}');
   });
 
-  const message = decodeProtocolMessage(shell.payload);
+  const message = decodeProtocolMessage(decodeFragmentPayload(shell.text));
   // The path segment is DISPLAY-ONLY and the header is the wire truth — but they MUST NOT be
   // allowed to disagree, or a tampered path silently relabels which thread this belongs to.
   if (message.header.contextId !== shell.segment) {
@@ -202,8 +222,8 @@ const PURPOSES = {
  * A parser MUST be told which leg it expects and reject a different prefix outright — three
  * prefixes rather than one disambiguated by content is deliberate. But note carefully what
  * `reject_connect_accept_on_connect_path` proves: **the path prefix is NOT a security
- * boundary.** `SignedConnectRequest` and `SignedConnectAccept` are the identical JSON shape
- * `{"jws":"…"}`, so a leg-2 payload delivered under the leg-1 path DECODES CLEANLY. Only the
+ * boundary.** Every leg's fragment is the same shape, `j=<compact JWS>`, so a leg-2 payload
+ * delivered under the leg-1 path DECODES CLEANLY. Only the
  * pinned JWS purpose header catches it, one layer later. Nothing may be trusted until that
  * header has been compared.
  */
@@ -213,34 +233,26 @@ export function parseConnectLink<L extends ConnectLegName>(
   config: LinkConfig = DEFAULT_LINK_CONFIG,
 ): ParsedConnectLink<LegResult[L]> {
   const shell = parseShell(url, CONNECT_PATH_PREFIXES[leg], config, (segment) => {
-    // The /connect* parser collapses EVERY shape failure into one error, unlike /i/'s parser
-    // which distinguishes them. Do not expect the two to report alike.
     if (!UUID.test(segment)) fail('invalid_link', 'the connect path segment must be a UUID');
-  });
+  }, CONNECT_FRAGMENT_PREFIX);
 
-  const signed = decodeSignedLeg(shell.payload);
+  const compactJws = shell.text;
+  if (!COMPACT_JWS.test(compactJws)) fail('invalid_fragment_payload', 'the fragment is not a compact JWS');
+  // The decoded-payload cap bounds the JWS payload segment once base64url-decoded (§14.4).
+  decodeFragmentPayload(compactJws.split('.')[1] as string);
 
-  // The purpose header, as bytes, before proof of possession runs. Reported as
-  // `proof_of_possession_failed` here rather than as a bare header error, because at this
-  // layer the fact worth telling the caller is that the link is for a different leg — and
-  // that is the one code for a bad signature, a wrong purpose AND a PoP signer mismatch alike
-  // (a caller's only correct response to any of them is "reject this link").
   const expectedHeaderSegment = toBase64Url(utf8(PINNED_PROTECTED_HEADERS[PURPOSES[leg]]));
-  if (!signed.jws.startsWith(`${expectedHeaderSegment}.`)) {
+  if (!compactJws.startsWith(`${expectedHeaderSegment}.`)) {
     fail('proof_of_possession_failed', `this is not a ${leg} leg`);
   }
 
-  const value = VERIFIERS[leg](signed.jws) as LegResult[L];
+  const value = VERIFIERS[leg](compactJws) as LegResult[L];
 
-  // The signed session_id MUST equal the unsigned path segment (PROTOCOL.md §8.4,
-  // transcript binding). Without this, an accept genuinely produced for one session
-  // can be replayed under another session's path: same purpose, same shape, different
-  // path, and the wrong pending identity gets activated.
   if (value.sessionId !== shell.segment) {
     fail('session_mismatch', 'the signed session_id and the path segment differ');
   }
 
-  return { sessionId: shell.segment, compactJws: signed.jws, value };
+  return { sessionId: shell.segment, compactJws, value };
 }
 
 // ---------------------------------------------------------------------------
