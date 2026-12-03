@@ -153,8 +153,9 @@ private enum ThreadMessageFieldValidation {
     /// peer-provided wire text that can arrive before a human ever reviews
     /// it, so each is capped well below anything a legitimate message needs
     /// — the same posture `ProposalFieldValidation.noteMaxLength` and
-    /// `ConnectValidation.maxDisplayNameLength` take. Counted in Unicode
-    /// scalars, matching every other length check in this package.
+    /// `ConnectValidation.maxDisplayNameUTF8Bytes` take. Counted in Unicode
+    /// scalars, like every other text cap in this package except
+    /// `display_name` (UTF-8 bytes since wire 0.2, for the link size).
     ///
     /// `Tell` is capped at twice `Ask`'s because the shapes are not
     /// symmetric: a question is a question, an answer can legitimately

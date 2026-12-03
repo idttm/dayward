@@ -176,6 +176,22 @@
       "canonical_json_utf8": "{\"agreement_public_key\":\"PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM=\",\"display_name\":\"Оля 😀\",\"initiator_pq_signing_key_commitment\":\"HLhv7NPkPf7xL6DqMDGsGFv3AU\\/m1CLoI+Xo0Wp9qok=\",\"sent_at\":\"2026-08-02T12:34:56Z\",\"session_id\":\"6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60\",\"signing_did\":\"did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7\"}"
     },
     {
+      "name": "accept_display_name_256_utf8_bytes_multibyte",
+      "note": "display_name is 85 × '€' (3 bytes each) + 'a': exactly 256 UTF-8 bytes in 86 Unicode scalars. The cap is 256 UTF-8 BYTES and INCLUSIVE (PROTOCOL.md §8.2, wire 0.2), so this is the largest legal name of this shape. A port that measures scalars, UTF-16 units or graphemes accepts it too, so this case alone proves nothing about the unit; its sibling below does.",
+      "expected": "accept",
+      "type": "connect_request",
+      "input_json_utf8": "{\"agreement_public_key\":\"PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM=\",\"display_name\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€a\",\"initiator_pq_signing_key_commitment\":\"HLhv7NPkPf7xL6DqMDGsGFv3AU\\/m1CLoI+Xo0Wp9qok=\",\"sent_at\":\"2026-08-02T12:34:56Z\",\"session_id\":\"6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60\",\"signing_did\":\"did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7\"}",
+      "canonical_json_utf8": "{\"agreement_public_key\":\"PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM=\",\"display_name\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€a\",\"initiator_pq_signing_key_commitment\":\"HLhv7NPkPf7xL6DqMDGsGFv3AU\\/m1CLoI+Xo0Wp9qok=\",\"sent_at\":\"2026-08-02T12:34:56Z\",\"session_id\":\"6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60\",\"signing_did\":\"did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7\"}"
+    },
+    {
+      "name": "reject_display_name_257_utf8_bytes",
+      "note": "display_name is 85 × '€' + 'é': 257 UTF-8 bytes, still only 86 Unicode scalars — far under the 0.6 cap of 256 scalars, which accepted it. A receiver MUST refuse a name over 256 UTF-8 bytes as invalid_display_name (PROTOCOL.md §8.2). NOT advisory: this is the reason string every port reports for the byte cap. A sender never sends such a name: it truncates at a grapheme boundary first.",
+      "expected": "reject",
+      "type": "connect_request",
+      "input_json_utf8": "{\"agreement_public_key\":\"PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM=\",\"display_name\":\"€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€é\",\"initiator_pq_signing_key_commitment\":\"HLhv7NPkPf7xL6DqMDGsGFv3AU\\/m1CLoI+Xo0Wp9qok=\",\"sent_at\":\"2026-08-02T12:34:56Z\",\"session_id\":\"6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60\",\"signing_did\":\"did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7\"}",
+      "reason": "invalid_display_name"
+    },
+    {
       "name": "reject_connect_request_session_id_zero_width_space_only",
       "note": "session_id is three U+200B ZERO WIDTH SPACEs. PROTOCOL.md §8.2's row says non-empty after trimming with the 26-scalar trim set, and names str.strip() / strings.TrimSpace / String.prototype.trim() as the wrong sets — every one of which leaves U+200B in place and accepts this. THE POINT OF THIS CASE IS THAT THE §9.8 TRIM AND THE §8.2 TRIM ARE ONE SET. The ask/tell cases below already discriminate the set for thread text; this one pins it for the connect fields. session_id is the field chosen to carry a NON-advisory reason because every implementation names it identically (invalid_session_id); its two siblings below cannot.",
       "expected": "reject",

@@ -88,7 +88,10 @@ public enum ConnectFlowError: Error, Equatable, Sendable {
     /// The ack answers another accept than the one this device sent
     /// (`ConnectAck.acceptHash`).
     case acceptHashMismatch
-    /// The ack is signed by another DID than the request it completes.
+    /// The peer is not who this leg must come from: the ack is signed by
+    /// another DID than the request it completes, or a device is talking to
+    /// itself (an accept signed by the initiator's own DID, or a request
+    /// from the responder's own DID — self-connect, PROTOCOL.md §8.6).
     case peerMismatch
     /// A key-confirmation tag did not verify (leg 2: the responder does not
     /// hold its advertised X25519 key; leg 3: the two sides did not derive
@@ -471,11 +474,13 @@ public struct ConnectEstablishedPair: Sendable {
 /// which pending row a session id names.
 public enum ConnectFlow {
     /// Leg 1: the small, Ed25519-signed request link payload.
+    /// `displayName` is shortened to the 256-byte wire cap first
+    /// (`ConnectDisplayName.truncated`).
     public static func makeRequest(
         initiator: PairIdentity, displayName: String, sentAt: Date, sessionId: String
     ) throws -> SignedConnectRequest {
         let request = try ConnectRequest(
-            displayName: displayName, signingDID: initiator.did,
+            displayName: ConnectDisplayName.truncated(displayName), signingDID: initiator.did,
             agreementPublicKey: initiator.agreement.publicKey.rawRepresentation,
             sentAt: sentAt, sessionId: sessionId,
             initiatorPQSigningKeyCommitment: initiator.pqSigningKeyCommitment
@@ -487,6 +492,9 @@ public enum ConnectFlow {
     /// already checked (it is re-verified here). Returns the link and the
     /// carrier to post first. Persist `answering` and the returned `link`
     /// with the pending row: `completeAsResponder` needs both.
+    ///
+    /// `displayName` is shortened to the 256-byte wire cap first
+    /// (`ConnectDisplayName.truncated`).
     ///
     /// RANDOMNESS: the carrier capability comes from `generator`; the
     /// composite signature is hedged (sanctioned ambient entropy).
@@ -511,7 +519,7 @@ public enum ConnectFlow {
             responderDID: responder.did, responderAgreementPublicKey: responder.agreement.publicKey.rawRepresentation
         )
         let accept = try ConnectAccept(
-            displayName: displayName, signingDID: responder.did,
+            displayName: ConnectDisplayName.truncated(displayName), signingDID: responder.did,
             agreementPublicKey: responder.agreement.publicKey.rawRepresentation,
             sentAt: sentAt, sessionId: request.sessionId, requestHash: requestHash,
             keyConfirmation: try ConnectKeyConfirmation.tag(
@@ -552,6 +560,9 @@ public enum ConnectFlow {
         }
         let accept = try receivedAccept.verifyAndExtract()
         guard accept.sessionId == request.sessionId else { throw ConnectFlowError.sessionMismatch }
+        // Self-connect (PROTOCOL.md §8.6, leg 2 step 7): an accept signed by
+        // this device's own DID.
+        guard accept.signingDID != initiator.did else { throw ConnectFlowError.peerMismatch }
         guard accept.requestHash == sentRequest.requestHash else { throw ConnectFlowError.requestHashMismatch }
         let myAgreementPublicKey = initiator.agreement.publicKey.rawRepresentation
         let acceptTranscript = try ConnectConfirmationTranscript(
@@ -648,6 +659,9 @@ public enum ConnectFlow {
 
         let ack = try receivedAck.verifyAndExtract()
         guard ack.signingDID == request.signingDID else { throw ConnectFlowError.peerMismatch }
+        // Self-ack (PROTOCOL.md §8.6, leg 3 step 7): the request — and so
+        // the ack — came from this device's own DID.
+        guard request.signingDID != responder.did else { throw ConnectFlowError.peerMismatch }
         guard ack.sessionId == request.sessionId else { throw ConnectFlowError.sessionMismatch }
         guard ack.acceptHash == sentAccept.acceptHash else { throw ConnectFlowError.acceptHashMismatch }
 

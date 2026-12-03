@@ -5,18 +5,18 @@
     "did_key": 25,
     "envelope": 16,
     "jws": 33,
-    "key_confirmation": 14,
-    "links": 19,
+    "key_confirmation": 15,
+    "links": 22,
     "mailbox_address": 8,
-    "one_scan": 29,
+    "one_scan": 30,
     "one_scan_receipt": 7,
     "pair_id": 7,
     "pair_secret": 6,
     "pq_carrier": 11,
-    "pq_keys": 8,
+    "pq_keys": 13,
     "relay_http": 32,
     "timestamps": 58,
-    "wire_encoding": 57
+    "wire_encoding": 59
   },
-  "vectors_sha256": "ffcafa77fe8cbae85b36743ea327730fd721ac89314e858ce3fbb7a468753044"
+  "vectors_sha256": "c7c4068cf7bd46d718e27afe23cfbc8c6c46a3fc8d9d07bbbc5c93e8bbab10cb"
 }

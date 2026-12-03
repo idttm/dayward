@@ -1715,6 +1715,24 @@ struct ConformanceVectorsTests {
             type: "connect_request",
             input: #"{"agreement_public_key":"\#(nonAsciiProbeAgreementKeyB64)","display_name":"\u041e\u043b\u044f \ud83d\ude00",\#(nonAsciiProbePQFields)"sent_at":"2026-08-02T12:34:56Z","session_id":"\#(Fx.sessionId)","signing_did":"\#(alice.did)"}"#
         )
+        // Wire 0.2 spec pass: the display_name cap is 256 UTF-8 BYTES, not
+        // 256 Unicode scalars (PROTOCOL.md §8.2), so every connect link fits
+        // its 1536-byte ceiling. Both cases are 86 scalars: only a byte count
+        // tells them apart.
+        let nameAtByteCap = String(repeating: "€", count: 85) + "a"
+        let nameOverByteCap = String(repeating: "€", count: 85) + "é"
+        try accept(
+            "accept_display_name_256_utf8_bytes_multibyte",
+            "display_name is 85 × '€' (3 bytes each) + 'a': exactly 256 UTF-8 bytes in 86 Unicode scalars. The cap is 256 UTF-8 BYTES and INCLUSIVE (PROTOCOL.md §8.2, wire 0.2), so this is the largest legal name of this shape. A port that measures scalars, UTF-16 units or graphemes accepts it too, so this case alone proves nothing about the unit; its sibling below does.",
+            type: "connect_request",
+            input: #"{"agreement_public_key":"\#(nonAsciiProbeAgreementKeyB64)","display_name":"\#(nameAtByteCap)",\#(nonAsciiProbePQFields)"sent_at":"2026-08-02T12:34:56Z","session_id":"\#(Fx.sessionId)","signing_did":"\#(alice.did)"}"#
+        )
+        reject(
+            "reject_display_name_257_utf8_bytes",
+            "display_name is 85 × '€' + 'é': 257 UTF-8 bytes, still only 86 Unicode scalars — far under the 0.6 cap of 256 scalars, which accepted it. A receiver MUST refuse a name over 256 UTF-8 bytes as invalid_display_name (PROTOCOL.md §8.2). NOT advisory: this is the reason string every port reports for the byte cap. A sender never sends such a name: it truncates at a grapheme boundary first.",
+            type: "connect_request",
+            input: #"{"agreement_public_key":"\#(nonAsciiProbeAgreementKeyB64)","display_name":"\#(nameOverByteCap)",\#(nonAsciiProbePQFields)"sent_at":"2026-08-02T12:34:56Z","session_id":"\#(Fx.sessionId)","signing_did":"\#(alice.did)"}"#
+        )
         reject(
             "reject_connect_request_session_id_zero_width_space_only",
             "session_id is three U+200B ZERO WIDTH SPACEs. PROTOCOL.md §8.2's row says non-empty after trimming with the 26-scalar trim set, and names str.strip() / strings.TrimSpace / String.prototype.trim() as the wrong sets — every one of which leaves U+200B in place and accepts this. THE POINT OF THIS CASE IS THAT THE §9.8 TRIM AND THE §8.2 TRIM ARE ONE SET. The ask/tell cases below already discriminate the set for thread text; this one pins it for the connect fields. session_id is the field chosen to carry a NON-advisory reason because every implementation names it identically (invalid_session_id); its two siblings below cannot.",
@@ -2557,6 +2575,22 @@ struct ConformanceVectorsTests {
                     #expect(transcript.encoded() == (try testCase.data("transcript_b64")), "transcript bytes differ: \(testCase.name)")
                     let tag = try ConnectKeyConfirmation.tag(for: transcript, myAgreementPrivateKey: mine, peerAgreementPublicKey: peer)
                     #expect(tag == (try testCase.data("tag_b64")), "tag mismatch: \(testCase.name)")
+                    // The published K_conf: HKDF(Z, salt, info) reproduces it,
+                    // and HMAC under it reproduces the tag.
+                    let z = try mine.sharedSecretFromKeyAgreement(
+                        with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: peer)
+                    ).withUnsafeBytes { Data($0) }
+                    let info = try testCase.data("hkdf_info_b64")
+                    #expect(info == lengthPrefixedLocal([Data("rdv-kc-v1".utf8), Data(transcript.sessionId.utf8)]), "\(testCase.name)")
+                    let publishedKey = try testCase.data("confirmation_key_b64")
+                    let recomputed = HKDF<SHA256>.deriveKey(
+                        inputKeyMaterial: SymmetricKey(data: z),
+                        salt: Data((try testCase.string("hkdf_salt_utf8")).utf8), info: info, outputByteCount: 32
+                    ).withUnsafeBytes { Data($0) }
+                    #expect(recomputed == publishedKey, "HKDF does not reproduce confirmation_key: \(testCase.name)")
+                    #expect(Data(HMAC<SHA256>.authenticationCode(
+                        for: transcript.encoded(), using: SymmetricKey(data: publishedKey)
+                    )) == tag, "published confirmation_key does not produce the tag: \(testCase.name)")
                     #expect(
                         try ConnectKeyConfirmation.verify(tag, for: transcript, myAgreementPrivateKey: mine, peerAgreementPublicKey: peer),
                         "\(testCase.name)"
@@ -2625,6 +2659,7 @@ struct ConformanceVectorsTests {
             }
         }
         if case .invalidLength? = error as? PairSecretError { return "invalid_pair_secret_length" }
+        if case .degenerateSecret? = error as? PairSecretError { return "degenerate_pair_secret" }
         return wireRejectReason(error)
     }
 
@@ -2706,6 +2741,15 @@ struct ConformanceVectorsTests {
         let acceptTag = try ConnectKeyConfirmation.tag(
             for: acceptTranscript, myAgreementPrivateKey: bob.agreement, peerAgreementPublicKey: aliceKey
         )
+        // K_conf of the X25519 leg, published so a port can check the HKDF
+        // step on its own (spec pass 2026-12-03): HKDF over Z = X25519(bob,
+        // alice) with the rdv-kc-v1 salt and info.
+        let acceptZ = try bob.agreement.sharedSecretFromKeyAgreement(
+            with: Curve25519.KeyAgreement.PublicKey(rawRepresentation: aliceKey)
+        ).withUnsafeBytes { Data($0) }
+        let acceptConfirmationKey = try ConnectKeyConfirmation.confirmationKey(
+            rawSharedSecret: acceptZ, sessionId: Fx.sessionId
+        ).withUnsafeBytes { Data($0) }
         cases.append(.obj([
             ("name", .str("accept_leg2_tag_x25519")),
             ("note", .str("Leg 2 (.accept) is keyed from the raw X25519 shared secret (rdv-kc-v1: K_conf = HKDF-SHA256(IKM: X25519(responder, initiator), salt: \"rendezvous-connect-confirm-v1\", info: LP([\"rdv-kc-v1\", session_id]), L: 32)), NOT from the PairSecret: the responder sends it before the initiator has encapsulated. Consequence (SECURITY.md 15.7): the initiator never receives a PairSecret-keyed tag back; only the responder confirms the PairSecret, via leg 3.")),
@@ -2721,6 +2765,9 @@ struct ConformanceVectorsTests {
             ("my_agreement_private_key_b64", .str(b64u(bob.agreement.rawRepresentation))),
             ("peer_agreement_public_key_b64", .str(b64u(aliceKey))),
             ("transcript_b64", .str(b64u(acceptTranscript.encoded()))),
+            ("hkdf_salt_utf8", .str("rendezvous-connect-confirm-v1")),
+            ("hkdf_info_b64", .str(b64u(lengthPrefixedLocal([Data("rdv-kc-v1".utf8), Data(Fx.sessionId.utf8)])))),
+            ("confirmation_key_b64", .str(b64u(acceptConfirmationKey))),
             ("tag_b64", .str(b64u(acceptTag)))
         ]))
 
@@ -2848,6 +2895,15 @@ struct ConformanceVectorsTests {
             bindingHash: acceptHash,
             initiatorDID: alice.did, initiatorKey: aliceKey, responderDID: bob.did, responderKey: bobKey,
             secret: Data(secretBytes.dropLast()),
+            tag: ackTag, transcript: nil, confirmationKey: nil
+        )
+        emit(
+            "reject_pair_secret_all_zero",
+            "32 zero bytes are never a derived PairSecret (probability 2^-256): a stored or decoded secret of all zeros is a blank or corrupted value and is refused as degenerate_pair_secret before any HKDF work (PROTOCOL.md §8.9).",
+            expected: "reject", reason: "degenerate_pair_secret", leg: .ack, sessionId: Fx.sessionId,
+            bindingHash: acceptHash,
+            initiatorDID: alice.did, initiatorKey: aliceKey, responderDID: bob.did, responderKey: bobKey,
+            secret: Data(count: 32),
             tag: ackTag, transcript: nil, confirmationKey: nil
         )
 
@@ -3386,9 +3442,13 @@ struct ConformanceVectorsTests {
             case "signed_connect_ack":
                 let ack = try SignedConnectAck(jws: jws).verifyAndExtract()
                 let carrier = try Self.checkCarrier(testCase, capability: ack.pqCarrierCapability, hash: ack.pqCarrierHash)
+                // Self-contained since the spec pass: the case carries leg 1's
+                // commitment (§8.10.3 step 6); it must equal the leg-1 case's.
+                let commitment = try testCase.data("leg1_initiator_pq_signing_key_commitment_b64")
                 let request = try #require(connectRequest, "leg-1 case must precede leg 3")
+                #expect(commitment == request.initiatorPQSigningKeyCommitment, "leg-1 commitment: \(testCase.name)")
                 _ = try ConnectAckCarrier.verify(
-                    carrier, for: ack, initiatorPQSigningKeyCommitment: request.initiatorPQSigningKeyCommitment
+                    carrier, for: ack, initiatorPQSigningKeyCommitment: commitment
                 )
             default:
                 Issue.record("unknown connect payload type \(payloadType)")
@@ -3453,7 +3513,8 @@ struct ConformanceVectorsTests {
             // signer draws a different (also valid) signature — passed
             // explicitly at each of the three connect-leg call sites below,
             // never left to the default.
-            signatureReproducibility: String? = nil
+            signatureReproducibility: String? = nil,
+            reasonAdvisory: Bool = false
         ) {
             var members: [(String, JV)] = [
                 ("name", .str(name)),
@@ -3474,6 +3535,7 @@ struct ConformanceVectorsTests {
                 members.append(("signature_reproducibility", .str(signatureReproducibility ?? "full")))
             }
             if let reason { members.append(("reason", .str(reason))) }
+            if reasonAdvisory { members.append(("reason_advisory", .bool(true))) }
             cases.append(.obj(members))
         }
 
@@ -3482,7 +3544,8 @@ struct ConformanceVectorsTests {
         // its relay messageId.
         func emitConnect(
             _ name: String, _ note: String, url: String, jws: String, payloadType: String,
-            carrier: Data? = nil, carrierMailbox: String? = nil, carrierMessageId: String? = nil
+            carrier: Data? = nil, carrierMailbox: String? = nil, carrierMessageId: String? = nil,
+            leg1Commitment: Data? = nil
         ) {
             var members: [(String, JV)] = [
                 ("name", .str(name)),
@@ -3499,6 +3562,9 @@ struct ConformanceVectorsTests {
                 members.append(("carrier_hash_hex", .str(carrierMessageId)))
                 members.append(("carrier_mailbox", .str(carrierMailbox)))
                 members.append(("carrier_message_id", .str(carrierMessageId)))
+            }
+            if let leg1Commitment {
+                members.append(("leg1_initiator_pq_signing_key_commitment_b64", .str(b64u(leg1Commitment))))
             }
             members.append(("signature_reproducibility", .str("verify_only")))
             cases.append(.obj(members))
@@ -3578,10 +3644,28 @@ struct ConformanceVectorsTests {
         #expect(leg3URL.utf8.count <= 1536, "leg-3 link is \(leg3URL.utf8.count) bytes")
         emitConnect(
             "accept_connect_ack_link_leg3",
-            "Leg 3, /connect-ack/, Ed25519-signed (alg EdDSA, typ rdv-connect-ack-v2+jws). Three legs, three path prefixes, three distinct JWS purposes. Its key_confirmation is PairSecret-keyed (rdv-kc-v2) over a transcript that binds both carriers' capabilities and hashes. Its carrier (rdv-connect-ack-pq+jws) carries alice's ML-DSA-65 public key — checked against leg 1's initiator_pq_signing_key_commitment BEFORE the signature — and the X-Wing ciphertext. VERIFY-ONLY: hedged signatures and a randomized X-Wing ciphertext.",
+            "Leg 3, /connect-ack/, Ed25519-signed (alg EdDSA, typ rdv-connect-ack-v2+jws). Three legs, three path prefixes, three distinct JWS purposes. Its key_confirmation is PairSecret-keyed (rdv-kc-v2) over a transcript that binds both carriers' capabilities and hashes. Its carrier (rdv-connect-ack-pq+jws) carries alice's ML-DSA-65 public key — checked against leg 1's initiator_pq_signing_key_commitment BEFORE the signature (PROTOCOL.md §8.10.3 step 6; the commitment is given in this case as leg1_initiator_pq_signing_key_commitment_b64, the value accept_connect_link_leg1 signs) — and the X-Wing ciphertext. VERIFY-ONLY: hedged signatures and a randomized X-Wing ciphertext.",
             url: leg3URL, jws: outgoingAck.link.jws, payloadType: "signed_connect_ack",
             carrier: outgoingAck.carrier, carrierMailbox: outgoingAck.carrierMailboxAddress,
-            carrierMessageId: outgoingAck.carrierMessageId
+            carrierMessageId: outgoingAck.carrierMessageId,
+            leg1Commitment: alice.pqSigningKeyCommitment
+        )
+
+        // The largest legal accept link: a display name at the 256-UTF-8-byte
+        // cap (PROTOCOL.md §8.2) of 4-byte characters, which canonical JSON
+        // writes as raw UTF-8. It still fits the 1536-byte link ceiling.
+        let maxName = String(repeating: "😀", count: 64)
+        let maxAccept = try ConnectFlow.makeAccept(
+            answering: signedRequest, responder: bob, displayName: maxName, sentAt: Fx.sentAt, using: &generator
+        )
+        let maxLeg2URL = "https://\(linkHost)/connect-accept/\(Fx.sessionId)#j=\(maxAccept.link.jws)"
+        #expect(maxLeg2URL.utf8.count <= 1536, "max-name leg-2 link is \(maxLeg2URL.utf8.count) bytes")
+        emitConnect(
+            "accept_connect_accept_link_max_display_name",
+            "Leg 2 with display_name at the cap: 64 × U+1F600 = 256 UTF-8 bytes (PROTOCOL.md §8.2, wire 0.2: the cap is 256 UTF-8 BYTES). Raw UTF-8 in canonical JSON, so the link is as long as a name of non-escaped characters can make it, and it is still at most 1536 UTF-8 bytes (url_utf8_bytes). Only a name dense in the three characters canonical JSON escapes (\", \\ and /, two bytes each) can push an accept link past 1536 bytes; a sender MUST NOT build such a link (link_too_long, TRANSPORT.md §14.4). Its carrier is checked as in accept_connect_accept_link_leg2. VERIFY-ONLY.",
+            url: maxLeg2URL, jws: maxAccept.link.jws, payloadType: "signed_connect_accept",
+            carrier: maxAccept.carrier, carrierMailbox: maxAccept.carrierMailboxAddress,
+            carrierMessageId: maxAccept.carrierMessageId
         )
 
         // --- rejects ----------------------------------------------------
@@ -3642,7 +3726,7 @@ struct ConformanceVectorsTests {
         )
         emit(
             "reject_connect_accept_on_connect_path",
-            "A leg-2 payload delivered under the leg-1 path prefix — and THE LINK PARSER ACCEPTS IT. Every connect fragment is a bare compact JWS (#j=), so the payload parses cleanly as the wrong type; only the pinned JWS purpose header catches it, one layer later. The lesson for a port is that the path prefix is NOT a security boundary and must never be treated as one: nothing may be trusted until the purpose header has been checked. RENAMED 2026-08-09: this case's `reason` used to read `wrong_jws_purpose`. At this layer a bad signature, a wrong JWS purpose AND a PoP signer mismatch are ONE reason, `proof_of_possession_failed`: a caller's only correct response to any of them is to reject the link. The other reason strings of the link layer (invalid_link, payload_too_large, malformed_payload, session_mismatch, missing_context_id, invalid_context_id, missing_fragment, invalid_fragment_payload, wrong_scheme, wrong_host, unsupported_path) are unchanged. `wrong_jws_purpose` also collided with jws.json's `invalid_header` for what is, at the JWS-verification layer, the identical underlying refusal (JWSError.invalidHeader — see jws.json's reject_connect_request_header_verified_as_connect_accept, the same purpose-swap scenario tested one layer down). `rejected_at: jws_purpose_check` is UNCHANGED and still accurate: it names the GATE that fails (the purpose-header comparison), not the value the caller-facing API surfaces for it — those are different axes, and only the latter was wrong.",
+            "A leg-2 payload delivered under the leg-1 path prefix — and THE LINK PARSER ACCEPTS IT. Every connect fragment is a bare compact JWS (#j=), so the payload parses cleanly as the wrong type; only the pinned JWS purpose header catches it, one layer later. The lesson for a port is that the path prefix is NOT a security boundary and must never be treated as one: nothing may be trusted until the purpose header has been checked. RENAMED 2026-08-09: this case's `reason` used to read `wrong_jws_purpose`. At this layer a bad signature, a wrong JWS purpose AND a PoP signer mismatch are ONE reason, `proof_of_possession_failed`: a caller's only correct response to any of them is to reject the link. The other reason strings of the link layer (invalid_link, payload_too_large, malformed_payload, session_mismatch, missing_context_id, invalid_context_id, missing_fragment, invalid_fragment_payload, wrong_scheme, wrong_host, unsupported_path) are unchanged. `wrong_jws_purpose` also collided with jws.json's `invalid_header` for what is, at the JWS-verification layer, the identical underlying refusal (JWSError.invalidHeader — see jws.json's reject_connect_request_header_verified_as_connect_accept, the same purpose-swap scenario tested one layer down). `rejected_at: jws_purpose_check` is UNCHANGED and still accurate: it names the GATE that fails (the purpose-header comparison), not the value the caller-facing API surfaces for it — those are different axes, and only the latter was wrong. SPEC PASS 2026-12-03, NORMATIVE (TRANSPORT.md §14.3): a CONNECT LINK parser reports every failure of the leg's JWS — its header, its signature, its PoP signer binding — as proof_of_possession_failed; the JWS layer underneath (jws.json) keeps its own names (invalid_header here). Carriers are different: a carrier's JWS errors pass through unchanged (PROTOCOL.md §8.10.3).",
             expected: "reject", reason: "proof_of_possession_failed", rejectedAt: "jws_purpose_check",
             url: "https://\(linkHost)/connect/\(Fx.sessionId)#j=\(signedAccept.jws)"
         )
@@ -3654,9 +3738,34 @@ struct ConformanceVectorsTests {
         )
         emit(
             "reject_connect_link_with_p_fragment",
-            "0.7 round 2: a /connect* link whose fragment uses the 0.6 grammar '#p=<base64url of {\"jws\":...}>' instead of '#j=<compact JWS>'. Connect links accept only 'j='; '/i/' keeps 'p='. Refused at the grammar, before any decode.",
-            expected: "reject", reason: "invalid_link", rejectedAt: "link_parse",
+            "0.7 round 2: a /connect* link whose fragment uses the 0.6 grammar '#p=<base64url of {\"jws\":...}>' instead of '#j=<compact JWS>'. Connect links accept only 'j='; '/i/' keeps 'p='. Refused at the grammar, before any decode, as legacy_protocol (TRANSPORT.md §14.2): every Dayward 0.6 connect link has this shape, so the person must learn that the other phone needs an update, not that the link is broken. RENAMED in the spec pass (2026-12-03): the reason was invalid_link.",
+            expected: "reject", reason: "legacy_protocol", rejectedAt: "link_parse",
             url: "https://\(linkHost)/connect/\(Fx.sessionId)#p=\(b64u(try DaywardWireCoding.encoder().encode(signedRequest)))"
+        )
+        emit(
+            "reject_connect_link_fragment_not_a_compact_jws",
+            "A /connect/ link whose fragment starts with the literal 'j=' but carries no compact JWS (one segment, no dots). Refused at the grammar as invalid_fragment_payload (TRANSPORT.md §14.3): a connect fragment that is missing its 'j=' prefix, empty after it, or not three base64url segments joined by two dots is invalid_fragment_payload, never a JWS or PoP error, because no JWS was found to check.",
+            expected: "reject", reason: "invalid_fragment_payload", rejectedAt: "link_parse",
+            url: "https://\(linkHost)/connect/\(Fx.sessionId)#j=not-a-compact-jws"
+        )
+        // A leg-1 link over 1536 bytes. No legal request link is this long,
+        // so the payload is signed directly (alice's own key, the real
+        // purpose header) around a 900-byte display name that the
+        // ConnectRequest initializer itself refuses.
+        let longName = String(repeating: "é", count: 450)
+        let longAgreementKey = alice.agreement.publicKey.rawRepresentation.base64EncodedString()
+            .replacingOccurrences(of: "/", with: "\\/")
+        let longCommitment = alice.pqSigningKeyCommitment.base64EncodedString()
+            .replacingOccurrences(of: "/", with: "\\/")
+        let longPayload = Data(#"{"agreement_public_key":"\#(longAgreementKey)","display_name":"\#(longName)","initiator_pq_signing_key_commitment":"\#(longCommitment)","sent_at":"2026-08-02T12:34:56Z","session_id":"\#(Fx.sessionId)","signing_did":"\#(alice.did)"}"#.utf8)
+        let longJWS = try JWS.signClassical(payload: longPayload, with: alice.signer.ed25519, purpose: .connectRequest)
+        let longURL = "https://\(linkHost)/connect/\(Fx.sessionId)#j=\(longJWS)"
+        #expect(longURL.utf8.count > 1536, "the over-cap link is only \(longURL.utf8.count) bytes")
+        emit(
+            "reject_connect_link_over_1536_bytes",
+            "A /connect/ link of more than 1536 UTF-8 bytes: an otherwise well-formed, genuinely signed leg 1 whose display_name is 900 UTF-8 bytes. A sender MUST NOT build a connect link over 1536 bytes and a receiver SHOULD refuse one before decoding it, as link_too_long (TRANSPORT.md §14.4). REASON ADVISORY: a receiver that skips the SHOULD decodes the payload and refuses the name instead (invalid_display_name, PROTOCOL.md §8.2). The verdict is not advisory.",
+            expected: "reject", reason: "link_too_long", rejectedAt: "link_parse",
+            url: longURL, reasonAdvisory: true
         )
         emit(
             "reject_fragment_one_byte_over_cap",
@@ -3729,6 +3838,14 @@ struct ConformanceVectorsTests {
                         ("new_value", .str("proof_of_possession_failed")),
                         ("changed", .str("2026-08-09")),
                         ("why", .str("wrong_jws_purpose was the one reason string in this file that the link layer does not report. At this layer a bad signature, a wrong JWS purpose and a PoP signer mismatch are ONE reason, proof_of_possession_failed: a caller's only correct response to any of them is to reject the link. jws.json's invalid_header, tested one layer down against the real JWSError enum, is UNCHANGED — it is the correct, more general name for that lower layer and also covers three non-purpose header malformations this file does not exercise. A port that already matches on the string wrong_jws_purpose for this one case needs to accept proof_of_possession_failed instead; nothing else about the case (its name, URL, or rejected_at value) changed."))
+                    ]),
+                    .obj([
+                        ("case", .str("reject_connect_link_with_p_fragment")),
+                        ("field", .str("reason")),
+                        ("old_value", .str("invalid_link")),
+                        ("new_value", .str("legacy_protocol")),
+                        ("changed", .str("2026-12-03")),
+                        ("why", .str("Every Dayward 0.6 connect link carries '#p='. invalid_link told the person the link was broken; legacy_protocol tells them the other phone needs an update, the same reason a 0.6 QR (one_scan.json reject_qr_legacy_invite) and a 0.6 JWS header (jws.json) already give. TRANSPORT.md §14.2."))
                     ])
                 ])),
                 ("url_repeat_rule", .str("A case carries either `url` (a literal) or `url_repeat: {prefix, unit, count}`, whose URL is `prefix` followed by `unit` repeated `count` times. Used only for the two fragment size-boundary cases, whose literals would be 32 KB each. The case remains self-contained.")),
@@ -4030,6 +4147,12 @@ struct ConformanceVectorsTests {
             reason: "invalid_display_name"
         )
         inviteReject(
+            "reject_invite_display_name_over_256_utf8_bytes",
+            "initiator_display_name is 85 × '€' + 'é': 257 UTF-8 bytes in 86 Unicode scalars. The display_name cap is 256 UTF-8 BYTES since wire 0.2 (PROTOCOL.md §8.2; TRANSPORT.md §13.10.2 uses the same rule), so a 0.6 scanner, which counted scalars, accepted this invite and a 0.7 one refuses it as invalid_display_name.",
+            json: #"{"capability":"\#(String(repeating: "0", count: 32))","expires_at":"\#(expiresAt)","initiator_agreement_public_key":"\#(aliceKeyB64)","initiator_did":"\#(alice.did)","initiator_display_name":"\#(String(repeating: "€", count: 85) + "é")","initiator_pq_signing_key_commitment":"\#(aliceCommitB64)","session_id":"\#(sessionId)"}"#,
+            reason: "invalid_display_name"
+        )
+        inviteReject(
             "reject_wrong_length_agreement_key",
             "initiator_agreement_public_key is 31 bytes, not 32.",
             json: #"{"capability":"\#(String(repeating: "0", count: 32))","expires_at":"\#(expiresAt)","initiator_agreement_public_key":"\#(Data(repeating: 1, count: 31).base64EncodedString())","initiator_did":"\#(alice.did)","initiator_display_name":"A","initiator_pq_signing_key_commitment":"\#(aliceCommitB64)","session_id":"\#(sessionId)"}"#,
@@ -4257,7 +4380,7 @@ struct ConformanceVectorsTests {
         // file's header on why no reproducible set may contain a fresh
         // signature).
         let opaqueJWS = [
-            b64u(Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-envelope-v1"}"#.utf8)),
+            b64u(JWSPurpose.envelope.headerJSON),
             b64u(Data(#"{"pinned":"deposit-binding-hash-vector"}"#.utf8)),
             b64u(Data(repeating: 0x5A, count: PostQuantumSizes.compositeSignature))
         ].joined(separator: ".")
@@ -4540,7 +4663,7 @@ extension ConformanceVectorsTests {
         // The deposit A locked: the SHA-256 of an opaque, fixed jws (the
         // binding hash is a hash input here, not a signature check).
         let opaqueJWS = [
-            b64u(Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-envelope-v1"}"#.utf8)),
+            b64u(JWSPurpose.envelope.headerJSON),
             b64u(Data(#"{"pinned":"one-scan-receipt-vector"}"#.utf8)),
             b64u(Data(repeating: 0x5B, count: PostQuantumSizes.compositeSignature))
         ].joined(separator: ".")
@@ -5285,8 +5408,26 @@ extension ConformanceVectorsTests {
                 #expect(hexString(Array(key.publicKey.rawRepresentation)) == (try testCase.string("public_key_hex")), "\(testCase.name)")
             case "xwing_decapsulate":
                 let key = try XWingMLKEM768X25519.PrivateKey(seedRepresentation: hexToData(try testCase.string("seed_hex")), publicKey: nil)
-                let ss = try key.decapsulate(hexToData(try testCase.string("ciphertext_hex"))).withUnsafeBytes { Data($0) }
-                #expect(hexString(Array(ss)) == (try testCase.string("shared_secret_hex")), "\(testCase.name)")
+                let ciphertext = hexToData(try testCase.string("ciphertext_hex"))
+                if testCase.accepts {
+                    let ss = try XWingInputChecks.decapsulate(ciphertext, with: key).withUnsafeBytes { Data($0) }
+                    #expect(hexString(Array(ss)) == (try testCase.string("shared_secret_hex")), "\(testCase.name)")
+                } else {
+                    #expect(testCase.reason == "decapsulation_failed", "\(testCase.name)")
+                    #expect(throws: PairSecretError.decapsulationFailed, "\(testCase.name)") {
+                        _ = try XWingInputChecks.decapsulate(ciphertext, with: key)
+                    }
+                }
+            case "xwing_public_key_check":
+                let publicKey = hexToData(try testCase.string("public_key_hex"))
+                if testCase.accepts {
+                    #expect(throws: Never.self, "\(testCase.name)") { try ConnectValidation.validateKEMPublicKey(publicKey) }
+                } else {
+                    #expect(testCase.reason == "invalid_kem_public_key", "\(testCase.name)")
+                    #expect(throws: ConnectError.invalidKEMPublicKey(publicKey.count), "\(testCase.name)") {
+                        try ConnectValidation.validateKEMPublicKey(publicKey)
+                    }
+                }
             case "composite_signature":
                 let ed = try Curve25519.Signing.PrivateKey(rawRepresentation: hexToData(try testCase.string("ed25519_seed_hex")))
                 let ml = try MLDSA65.PrivateKey(seedRepresentation: hexToData(try testCase.string("mldsa65_seed_hex")), publicKey: nil)
@@ -5329,7 +5470,7 @@ extension ConformanceVectorsTests {
             keygen("mldsa65_keygen", name, "FIPS 204 ML-DSA-65 KeyGen_internal from the 32-byte seed ξ; the 1952-byte public key. The same seeds as the identities in every other set.", seed: seed, publicKey: key.publicKey.rawRepresentation)
         }
         for (name, seed, note) in [
-            ("accept_xwing_draft09_vector1_seed", Self.xwingDraftVector1Seed, "X-Wing KeyGen from the 32-byte seed of draft-connolly-cfrg-xwing-kem-09 Appendix C, vector 1. The public key here is GENERATED by CryptoKit, not copied from the draft: the draft text could not be fetched verbatim. A port can compare it with the draft's vector-1 pk by hand."),
+            ("accept_xwing_draft09_vector1_seed", Self.xwingDraftVector1Seed, "X-Wing KeyGen from the 32-byte seed of draft-connolly-cfrg-xwing-kem-09 Appendix C, vector 1. Generated by CryptoKit; the public key EQUALS the draft's vector-1 pk (checked by the TypeScript, Python and Rust ports, 2026-12-03; see VECTOR_FORMAT.md)."),
             ("accept_xwing_alice_seed", Fx.aliceKEMSeed, "X-Wing KeyGen from alice's KEM seed."),
             ("accept_xwing_bob_seed", Fx.bobKEMSeed, "X-Wing KeyGen from bob's KEM seed (the responder key the link flow encapsulates to).")
         ] {
@@ -5361,6 +5502,46 @@ extension ConformanceVectorsTests {
             ("ciphertext_hex", .str(hexString(garbled))),
             ("shared_secret_hex", .str(hexString(Array(implicit))))
         ]))
+        // Spec pass 2026-12-03 (PROTOCOL.md §8.9): an X-Wing ciphertext whose
+        // X25519 part is a low-order point is refused as decapsulation_failed,
+        // explicitly, whatever the library does with it. The ML-KEM part is the
+        // honest one above.
+        for (name, pointHex, what) in [
+            ("reject_xwing_decapsulate_x25519_part_zero", "0000000000000000000000000000000000000000000000000000000000000000", "u = 0, the identity"),
+            ("reject_xwing_decapsulate_x25519_part_order_8", "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800", "a point of order 8"),
+            ("reject_xwing_decapsulate_x25519_part_p_plus_1_high_bit", "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "p + 1 (= 1, non-canonical) with the top bit set, which X25519 masks")
+        ] {
+            let lowOrder = Data(ct.prefix(PostQuantumSizes.kemCiphertext - 32)) + hexToData(pointHex)
+            cases.append(.obj([
+                ("name", .str(name)), ("kind", .str("xwing_decapsulate")),
+                ("note", .str("The ciphertext of accept_xwing_decapsulate_bob with its last 32 bytes (the X25519 part, ct_X) replaced by \(what). X25519 of a low-order point is 32 zero bytes for EVERY private key, so the classical half of the combiner would contribute nothing. Some X-Wing libraries raise here, others return a shared secret built on zeros; the protocol does not leave it to them: a receiver MUST refuse it as decapsulation_failed before (or instead of) decapsulating, comparing ct_X with byte 31's top bit cleared against the seven low-order u-coordinates (PROTOCOL.md §8.9).")),
+                ("expected", .str("reject")),
+                ("seed_hex", .str(Fx.bobKEMSeed)),
+                ("ciphertext_hex", .str(hexString(Array(lowOrder)))),
+                ("reason", .str("decapsulation_failed"))
+            ]))
+        }
+        // FIPS 203 §7.2 modulus check on the ML-KEM part of an X-Wing public
+        // key: every 12-bit coefficient of t below q = 3329.
+        func withFirstCoefficient(_ value: Int) -> Data {
+            var bytes = [UInt8](bobKEM.publicKey.rawRepresentation)
+            bytes[0] = UInt8(value & 0xFF)
+            bytes[1] = (bytes[1] & 0xF0) | UInt8((value >> 8) & 0x0F)
+            return Data(bytes)
+        }
+        cases.append(.obj([
+            ("name", .str("accept_xwing_public_key_coefficient_q_minus_1")), ("kind", .str("xwing_public_key_check")),
+            ("note", .str("Bob's X-Wing public key with the first 12-bit coefficient of its ML-KEM t vector set to 3328 = q - 1 (bytes 0-1: low 8 bits, then the low nibble of byte 1). Still reduced, so it passes the FIPS 203 modulus check and is a well-formed key (it is not Bob's any more, which no check here can see).")),
+            ("expected", .str("accept")),
+            ("public_key_hex", .str(hexString(Array(withFirstCoefficient(3328)))))
+        ]))
+        cases.append(.obj([
+            ("name", .str("reject_xwing_public_key_coefficient_q")), ("kind", .str("xwing_public_key_check")),
+            ("note", .str("The same key with that coefficient set to 3329 = q. ByteEncode12(ByteDecode12(t)) no longer reproduces the bytes, so the FIPS 203 §7.2 encapsulation-key modulus check fails and the key MUST be refused as invalid_kem_public_key (PROTOCOL.md §3.6) — at decode of kem_public_key / responder_kem_public_key, and before any encapsulation.")),
+            ("expected", .str("reject")),
+            ("public_key_hex", .str(hexString(Array(withFirstCoefficient(3329))))),
+            ("reason", .str("invalid_kem_public_key"))
+        ]))
         // One composite signature from fixed seeds (verify-only).
         let alice = try Fx.alice()
         let compact = try JWS.sign(payload: Data(#"{"vector":"pq_keys"}"#.utf8), with: alice.signer, purpose: .envelope)
@@ -5387,7 +5568,7 @@ extension ConformanceVectorsTests {
         ]))
         return vectorFile(
             set: "pq_keys",
-            description: "The post-quantum primitives in isolation: ML-DSA-65 seed -> public key, X-Wing seed -> public key, X-Wing (seed, ciphertext) -> shared secret (including implicit rejection), and one composite DW-MLDSA65-Ed25519-v1 signature with M' in hex. Generated by CryptoKit with deterministic: false (the ciphertext and the signature are randomized); keygen and decapsulation are re-checked on every run. These are NOT the published X-Wing draft vectors (see VECTOR_FORMAT.md).",
+            description: "The post-quantum primitives in isolation: ML-DSA-65 seed -> public key, X-Wing seed -> public key, X-Wing (seed, ciphertext) -> shared secret (including implicit rejection, and the refusal of a low-order X25519 ciphertext part), the FIPS 203 modulus check on an X-Wing public key, and one composite DW-MLDSA65-Ed25519-v1 signature with M' in hex. Generated by CryptoKit with deterministic: false (the ciphertext and the signature are randomized); keygen and decapsulation are re-checked on every run. Independently cross-checked against draft-connolly-cfrg-xwing-kem-09 Appendix C, FIPS 203 and FIPS 204 known answers and five other libraries (see VECTOR_FORMAT.md).",
             cases: cases
         )
     }

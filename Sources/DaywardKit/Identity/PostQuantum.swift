@@ -180,6 +180,96 @@ public enum PQSigningKeyCommitment {
     }
 }
 
+// MARK: - X-Wing input checks
+
+/// The two X-Wing input checks the protocol makes NORMATIVE (PROTOCOL.md
+/// §3.6 and §8.9) instead of leaving them to whatever a library does.
+/// X-Wing public keys and ciphertexts are `ML-KEM-768 part ‖ X25519 part`
+/// (draft-connolly-cfrg-xwing-kem-09 §5): 1184 + 32 and 1088 + 32 bytes.
+enum XWingInputChecks {
+    /// ML-KEM-768's `q`.
+    static let mlKEMModulus = 3329
+    /// The `t` vector of an ML-KEM-768 encapsulation key: 3 × 256 twelve-bit
+    /// coefficients, 1152 bytes, ahead of the 32-byte seed ρ.
+    static let mlKEMEncodedTBytes = 1152
+
+    /// FIPS 203 §7.2 "modulus check": every 12-bit coefficient of the
+    /// encapsulation key's `t` must be below `q`, i.e. ByteEncode12(ByteDecode12(t))
+    /// must give back the same bytes. A key that fails it MUST be refused
+    /// (`invalid_kem_public_key`) — checked here explicitly rather than
+    /// trusted to the library, so every port refuses the same keys.
+    static func mlKEMEncapsulationKeyPassesModulusCheck(_ xwingPublicKey: Data) -> Bool {
+        guard xwingPublicKey.count == PostQuantumSizes.kemPublicKey else { return false }
+        let bytes = [UInt8](xwingPublicKey.prefix(mlKEMEncodedTBytes))
+        var offset = 0
+        while offset < mlKEMEncodedTBytes {
+            let b0 = Int(bytes[offset]), b1 = Int(bytes[offset + 1]), b2 = Int(bytes[offset + 2])
+            let first = b0 | ((b1 & 0x0F) << 8)
+            let second = (b1 >> 4) | (b2 << 4)
+            guard first < mlKEMModulus, second < mlKEMModulus else { return false }
+            offset += 3
+        }
+        return true
+    }
+
+    /// The seven X25519 u-coordinates (top bit cleared) of the points of
+    /// order 1, 2, 4 and 8, and their non-canonical twins `p` and `p + 1`:
+    /// exactly the inputs for which X25519 with a clamped scalar returns
+    /// 32 zero bytes. Compared with byte 31's top bit masked, as X25519
+    /// itself masks it.
+    static let lowOrderX25519Points: [[UInt8]] = [
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+    ].map { hex in
+        stride(from: 0, to: hex.count, by: 2).map { offset -> UInt8 in
+            let start = hex.index(hex.startIndex, offsetBy: offset)
+            return UInt8(hex[start..<hex.index(start, offsetBy: 2)], radix: 16)!
+        }
+    }
+
+    /// Whether the X25519 part of an X-Wing ciphertext (its last 32 bytes) is
+    /// a low-order point. X25519 of it is all-zero for EVERY private key,
+    /// so the classical half of the combiner contributes nothing; some
+    /// libraries raise, others return zeros. The protocol refuses it before
+    /// decapsulation (`decapsulation_failed`, PROTOCOL.md §8.9).
+    static func hasLowOrderX25519Part(_ kemCiphertext: Data) -> Bool {
+        guard kemCiphertext.count >= 32 else { return false }
+        var point = [UInt8](kemCiphertext.suffix(32))
+        point[31] &= 0x7F
+        var found = false
+        for candidate in lowOrderX25519Points {
+            var difference: UInt8 = 0
+            for index in 0..<32 { difference |= candidate[index] ^ point[index] }
+            found = found || difference == 0
+        }
+        return found
+    }
+
+    /// X-Wing decapsulation with the protocol's checks: length, then the
+    /// low-order X25519 part, then the library. Any failure is
+    /// `PairSecretError.decapsulationFailed` (a wrong length is
+    /// `.invalidKEMCiphertext`). A garbled ML-KEM part does NOT fail here
+    /// (implicit rejection): the key-confirmation tag refuses it.
+    static func decapsulate(
+        _ kemCiphertext: Data, with privateKey: XWingMLKEM768X25519.PrivateKey
+    ) throws -> SymmetricKey {
+        guard kemCiphertext.count == PostQuantumSizes.kemCiphertext else {
+            throw PairSecretError.invalidKEMCiphertext(kemCiphertext.count)
+        }
+        guard !hasLowOrderX25519Part(kemCiphertext) else { throw PairSecretError.decapsulationFailed }
+        do {
+            return try privateKey.decapsulate(kemCiphertext)
+        } catch {
+            throw PairSecretError.decapsulationFailed
+        }
+    }
+}
+
 // MARK: - PairSecret
 
 /// Errors constructing or deriving a `PairSecret`. Value-free apart from
@@ -204,7 +294,9 @@ public enum PairSecretError: Error, Equatable, Sendable {
     /// The X25519 shared secret was all-zero, or key agreement refused the
     /// peer key (a low-order point).
     case degenerateAgreementKey
-    /// X-Wing decapsulation threw, or a shared secret was not 32 bytes.
+    /// X-Wing decapsulation threw, the ciphertext's X25519 part is a
+    /// low-order point (`XWingInputChecks.hasLowOrderX25519Part`, refused
+    /// before decapsulation), or a shared secret was not 32 bytes.
     /// (ML-KEM's implicit rejection means a GARBLED ciphertext of the right
     /// length does NOT throw: it yields an unrelated secret, which the
     /// key-confirmation tag then refuses.)
@@ -357,6 +449,9 @@ public struct PairSecret: Sendable {
     /// into its leg-3 carrier, and hash that carrier into the transcript,
     /// BEFORE it can derive the secret (`ConnectFlow.makeAck`).
     static func encapsulateKEM(to responderKEMPublicKey: Data) throws -> (kemCiphertext: Data, sharedSecret: SymmetricKey) {
+        guard XWingInputChecks.mlKEMEncapsulationKeyPassesModulusCheck(responderKEMPublicKey) else {
+            throw PairSecretError.invalidKEMPublicKey(responderKEMPublicKey.count)
+        }
         let kemKey: XWingMLKEM768X25519.PublicKey
         do {
             kemKey = try XWingMLKEM768X25519.PublicKey(rawRepresentation: responderKEMPublicKey)
@@ -420,11 +515,7 @@ extension PairSecret {
         guard myIdentity.kem.publicKey.rawRepresentation == parties.responderKEMPublicKey else {
             throw PairSecretError.kemKeyMismatch
         }
-        do {
-            return try myIdentity.kem.decapsulate(kemCiphertext)
-        } catch {
-            throw PairSecretError.decapsulationFailed
-        }
+        return try XWingInputChecks.decapsulate(kemCiphertext, with: myIdentity.kem)
     }
 }
 

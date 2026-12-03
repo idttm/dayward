@@ -1701,7 +1701,7 @@ struct ConnectRequestTests {
         }
     }
 
-    @Test("a display name over 256 Unicode scalars throws invalidDisplayName")
+    @Test("a display name over 256 UTF-8 bytes throws invalidDisplayName")
     func overlongDisplayNameThrows() {
         let tooLong = String(repeating: "a", count: 257)
         #expect(throws: ConnectError.invalidDisplayName) {
@@ -1716,7 +1716,7 @@ struct ConnectRequestTests {
         }
     }
 
-    @Test("a display name at exactly 256 Unicode scalars is accepted")
+    @Test("a display name at exactly 256 UTF-8 bytes (256 ASCII scalars) is accepted")
     func exactly256CharacterDisplayNameSucceeds() throws {
         let atLimit = String(repeating: "a", count: 256)
         let request = try ConnectRequest(

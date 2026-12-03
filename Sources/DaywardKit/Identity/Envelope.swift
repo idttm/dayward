@@ -669,7 +669,7 @@ public enum ConnectError: Error, Equatable, Sendable {
     /// `displayName` was empty once trimmed, contained an ASCII control
     /// character **or one of the twelve `Bidi_Control=Yes` scalars**
     /// anywhere in the untrimmed value, or exceeded
-    /// `ConnectValidation.maxDisplayNameLength` Unicode scalars — see
+    /// `ConnectValidation.maxDisplayNameUTF8Bytes` (256) UTF-8 bytes — see
     /// `ConnectValidation.validateDisplayName`.
     ///
     /// Copy shown to a human should name both halves ("invalid characters" alone names only one).
@@ -744,6 +744,41 @@ public enum ConnectError: Error, Equatable, Sendable {
     case invalidPQCarrierHash(Int)
 }
 
+/// The sender side of the `display_name` cap (PROTOCOL.md §8.2, wire 0.2):
+/// a name is at most 256 UTF-8 bytes on the wire, and a receiver refuses a
+/// longer one (`invalid_display_name`). A sender does not refuse a long
+/// name a human typed: it shortens it here, at an extended grapheme cluster
+/// boundary, so no character (an emoji ZWJ sequence, a letter and its
+/// combining marks, a flag) is ever cut in half. `ConnectFlow.makeRequest`
+/// and `.makeAccept` apply it; a caller building a `ConnectRequest`,
+/// `ConnectAccept`, `OneScanInvite` or `OneScanDeposit` directly applies it
+/// before the initializer, which validates and never truncates.
+public enum ConnectDisplayName {
+    /// The wire cap, in UTF-8 bytes.
+    public static let maxUTF8Bytes = ConnectValidation.maxDisplayNameUTF8Bytes
+
+    /// `name` unchanged when it fits; otherwise its longest prefix of whole
+    /// grapheme clusters that is at most `maxUTF8Bytes` UTF-8 bytes. The
+    /// result is a byte prefix of `name`. It is not re-validated here: a
+    /// name made only of whitespace, or carrying a control character, is
+    /// still refused by the message initializer.
+    public static func truncated(_ name: String) -> String {
+        guard name.utf8.count > maxUTF8Bytes else { return name }
+        var end = name.startIndex
+        var bytes = 0
+        var index = name.startIndex
+        while index < name.endIndex {
+            let next = name.index(after: index)
+            let size = name.utf8.distance(from: index, to: next)
+            guard bytes + size <= maxUTF8Bytes else { break }
+            bytes += size
+            end = next
+            index = next
+        }
+        return String(name[..<end])
+    }
+}
+
 /// Shared validation for `ConnectRequest`/`ConnectAccept`'s fields — this
 /// is the FIRST message type a stranger's agent can send ("no cold
 /// outreach"), so every field here is unauthenticated peer input and
@@ -753,7 +788,13 @@ enum ConnectValidation {
     /// legitimate human name needs — an unbounded string from an
     /// unauthenticated peer is a cheap memory/storage/rendering DoS
     /// vector (this handshake happens before any human-confirm gate).
-    static let maxDisplayNameLength = 256
+    ///
+    /// Wire 0.2 (Dayward 0.7): measured in UTF-8 BYTES, not Unicode
+    /// scalars (PROTOCOL.md §8.2). 256 scalars of 4-byte characters made a
+    /// 1 KB name and pushed the connect-accept link past its 1536-byte
+    /// ceiling; 256 bytes keeps every legal connect link under it. A
+    /// sender shortens a longer name with `ConnectDisplayName.truncated`.
+    static let maxDisplayNameUTF8Bytes = 256
 
     /// Same DoS-cap rationale as `maxDisplayNameLength` — a caller-minted
     /// session id (typically a UUID string, 36 characters) never needs
@@ -768,8 +809,8 @@ enum ConnectValidation {
     /// isn't a control character, so an all-whitespace name would slip
     /// past check (2) alone; (2) no ASCII control character (`< 0x20` or
     /// `0x7F`) and no `Bidi_Control=Yes` scalar anywhere in the ORIGINAL
-    /// (untrimmed) value; (3) at most `maxDisplayNameLength` Unicode
-    /// scalars.
+    /// (untrimmed) value; (3) at most `maxDisplayNameUTF8Bytes` UTF-8
+    /// bytes.
     ///
     /// PEER-VISIBLE TEXT — AND THE HEADLINE CASE FOR THE BIDI HALF OF CHECK
     /// (2) (`Spec/SECURITY.md` §15.4). `display_name` is the only
@@ -789,7 +830,7 @@ enum ConnectValidation {
         guard !WireTextValidation.hasDisallowedControl(value) else {
             throw ConnectError.invalidDisplayName
         }
-        guard value.unicodeScalars.count <= maxDisplayNameLength else {
+        guard value.utf8.count <= maxDisplayNameUTF8Bytes else {
             throw ConnectError.invalidDisplayName
         }
     }
@@ -870,9 +911,11 @@ enum ConnectValidation {
         }
     }
 
-    /// A 1216-byte X-Wing public key that parses.
+    /// A 1216-byte X-Wing public key whose ML-KEM part passes the FIPS 203
+    /// modulus check (`XWingInputChecks`) and that parses.
     static func validateKEMPublicKey(_ value: Data) throws {
-        guard value.count == PostQuantumSizes.kemPublicKey else {
+        guard value.count == PostQuantumSizes.kemPublicKey,
+              XWingInputChecks.mlKEMEncapsulationKeyPassesModulusCheck(value) else {
             throw ConnectError.invalidKEMPublicKey(value.count)
         }
         do {

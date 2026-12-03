@@ -121,9 +121,10 @@ private enum ProposalFieldValidation {
     /// peer-provided wire text (a `Proposal`/ `CounterProposal` can arrive
     /// from a not-yet-fully-trusted counterpart before a human ever reviews
     /// it), so each is capped well below anything a legitimate proposal
-    /// needs, mirroring `ConnectValidation.maxDisplayNameLength`'s posture
-    /// in `Identity/Envelope.swift`. Counted in Unicode scalars, matching
-    /// every other length check in this package.
+    /// needs, mirroring `ConnectValidation.maxDisplayNameUTF8Bytes`'s posture
+    /// in `Identity/Envelope.swift`. Counted in Unicode scalars, like every
+    /// other text cap in this package except `display_name` (UTF-8 bytes
+    /// since wire 0.2, for the link size).
     static let titleMaxLength = 200
     static let locationMaxLength = 500
     static let noteMaxLength = 2000

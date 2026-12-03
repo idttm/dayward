@@ -31,6 +31,9 @@
       "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
       "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "transcript_b64": "AAAAEHJkdi1rYy1hY2NlcHQtdjEAAAAkNmYxZDViMmMtMGEzNC00ZjdlLTljMTEtOGIyZDNlNGY1YTYwAAAAQGFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIAAAA4ZGlkOmtleTp6Nk1rdkZYeTRYOVhidDZmZ294RVRtNnNpSmJoWWpETmtyYUd5UmVpcWlGdXY0RzcAAAAgPJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wMAAAA4ZGlkOmtleTp6Nk1rdFg1elRHaXN0eDJ2M2pOM1U5VXZmZTZudlNUTmpGOHRHWXpCaHBBOG9IQk4AAAAg6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "hkdf_salt_utf8": "rendezvous-connect-confirm-v1",
+      "hkdf_info_b64": "AAAACXJkdi1rYy12MQAAACQ2ZjFkNWIyYy0wYTM0LTRmN2UtOWMxMS04YjJkM2U0ZjVhNjA",
+      "confirmation_key_b64": "nY7sKPgh875fsAxgvQ0fP4RmYOrsS2rfBLlLyxG90XE",
       "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo"
     },
     {
@@ -246,6 +249,22 @@
       "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Ag",
       "tag_b64": "1CZsavnyZVYtcPtfCW46ow0izSCxDedblLsbDii6P3c",
       "reason": "invalid_pair_secret_length"
+    },
+    {
+      "name": "reject_pair_secret_all_zero",
+      "note": "32 zero bytes are never a derived PairSecret (probability 2^-256): a stored or decoded secret of all zeros is a blank or corrupted value and is refused as degenerate_pair_secret before any HKDF work (PROTOCOL.md §8.9).",
+      "expected": "reject",
+      "leg": "ack",
+      "label_utf8": "rdv-kc-ack-v1",
+      "session_id": "6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60",
+      "binding_hash": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "initiator_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
+      "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "pair_secret_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "tag_b64": "1CZsavnyZVYtcPtfCW46ow0izSCxDedblLsbDii6P3c",
+      "reason": "degenerate_pair_secret"
     }
   ]
 }

@@ -575,7 +575,7 @@ public enum OneScanQRCode {
     /// See `OneScanQRCodeError.payloadTooLarge`'s doc for the DoS-cap
     /// rationale. A real `OneScanInvite` canonical-encodes to well under
     /// 1 KB (556 characters measured for a short display name, ≈1.5 KB of
-    /// base64url at the absolute outside, given a 256-scalar display name
+    /// base64url at the absolute outside, given a 256-byte display name
     /// and the 0.7 key commitment); 8192 characters is generous headroom,
     /// never a real limit for a genuine invite.
     public static let maxEncodedCharacters = 8192

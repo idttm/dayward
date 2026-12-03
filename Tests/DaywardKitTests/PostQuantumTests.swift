@@ -1365,3 +1365,147 @@ struct PQSizeTests {
         #expect(throws: (any Error).self) { _ = try PairIdentity(persistedRepresentation: truncated) }
     }
 }
+
+// MARK: - Spec pass 2026-12-03: X-Wing input checks, self-connect, display-name bytes
+
+@Suite("PQ hybrid — X-Wing input checks the spec makes normative (PROTOCOL.md §3.6, §8.9)")
+struct XWingInputCheckTests {
+    /// Bob's ciphertext from an honest encapsulation, with its X25519 part
+    /// (last 32 bytes) replaced.
+    private func ciphertext(withX25519Part point: [UInt8], to key: XWingMLKEM768X25519.PrivateKey) throws -> Data {
+        let honest = try key.publicKey.encapsulate().encapsulated
+        return Data(honest.prefix(PostQuantumSizes.kemCiphertext - 32)) + Data(point)
+    }
+
+    @Test("a ciphertext whose X25519 part is any of the seven low-order points (either top bit) is refused as decapsulationFailed")
+    func lowOrderX25519PartIsRefused() throws {
+        let bob = try identity(0x21)
+        #expect(XWingInputChecks.lowOrderX25519Points.count == 7)
+        for point in XWingInputChecks.lowOrderX25519Points {
+            for topBit in [UInt8(0x00), 0x80] {
+                var encoded = point
+                encoded[31] |= topBit
+                let ct = try ciphertext(withX25519Part: encoded, to: bob.kem)
+                #expect(XWingInputChecks.hasLowOrderX25519Part(ct))
+                #expect(throws: PairSecretError.decapsulationFailed) {
+                    _ = try XWingInputChecks.decapsulate(ct, with: bob.kem)
+                }
+            }
+        }
+    }
+
+    @Test("an honest ciphertext passes the low-order check and decapsulates to the encapsulated secret")
+    func honestCiphertextPasses() throws {
+        let bob = try identity(0x21)
+        let encapsulated = try bob.kem.publicKey.encapsulate()
+        #expect(!XWingInputChecks.hasLowOrderX25519Part(encapsulated.encapsulated))
+        let ss = try XWingInputChecks.decapsulate(encapsulated.encapsulated, with: bob.kem)
+        #expect(ss == encapsulated.sharedSecret)
+    }
+
+    @Test("the one-scan decapsulation path refuses a low-order X25519 part before deriving anything")
+    func pairSecretDecapsulateRefusesLowOrder() throws {
+        let alice = try identity(0x11), bob = try identity(0x21)
+        let parties = try PairFixture.parties(initiator: alice, responder: bob)
+        let ct = try ciphertext(withX25519Part: XWingInputChecks.lowOrderX25519Points[0], to: bob.kem)
+        #expect(throws: PairSecretError.decapsulationFailed) {
+            _ = try PairSecret.decapsulate(ct, for: parties, myIdentity: bob)
+        }
+    }
+
+    /// Bob's X-Wing public key with its first ML-KEM coefficient set to `value`.
+    private func kemKey(firstCoefficient value: Int) throws -> Data {
+        var bytes = [UInt8](try identity(0x21).kemPublicKey)
+        bytes[0] = UInt8(value & 0xFF)
+        bytes[1] = (bytes[1] & 0xF0) | UInt8((value >> 8) & 0x0F)
+        return Data(bytes)
+    }
+
+    @Test("FIPS 203 modulus check: a coefficient of q = 3329 or more is invalid_kem_public_key; q - 1 is fine")
+    func modulusCheck() throws {
+        #expect(XWingInputChecks.mlKEMEncapsulationKeyPassesModulusCheck(try identity(0x21).kemPublicKey))
+        #expect(XWingInputChecks.mlKEMEncapsulationKeyPassesModulusCheck(try kemKey(firstCoefficient: 3328)))
+        for bad in [3329, 4095] {
+            let key = try kemKey(firstCoefficient: bad)
+            #expect(!XWingInputChecks.mlKEMEncapsulationKeyPassesModulusCheck(key))
+            #expect(throws: ConnectError.invalidKEMPublicKey(1216)) {
+                try ConnectValidation.validateKEMPublicKey(key)
+            }
+            #expect(throws: PairSecretError.invalidKEMPublicKey(1216)) {
+                _ = try PairSecret.encapsulateKEM(to: key)
+            }
+        }
+        // The second coefficient of a byte triple is checked too.
+        var bytes = [UInt8](try identity(0x21).kemPublicKey)
+        bytes[1] = (bytes[1] & 0x0F) | 0xF0
+        bytes[2] = 0xFF
+        #expect(!XWingInputChecks.mlKEMEncapsulationKeyPassesModulusCheck(Data(bytes)))
+    }
+}
+
+@Suite("Connect flow — self-connect is peer_mismatch (PROTOCOL.md §8.6)")
+struct ConnectSelfConnectTests {
+    @Test("an accept signed by the initiator's own DID is refused as peerMismatch before any key confirmation")
+    func selfAcceptIsRefused() throws {
+        var rng = SystemRandomNumberGenerator()
+        let alice = try identity(0x11)
+        let request = try ConnectFlow.makeRequest(initiator: alice, displayName: "Alice", sentAt: sentAt, sessionId: sessionId)
+        let selfAccept = try ConnectFlow.makeAccept(
+            answering: request, responder: alice, displayName: "Alice", sentAt: sentAt, using: &rng
+        )
+        #expect(throws: ConnectFlowError.peerMismatch) {
+            _ = try ConnectFlow.makeAck(
+                sentRequest: request, receivedAccept: selfAccept.link,
+                acceptCarrierCandidates: [selfAccept.carrier], initiator: alice, using: &rng
+            )
+        }
+    }
+}
+
+@Suite("display_name — at most 256 UTF-8 bytes; senders truncate at a grapheme boundary (PROTOCOL.md §8.2)")
+struct DisplayNameByteCapTests {
+    private func request(_ name: String) throws -> ConnectRequest {
+        let alice = try identity(0x11)
+        return try ConnectRequest(
+            displayName: name, signingDID: alice.did,
+            agreementPublicKey: alice.agreement.publicKey.rawRepresentation,
+            sentAt: sentAt, sessionId: sessionId,
+            initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
+        )
+    }
+
+    @Test("exactly 256 bytes of multi-byte characters is accepted; 257 bytes is refused even at 86 scalars")
+    func byteCap() throws {
+        let at = String(repeating: "€", count: 85) + "a"          // 255 + 1 = 256 bytes, 86 scalars
+        let over = String(repeating: "€", count: 85) + "é"        // 255 + 2 = 257 bytes, 86 scalars
+        #expect(at.utf8.count == 256 && over.utf8.count == 257)
+        #expect(try request(at).displayName == at)
+        #expect(throws: ConnectError.invalidDisplayName) { _ = try request(over) }
+        // The old 256-SCALAR cap no longer applies: 129 two-byte scalars are 258 bytes.
+        #expect(throws: ConnectError.invalidDisplayName) { _ = try request(String(repeating: "é", count: 129)) }
+    }
+
+    @Test("truncated keeps whole grapheme clusters, returns a byte prefix of at most 256 bytes, and leaves a short name alone")
+    func truncation() throws {
+        #expect(ConnectDisplayName.truncated("Alice") == "Alice")
+        let family = "👩\u{200D}👩\u{200D}👧"                     // 18 bytes, one grapheme
+        let name = String(repeating: "€", count: 80) + "abcdef" + family + "z"   // 240 + 6 + 18 + 1 = 265 bytes
+        let cut = ConnectDisplayName.truncated(name)
+        #expect(cut == String(repeating: "€", count: 80) + "abcdef")   // the family would end at byte 264
+        #expect(cut.utf8.count <= 256)
+        #expect(name.utf8.starts(with: cut.utf8))
+        let split = String(repeating: "a", count: 250) + family        // 268 bytes: the ZWJ sequence must go whole
+        #expect(ConnectDisplayName.truncated(split) == String(repeating: "a", count: 250))
+        let exact = String(repeating: "a", count: 256)
+        #expect(ConnectDisplayName.truncated(exact) == exact)
+    }
+
+    @Test("ConnectFlow.makeRequest truncates an over-long name instead of refusing it")
+    func flowTruncates() throws {
+        let alice = try identity(0x11)
+        let long = String(repeating: "Ж", count: 200)                 // 400 bytes
+        let signed = try ConnectFlow.makeRequest(initiator: alice, displayName: long, sentAt: sentAt, sessionId: sessionId)
+        let request = try signed.verifyAndExtract()
+        #expect(request.displayName == String(repeating: "Ж", count: 128))
+    }
+}
