@@ -733,6 +733,9 @@ public enum ConnectError: Error, Equatable, Sendable {
     /// An X-Wing ciphertext (`kem_ciphertext`) was not exactly 1120 bytes.
     /// Associated value: the byte count.
     case invalidKEMCiphertext(Int)
+    /// An ML-DSA-65 key commitment (`initiator_pq_signing_key_commitment`)
+    /// was not exactly 32 bytes. Associated value: the byte count.
+    case invalidPQSigningKeyCommitment(Int)
 }
 
 /// Shared validation for `ConnectRequest`/`ConnectAccept`'s fields — this
@@ -843,17 +846,14 @@ enum ConnectValidation {
         return false
     }
 
-    /// `ConnectAccept.keyConfirmation` / `ConnectAck.keyConfirmation` — the
-    /// 32-byte HMAC-SHA256 tag proving the sender holds the private half of
-    /// the X25519 key it advertised. Mirrors `validateAgreementPublicKey`'s
-    /// posture exactly: a fixed-length raw byte field, checked for length
-    /// at construction AND at decode, so no value of either type can exist
-    /// carrying a wrong-sized tag.
-    ///
-    /// SHAPE ONLY. Whether the tag VERIFIES is the application layer's job:
-    /// this package has no concept of the pending pairing this session
-    /// names, which is where the local identity and the peer material for
-    /// the transcript's role slots live.
+    /// A 32-byte `PQSigningKeyCommitment` (SHA-256 output). Shape only:
+    /// whether a key matches it is checked where the key arrives.
+    static func validatePQSigningKeyCommitment(_ value: Data) throws {
+        guard value.count == PQSigningKeyCommitment.byteCount else {
+            throw ConnectError.invalidPQSigningKeyCommitment(value.count)
+        }
+    }
+
     /// A 1952-byte ML-DSA-65 public key that parses. Length is checked
     /// before the bytes reach the parser.
     static func validatePQSigningPublicKey(_ value: Data) throws {
@@ -885,6 +885,17 @@ enum ConnectValidation {
         }
     }
 
+    /// `ConnectAccept.keyConfirmation` / `ConnectAck.keyConfirmation` — the
+    /// 32-byte HMAC-SHA256 tag proving the sender holds the private half of
+    /// the X25519 key it advertised. Mirrors `validateAgreementPublicKey`'s
+    /// posture exactly: a fixed-length raw byte field, checked for length
+    /// at construction AND at decode, so no value of either type can exist
+    /// carrying a wrong-sized tag.
+    ///
+    /// SHAPE ONLY. Whether the tag VERIFIES is the application layer's job:
+    /// this package has no concept of the pending pairing this session
+    /// names, which is where the local identity and the peer material for
+    /// the transcript's role slots live.
     static func validateKeyConfirmation(_ value: Data) throws {
         guard value.count == ConnectKeyConfirmation.tagByteCount else {
             throw ConnectError.invalidKeyConfirmation(value.count)
@@ -1041,11 +1052,19 @@ enum ConnectValidation {
 /// trusting either — see `ConnectProofOfPossession.swift`'s file doc for
 /// the cross-session replay this closes.
 ///
+/// 0.7 (wire 0.2): THIS LEG STAYS SMALL. It rides a link a person taps or
+/// pastes into a chat app, so it carries no post-quantum key: only
+/// `initiatorPQSigningKeyCommitment`, the 32-byte SHA-256 of the
+/// initiator's ML-DSA-65 key, and it is signed with Ed25519 ALONE
+/// (`JWSPurpose.connectRequest`, RFC 8037 `EdDSA`). The key itself arrives
+/// on leg 3 (`ConnectAck.pqSigningPublicKey`, composite-signed) and the
+/// responder refuses it unless it matches this commitment
+/// (`SignedConnectAck.verifyAndExtract(initiatorPQSigningKeyCommitment:)`).
+///
 /// WIRE CONTRACT: `display_name`, `signing_did`, `agreement_public_key`
 /// (standard base64 of raw 32-byte X25519 public key bytes), `sent_at`,
-/// `session_id`. `ConnectAccept` below shares this field set PLUS ONE
-/// MORE (`request_hash`) — see its doc for why it's still a distinct
-/// type, and for the field it does not share.
+/// `session_id`, `initiator_pq_signing_key_commitment` (standard base64 of
+/// 32 bytes).
 public struct ConnectRequest: Codable, Sendable, Equatable {
     /// Shown to the recipient's human before they decide to accept.
     public let displayName: String
@@ -1063,35 +1082,27 @@ public struct ConnectRequest: Codable, Sendable, Equatable {
     /// layer).
     public let sessionId: String
 
-    /// The initiator's ML-DSA-65 public key (1952 bytes). Covered by the
-    /// composite PoP signature, which is verified UNDER it together with
-    /// `signingDID`'s Ed25519 key — so it is bound to the DID — and pinned
-    /// by the responder for every later signature from this peer.
-    public let pqSigningPublicKey: Data
-
-    /// The initiator's X-Wing public key (1216 bytes). The responder
-    /// encapsulates to it (`PairSecret.encapsulate`) and returns the
-    /// ciphertext in `ConnectAccept.kemCiphertext`. Rides the connect link,
-    /// never the one-scan QR.
-    public let kemPublicKey: Data
+    /// `PQSigningKeyCommitment.commitment(to:)` of the initiator's ML-DSA-65
+    /// public key — 32 bytes. Signed (Ed25519) as part of this payload, so
+    /// it is bound to `signingDID`; the key it commits to is checked against
+    /// it on leg 3, and it is bound into the `PairSecret` transcript.
+    public let initiatorPQSigningKeyCommitment: Data
 
     public init(
         displayName: String, signingDID: String, agreementPublicKey: Data, sentAt: Date, sessionId: String,
-        pqSigningPublicKey: Data, kemPublicKey: Data
+        initiatorPQSigningKeyCommitment: Data
     ) throws {
         try ConnectValidation.validateDisplayName(displayName)
         try ConnectValidation.validateSigningDID(signingDID)
         try ConnectValidation.validateAgreementPublicKey(agreementPublicKey)
         try ConnectValidation.validateSessionId(sessionId)
-        try ConnectValidation.validatePQSigningPublicKey(pqSigningPublicKey)
-        try ConnectValidation.validateKEMPublicKey(kemPublicKey)
+        try ConnectValidation.validatePQSigningKeyCommitment(initiatorPQSigningKeyCommitment)
         self.displayName = displayName
         self.signingDID = signingDID
         self.agreementPublicKey = agreementPublicKey
         self.sentAt = Date(timeIntervalSince1970: sentAt.timeIntervalSince1970.rounded(.down))
         self.sessionId = sessionId
-        self.pqSigningPublicKey = pqSigningPublicKey
-        self.kemPublicKey = kemPublicKey
+        self.initiatorPQSigningKeyCommitment = initiatorPQSigningKeyCommitment
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1100,8 +1111,7 @@ public struct ConnectRequest: Codable, Sendable, Equatable {
         case agreementPublicKey = "agreement_public_key"
         case sentAt = "sent_at"
         case sessionId = "session_id"
-        case pqSigningPublicKey = "pq_signing_public_key"
-        case kemPublicKey = "kem_public_key"
+        case initiatorPQSigningKeyCommitment = "initiator_pq_signing_key_commitment"
     }
 
     /// Routes through `init` so a hand-crafted payload can't smuggle an
@@ -1115,8 +1125,7 @@ public struct ConnectRequest: Codable, Sendable, Equatable {
             agreementPublicKey: try container.decode(Data.self, forKey: .agreementPublicKey),
             sentAt: try container.decode(Date.self, forKey: .sentAt),
             sessionId: try container.decode(String.self, forKey: .sessionId),
-            pqSigningPublicKey: try container.decode(Data.self, forKey: .pqSigningPublicKey),
-            kemPublicKey: try container.decode(Data.self, forKey: .kemPublicKey)
+            initiatorPQSigningKeyCommitment: try container.decode(Data.self, forKey: .initiatorPQSigningKeyCommitment)
         )
     }
 }
@@ -1140,8 +1149,10 @@ public struct ConnectRequest: Codable, Sendable, Equatable {
 /// doc for the shape this enforces (shape only — the "does this hash match
 /// what I sent" check is the application's job, one layer up).
 ///
-/// `keyConfirmation` (`rdv-kc-v1`) is the SECOND field `ConnectRequest`
-/// does not have, and the one that closes the agreement-key substitution
+/// `keyConfirmation` (`rdv-kc-v1`, keyed from the X25519 secret alone — no
+/// KEM secret exists yet when this leg is built; see
+/// `ConnectConfirmationLeg.usesPairSecret`) is the SECOND field
+/// `ConnectRequest` does not have, and the one that closes the agreement-key substitution
 /// (unknown key share): B's 32-byte HMAC-SHA256 tag proving it holds the
 /// private half of the `agreement_public_key` it advertises — see
 /// `ConnectKeyConfirmation.swift`'s file doc for the whole construction and
@@ -1168,9 +1179,14 @@ public struct ConnectRequest: Codable, Sendable, Equatable {
 /// to complete a NEW pairing. Existing `.active` pairs are entirely
 /// unaffected (nothing about the message path changes).
 ///
+/// 0.7 (wire 0.2): the responder advertises BOTH its post-quantum keys
+/// here — `pqSigningPublicKey` (ML-DSA-65, which also verifies this
+/// leg's composite signature) and `kemPublicKey` (X-Wing, which the
+/// initiator encapsulates to before it builds `ConnectAck`).
+///
 /// WIRE CONTRACT: `display_name`, `signing_did`, `agreement_public_key`,
-/// `sent_at`, `session_id` (all as `ConnectRequest`), PLUS `request_hash`
-/// and `key_confirmation`.
+/// `sent_at`, `session_id` (all as `ConnectRequest`), PLUS `request_hash`,
+/// `key_confirmation`, `pq_signing_public_key` and `kem_public_key`.
 public struct ConnectAccept: Codable, Sendable, Equatable {
     public let displayName: String
     public let signingDID: String
@@ -1194,16 +1210,15 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
     /// exactly as `ConnectRequest.pqSigningPublicKey` is.
     public let pqSigningPublicKey: Data
 
-    /// The X-Wing ciphertext (1120 bytes) the responder encapsulated to
-    /// `ConnectRequest.kemPublicKey`. The initiator decapsulates it
-    /// (`PairSecret.decapsulate`) BEFORE checking `keyConfirmation`, which is
-    /// keyed from the resulting `PairSecret`.
-    public let kemCiphertext: Data
+    /// The responder's X-Wing public key (1216 bytes). The initiator
+    /// encapsulates to it (`PairSecret.encapsulate`) once this accept has
+    /// verified, and returns the ciphertext in `ConnectAck.kemCiphertext`.
+    public let kemPublicKey: Data
 
     public init(
         displayName: String, signingDID: String, agreementPublicKey: Data, sentAt: Date,
         sessionId: String, requestHash: String, keyConfirmation: Data,
-        pqSigningPublicKey: Data, kemCiphertext: Data
+        pqSigningPublicKey: Data, kemPublicKey: Data
     ) throws {
         try ConnectValidation.validateDisplayName(displayName)
         try ConnectValidation.validateSigningDID(signingDID)
@@ -1212,9 +1227,9 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
         try ConnectValidation.validateRequestHash(requestHash)
         try ConnectValidation.validateKeyConfirmation(keyConfirmation)
         try ConnectValidation.validatePQSigningPublicKey(pqSigningPublicKey)
-        try ConnectValidation.validateKEMCiphertext(kemCiphertext)
+        try ConnectValidation.validateKEMPublicKey(kemPublicKey)
         self.pqSigningPublicKey = pqSigningPublicKey
-        self.kemCiphertext = kemCiphertext
+        self.kemPublicKey = kemPublicKey
         self.displayName = displayName
         self.signingDID = signingDID
         self.agreementPublicKey = agreementPublicKey
@@ -1233,7 +1248,7 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
         case requestHash = "request_hash"
         case keyConfirmation = "key_confirmation"
         case pqSigningPublicKey = "pq_signing_public_key"
-        case kemCiphertext = "kem_ciphertext"
+        case kemPublicKey = "kem_public_key"
     }
 
     /// `container.decode`, NEVER `decodeIfPresent`, for
@@ -1251,7 +1266,7 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
             requestHash: try container.decode(String.self, forKey: .requestHash),
             keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation),
             pqSigningPublicKey: try container.decode(Data.self, forKey: .pqSigningPublicKey),
-            kemCiphertext: try container.decode(Data.self, forKey: .kemCiphertext)
+            kemPublicKey: try container.decode(Data.self, forKey: .kemPublicKey)
         )
     }
 }
@@ -1298,8 +1313,20 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
 ///    `ConnectConfirmationTranscript.bindingHash`'s doc explains why that
 ///    transitively covers the whole prior transcript.
 ///
+/// 0.7 (wire 0.2): the ack also carries the initiator's post-quantum
+/// material, which leg 1 could not (the link must stay small):
+///  - `pqSigningPublicKey`: the initiator's ML-DSA-65 key. The responder
+///    refuses it unless `SHA-256(key)` equals the
+///    `ConnectRequest.initiatorPQSigningKeyCommitment` it pinned from leg 1
+///    (`SignedConnectError.pqSigningKeyCommitmentMismatch`), then verifies
+///    this leg's composite signature under it and pins it.
+///  - `kemCiphertext`: the X-Wing ciphertext the initiator encapsulated to
+///    `ConnectAccept.kemPublicKey`. The responder decapsulates it
+///    (`PairSecret.decapsulate`) BEFORE checking `keyConfirmation`, which
+///    (leg `.ack`) is keyed from the resulting `PairSecret`.
+///
 /// WIRE CONTRACT: `session_id`, `signing_did`, `accept_hash`,
-/// `key_confirmation`.
+/// `key_confirmation`, `pq_signing_public_key`, `kem_ciphertext`.
 public struct ConnectAck: Codable, Sendable, Equatable {
     /// The handshake session id — see this type's doc.
     public let sessionId: String
@@ -1311,16 +1338,28 @@ public struct ConnectAck: Codable, Sendable, Equatable {
     /// `ConnectConfirmationTranscript(leg: .ack, bindingHash: acceptHash,
     /// …)`. REQUIRED; there is no valid `ConnectAck` without one.
     public let keyConfirmation: Data
+    /// The initiator's ML-DSA-65 public key (1952 bytes) — see this type's
+    /// doc.
+    public let pqSigningPublicKey: Data
+    /// The X-Wing ciphertext (1120 bytes) — see this type's doc.
+    public let kemCiphertext: Data
 
-    public init(sessionId: String, signingDID: String, acceptHash: String, keyConfirmation: Data) throws {
+    public init(
+        sessionId: String, signingDID: String, acceptHash: String, keyConfirmation: Data,
+        pqSigningPublicKey: Data, kemCiphertext: Data
+    ) throws {
         try ConnectValidation.validateSessionId(sessionId)
         try ConnectValidation.validateSigningDID(signingDID)
         try ConnectValidation.validateAcceptHash(acceptHash)
         try ConnectValidation.validateKeyConfirmation(keyConfirmation)
+        try ConnectValidation.validatePQSigningPublicKey(pqSigningPublicKey)
+        try ConnectValidation.validateKEMCiphertext(kemCiphertext)
         self.sessionId = sessionId
         self.signingDID = signingDID
         self.acceptHash = acceptHash
         self.keyConfirmation = keyConfirmation
+        self.pqSigningPublicKey = pqSigningPublicKey
+        self.kemCiphertext = kemCiphertext
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1328,6 +1367,8 @@ public struct ConnectAck: Codable, Sendable, Equatable {
         case signingDID = "signing_did"
         case acceptHash = "accept_hash"
         case keyConfirmation = "key_confirmation"
+        case pqSigningPublicKey = "pq_signing_public_key"
+        case kemCiphertext = "kem_ciphertext"
     }
 
     /// Routes through `init` so a hand-crafted payload can't smuggle a
@@ -1341,7 +1382,9 @@ public struct ConnectAck: Codable, Sendable, Equatable {
             sessionId: try container.decode(String.self, forKey: .sessionId),
             signingDID: try container.decode(String.self, forKey: .signingDID),
             acceptHash: try container.decode(String.self, forKey: .acceptHash),
-            keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation)
+            keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation),
+            pqSigningPublicKey: try container.decode(Data.self, forKey: .pqSigningPublicKey),
+            kemCiphertext: try container.decode(Data.self, forKey: .kemCiphertext)
         )
     }
 }

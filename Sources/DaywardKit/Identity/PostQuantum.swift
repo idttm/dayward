@@ -19,13 +19,20 @@
 //     long-term symmetric key (envelope key, mailbox address, the
 //     post-pairing key-confirmation key) derives from it.
 //   * AUTHENTICITY — `CompositeSigningKey`/`CompositeVerifyingKey`: every
-//     JWS carries an ML-DSA-65 signature AND an Ed25519 signature over the
-//     same domain-separated input; verification requires both
-//     (`JWS.sign`/`JWS.verify`).
+//     composite JWS (`DW-MLDSA65-Ed25519-v1`) carries an ML-DSA-65
+//     signature AND an Ed25519 signature over the same domain-separated
+//     input; verification requires both (`JWS.sign`/`JWS.verify`).
 //
 // The identity name is unchanged: a `did:key` over the Ed25519 key. The
-// ML-DSA-65 key is advertised during pairing inside the signed handshake
-// payload and PINNED per pair (`PairPublicIdentity.pqSigning`).
+// ML-DSA-65 key is advertised during pairing inside a composite-signed
+// message and PINNED per pair (`PairPublicIdentity.pqSigning`). The
+// initiator's key is first COMMITTED to (`PQSigningKeyCommitment`, 32 bytes)
+// in the link or QR, which must stay small, and the key that arrives later
+// must match that commitment.
+//
+// One deliberate exception to "every signature is composite": the connect
+// link's leg 1 (`SignedConnectRequest`) is Ed25519 only, so the link stays
+// near 1 KB. Spec/SECURITY.md §15.7 states what that costs.
 
 import Foundation
 #if canImport(CryptoKit)
@@ -137,6 +144,39 @@ extension CompositeVerifyingKey: Equatable {
     }
 }
 
+// MARK: - ML-DSA-65 key commitment
+
+/// `SHA-256(ML-DSA-65 public key)` — 32 bytes that stand in for the
+/// 1952-byte key wherever the key itself would not fit:
+///
+///   * the connect link's leg 1 (`ConnectRequest.initiatorPQSigningKeyCommitment`):
+///     the key arrives on leg 3 (`ConnectAck.pqSigningPublicKey`), and the
+///     responder refuses it unless it hashes to this value;
+///   * the one-scan QR (`OneScanInvite.initiatorPQSigningKeyCommitment`): the
+///     key arrives in the shower's first mailbox message, and the scanner
+///     refuses it unless it hashes to this value. The QR is the authentic
+///     channel (a person scanned it), so this gives the shower's ML-DSA key
+///     real authentication rather than trust on first use.
+///
+/// SHA-256's collision resistance (128-bit, quantum: still ≥ 2^85 with the
+/// best known attack) is what binds the key; the commitment is public and
+/// needs no secret.
+public enum PQSigningKeyCommitment {
+    /// SHA-256 output length.
+    public static let byteCount = 32
+
+    /// The commitment to `mlDSA65PublicKey`'s raw bytes.
+    public static func commitment(to mlDSA65PublicKey: Data) -> Data {
+        Data(SHA256.hash(data: mlDSA65PublicKey))
+    }
+
+    /// `true` iff `mlDSA65PublicKey` hashes to `commitment`. The values are
+    /// public, so an ordinary comparison is fine.
+    public static func matches(_ mlDSA65PublicKey: Data, commitment: Data) -> Bool {
+        self.commitment(to: mlDSA65PublicKey) == commitment
+    }
+}
+
 // MARK: - PairSecret
 
 /// Errors constructing or deriving a `PairSecret`. Value-free apart from
@@ -144,6 +184,10 @@ extension CompositeVerifyingKey: Equatable {
 public enum PairSecretError: Error, Equatable, Sendable {
     /// `init(rawRepresentation:)` was given other than 32 bytes.
     case invalidLength(Int)
+    /// `init(rawRepresentation:)` was given 32 zero bytes — never a real
+    /// derived secret (probability 2^-256), so always a corrupted or blank
+    /// stored value.
+    case degenerateSecret
     /// An X-Wing public key was not exactly 1216 bytes or did not parse.
     case invalidKEMPublicKey(Int)
     /// An X-Wing ciphertext was not exactly 1120 bytes.
@@ -152,20 +196,22 @@ public enum PairSecretError: Error, Equatable, Sendable {
     /// responder's in `PairSecretParties` — it is not a party to this pair.
     case notAParty
     /// `decapsulate` was called with an identity whose X-Wing public key is
-    /// not the `kemPublicKey` the transcript names.
+    /// not the `responderKEMPublicKey` the transcript names.
     case kemKeyMismatch
     /// The X25519 shared secret was all-zero, or key agreement refused the
     /// peer key (a low-order point).
     case degenerateAgreementKey
-    /// X-Wing decapsulation threw. (ML-KEM's implicit rejection means a
-    /// GARBLED ciphertext of the right length does NOT throw: it yields an
-    /// unrelated secret, which the key-confirmation tag then refuses.)
+    /// X-Wing decapsulation threw, or a shared secret was not 32 bytes.
+    /// (ML-KEM's implicit rejection means a GARBLED ciphertext of the right
+    /// length does NOT throw: it yields an unrelated secret, which the
+    /// key-confirmation tag then refuses.)
     case decapsulationFailed
 }
 
 /// The ONE long-term secret of an active pair, 32 bytes, from which every
 /// long-term symmetric key derives (`Envelope.seal`/`open`,
-/// `MailboxAddress.derive`, `ConnectKeyConfirmation`'s post-pairing legs).
+/// `MailboxAddress.derive`, `ConnectKeyConfirmation`'s PairSecret-keyed
+/// legs).
 ///
 /// ```
 /// PairSecret = HKDF-SHA256(
@@ -177,8 +223,14 @@ public enum PairSecretError: Error, Equatable, Sendable {
 ///
 /// `Z_x25519` is the static-static X25519 secret of the two agreement keys;
 /// `ss_xwing` is the X-Wing shared secret of the one encapsulation made
-/// during pairing; `transcript` is `PairSecretParties.transcript(...)`.
-/// Secure while either X25519 or ML-KEM-768 holds.
+/// during pairing (the INITIATOR encapsulates to the RESPONDER's X-Wing key,
+/// in both pairing flows); `transcript` is
+/// `PairSecretParties.transcript(kemCiphertext:)`. Secure while either X25519
+/// or ML-KEM-768 holds.
+///
+/// IN MEMORY the secret, the IKM and every intermediate are CryptoKit
+/// `SymmetricKey`/`SharedSecret` values, never plain `Data`; the bytes are
+/// copied out only by `rawRepresentation`, the persistence boundary.
 ///
 /// PERSISTENCE: the application stores `rawRepresentation` (Keychain, or
 /// equivalent) with the pair row and rebuilds it with
@@ -189,47 +241,82 @@ public struct PairSecret: Sendable {
     static let hkdfSalt = Data("dayward-v2".utf8)
     static let pairSecretLabel = "dayward/pair-secret/v2"
 
-    private let bytes: Data
+    private let key: SymmetricKey
 
+    /// Restores a persisted secret.
+    ///
+    /// - Throws: `.invalidLength` for other than 32 bytes;
+    ///   `.degenerateSecret` for 32 zero bytes.
     public init(rawRepresentation: Data) throws {
         guard rawRepresentation.count == PairSecret.byteCount else {
             throw PairSecretError.invalidLength(rawRepresentation.count)
         }
-        self.bytes = Data(rawRepresentation)
+        guard !PairSecret.isAllZero(rawRepresentation) else { throw PairSecretError.degenerateSecret }
+        self.key = SymmetricKey(data: rawRepresentation)
     }
 
-    /// The 32 raw secret bytes. SENSITIVE — store as a secret.
-    public var rawRepresentation: Data { bytes }
+    private init(key: SymmetricKey) {
+        self.key = key
+    }
 
-    var symmetricKey: SymmetricKey { SymmetricKey(data: bytes) }
+    /// The 32 raw secret bytes — the persistence boundary, and the ONLY
+    /// place the secret leaves `SymmetricKey`. SENSITIVE — store as a secret.
+    public var rawRepresentation: Data { key.withUnsafeBytes { Data($0) } }
+
+    var symmetricKey: SymmetricKey { key }
 
     /// HKDF-SHA256 from this secret with the shared `"dayward-v2"` salt and a
     /// caller-chosen `info` — the single seam every v2 subkey goes through.
     func subkey(info: Data) -> SymmetricKey {
-        HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: symmetricKey, salt: PairSecret.hkdfSalt, info: info, outputByteCount: 32
-        )
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: PairSecret.hkdfSalt, info: info, outputByteCount: 32)
     }
 
     /// The derivation, from already-computed inputs. `internal` and pure: the
-    /// known-answer tests and vectors run it from fixed bytes.
+    /// known-answer tests and vectors run it from fixed bytes; production
+    /// passes CryptoKit's own `SharedSecret`/`SymmetricKey`.
     static func derive(
-        x25519SharedSecret: Data, xwingSharedSecret: Data, pairId: String, transcript: Data
+        x25519SharedSecret: some ContiguousBytes, xwingSharedSecret: some ContiguousBytes,
+        pairId: String, transcript: Data
     ) throws -> PairSecret {
-        guard !isAllZero(x25519SharedSecret), x25519SharedSecret.count == 32 else {
-            throw PairSecretError.degenerateAgreementKey
-        }
-        var ikm = Data(x25519SharedSecret)
-        ikm.append(xwingSharedSecret)
+        let ikm = try inputKeyMaterial(x25519SharedSecret: x25519SharedSecret, xwingSharedSecret: xwingSharedSecret)
         let info = ConnectKeyConfirmation.lengthPrefixed([
             Data(pairSecretLabel.utf8),
             Data(pairId.utf8),
             Data(SHA256.hash(data: transcript))
         ])
-        let key = HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: ikm), salt: hkdfSalt, info: info, outputByteCount: 32
-        )
-        return try PairSecret(rawRepresentation: key.withUnsafeBytes { Data($0) })
+        return PairSecret(key: HKDF<SHA256>.deriveKey(inputKeyMaterial: ikm, salt: hkdfSalt, info: info, outputByteCount: 32))
+    }
+
+    /// `Z ‖ ss` as a `SymmetricKey`. The 64-byte concatenation buffer is
+    /// zeroed before it is released (best effort: Swift gives no guarantee
+    /// that a copy was not made elsewhere, but no `Data` copy is kept).
+    static func inputKeyMaterial(
+        x25519SharedSecret: some ContiguousBytes, xwingSharedSecret: some ContiguousBytes
+    ) throws -> SymmetricKey {
+        var buffer = [UInt8](repeating: 0, count: 64)
+        defer {
+            buffer.withUnsafeMutableBytes { raw in
+                for index in raw.indices { raw[index] = 0 }
+            }
+        }
+        let zState: Int = buffer.withUnsafeMutableBytes { destination in
+            x25519SharedSecret.withUnsafeBytes { z -> Int in
+                guard z.count == 32 else { return 1 }
+                guard !isAllZero(z) else { return 1 }
+                destination.baseAddress!.copyMemory(from: z.baseAddress!, byteCount: 32)
+                return 0
+            }
+        }
+        guard zState == 0 else { throw PairSecretError.degenerateAgreementKey }
+        let ssState: Int = buffer.withUnsafeMutableBytes { destination in
+            xwingSharedSecret.withUnsafeBytes { ss -> Int in
+                guard ss.count == 32 else { return 1 }
+                (destination.baseAddress! + 32).copyMemory(from: ss.baseAddress!, byteCount: 32)
+                return 0
+            }
+        }
+        guard ssState == 0 else { throw PairSecretError.decapsulationFailed }
+        return SymmetricKey(data: buffer)
     }
 
     static func isAllZero(_ bytes: some Collection<UInt8>) -> Bool {
@@ -240,11 +327,12 @@ public struct PairSecret: Sendable {
 
     // MARK: Pairing
 
-    /// The ENCAPSULATING side of pairing (three-leg flow: the responder,
-    /// before it signs its `ConnectAccept`; one-scan: the shower, before it
-    /// seals its `OneScanConfirm`). Encapsulates to `parties.kemPublicKey`
-    /// and derives the pair secret. Send the returned `kemCiphertext` in the
-    /// signed reply.
+    /// The ENCAPSULATING side of pairing — the INITIATOR in both flows:
+    /// three-leg, on a verified `ConnectAccept`, before it signs its
+    /// `ConnectAck`; one-scan, the shower, before it seals its
+    /// `OneScanConfirm`. Encapsulates to `parties.responderKEMPublicKey` and
+    /// derives the pair secret. Send the returned `kemCiphertext` in the
+    /// composite-signed reply.
     ///
     /// RANDOMNESS: X-Wing encapsulation draws fresh entropy (a sanctioned
     /// ambient-entropy use — see `PairIdentity.init()`'s list).
@@ -254,27 +342,26 @@ public struct PairSecret: Sendable {
         let z = try parties.x25519SharedSecret(myAgreementKey: myAgreementKey)
         let kemKey: XWingMLKEM768X25519.PublicKey
         do {
-            kemKey = try XWingMLKEM768X25519.PublicKey(rawRepresentation: parties.kemPublicKey)
+            kemKey = try XWingMLKEM768X25519.PublicKey(rawRepresentation: parties.responderKEMPublicKey)
         } catch {
-            throw PairSecretError.invalidKEMPublicKey(parties.kemPublicKey.count)
+            throw PairSecretError.invalidKEMPublicKey(parties.responderKEMPublicKey.count)
         }
         let result = try kemKey.encapsulate()
-        let ss = result.sharedSecret.withUnsafeBytes { Data($0) }
         let ciphertext = result.encapsulated
         guard ciphertext.count == PostQuantumSizes.kemCiphertext else {
             throw PairSecretError.invalidKEMCiphertext(ciphertext.count)
         }
         let secret = try derive(
-            x25519SharedSecret: z, xwingSharedSecret: ss, pairId: parties.pairId,
+            x25519SharedSecret: z, xwingSharedSecret: result.sharedSecret, pairId: parties.pairId,
             transcript: parties.transcript(kemCiphertext: ciphertext)
         )
         return (secret, ciphertext)
     }
 
-    /// The DECAPSULATING side of pairing (three-leg flow: the initiator, on
-    /// a verified `ConnectAccept`; one-scan: the scanner, on a verified
-    /// `OneScanConfirm`). `myIdentity`'s X-Wing key must be the one
-    /// `parties.kemPublicKey` names.
+    /// The DECAPSULATING side of pairing — the RESPONDER in both flows:
+    /// three-leg, on a verified `ConnectAck`; one-scan, the scanner, on a
+    /// verified `OneScanConfirm`. `myIdentity`'s X-Wing key must be the one
+    /// `parties.responderKEMPublicKey` names.
     ///
     /// A garbled ciphertext of the right length does not throw here (ML-KEM
     /// implicit rejection) — it yields a different secret, and the reply's
@@ -285,13 +372,13 @@ public struct PairSecret: Sendable {
         guard kemCiphertext.count == PostQuantumSizes.kemCiphertext else {
             throw PairSecretError.invalidKEMCiphertext(kemCiphertext.count)
         }
-        guard myIdentity.kem.publicKey.rawRepresentation == parties.kemPublicKey else {
+        guard myIdentity.kem.publicKey.rawRepresentation == parties.responderKEMPublicKey else {
             throw PairSecretError.kemKeyMismatch
         }
         let z = try parties.x25519SharedSecret(myAgreementKey: myIdentity.agreement)
-        let ss: Data
+        let ss: SymmetricKey
         do {
-            ss = try myIdentity.kem.decapsulate(kemCiphertext).withUnsafeBytes { Data($0) }
+            ss = try myIdentity.kem.decapsulate(kemCiphertext)
         } catch {
             throw PairSecretError.decapsulationFailed
         }
@@ -305,26 +392,34 @@ public struct PairSecret: Sendable {
 extension PairSecret: Equatable {
     /// Constant-time over the 32 bytes.
     public static func == (lhs: PairSecret, rhs: PairSecret) -> Bool {
-        guard lhs.bytes.count == rhs.bytes.count else { return false }
-        var accumulator: UInt8 = 0
-        for (a, b) in zip(lhs.bytes, rhs.bytes) { accumulator |= a ^ b }
-        return accumulator == 0
+        lhs.key.withUnsafeBytes { a in
+            rhs.key.withUnsafeBytes { b in
+                guard a.count == b.count else { return false }
+                var accumulator: UInt8 = 0
+                for index in 0..<a.count { accumulator |= a[index] ^ b[index] }
+                return accumulator == 0
+            }
+        }
     }
 }
 
-extension PairSecret: CustomStringConvertible, CustomDebugStringConvertible {
+extension PairSecret: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var description: String { "PairSecret(<redacted>)" }
     public var debugDescription: String { description }
+    /// No children: `dump`/`Mirror` show nothing of the key either.
+    public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 }
 
 /// The ROLE-KEYED public material both sides bind into `PairSecret`'s
 /// transcript. Slots are filled by role (initiator = the party that started
-/// pairing: the connect-link sender, or the one-scan QR shower), never by
-/// "me"/"peer", so both sides build byte-identical transcripts.
+/// pairing: the connect-link sender, or the one-scan QR shower; responder =
+/// the other one), never by "me"/"peer", so both sides build byte-identical
+/// transcripts.
 ///
-/// `kemPublicKey` is the X-Wing public key of whichever party advertised one
-/// (three-leg: the initiator, in `ConnectRequest`; one-scan: the scanner, in
-/// `OneScanDeposit`).
+/// `responderKEMPublicKey` is the responder's X-Wing public key — in both
+/// flows the responder advertises it (three-leg: `ConnectAccept.kemPublicKey`;
+/// one-scan: `OneScanDeposit.responderKEMPublicKey`) and the initiator
+/// encapsulates to it.
 public struct PairSecretParties: Sendable, Equatable {
     public let initiatorDID: String
     public let initiatorAgreementPublicKey: Data
@@ -332,7 +427,7 @@ public struct PairSecretParties: Sendable, Equatable {
     public let responderDID: String
     public let responderAgreementPublicKey: Data
     public let responderPQSigningPublicKey: Data
-    public let kemPublicKey: Data
+    public let responderKEMPublicKey: Data
 
     public init(
         initiatorDID: String,
@@ -341,7 +436,7 @@ public struct PairSecretParties: Sendable, Equatable {
         responderDID: String,
         responderAgreementPublicKey: Data,
         responderPQSigningPublicKey: Data,
-        kemPublicKey: Data
+        responderKEMPublicKey: Data
     ) throws {
         try ConnectValidation.validateSigningDID(initiatorDID)
         try ConnectValidation.validateAgreementPublicKey(initiatorAgreementPublicKey)
@@ -349,42 +444,51 @@ public struct PairSecretParties: Sendable, Equatable {
         try ConnectValidation.validateSigningDID(responderDID)
         try ConnectValidation.validateAgreementPublicKey(responderAgreementPublicKey)
         try ConnectValidation.validatePQSigningPublicKey(responderPQSigningPublicKey)
-        try ConnectValidation.validateKEMPublicKey(kemPublicKey)
+        try ConnectValidation.validateKEMPublicKey(responderKEMPublicKey)
         self.initiatorDID = initiatorDID
         self.initiatorAgreementPublicKey = initiatorAgreementPublicKey
         self.initiatorPQSigningPublicKey = initiatorPQSigningPublicKey
         self.responderDID = responderDID
         self.responderAgreementPublicKey = responderAgreementPublicKey
         self.responderPQSigningPublicKey = responderPQSigningPublicKey
-        self.kemPublicKey = kemPublicKey
+        self.responderKEMPublicKey = responderKEMPublicKey
     }
 
     /// `PairID.derive(initiatorDID, responderDID)`.
     public var pairId: String { PairID.derive(initiatorDID, responderDID) }
 
+    /// `SHA-256(initiatorPQSigningPublicKey)` — the value the link (three-leg)
+    /// or the QR (one-scan) carried before the key itself arrived.
+    public var initiatorPQSigningKeyCommitment: Data {
+        PQSigningKeyCommitment.commitment(to: initiatorPQSigningPublicKey)
+    }
+
     static let transcriptLabel = "dayward/pair-secret-transcript/v2"
 
     /// `LP([label, initiatorDID, initiatorAgreementPK, initiatorPQSigningPK,
-    /// responderDID, responderAgreementPK, responderPQSigningPK, kemPK,
-    /// kemCiphertext])` — the same `UInt32`-big-endian length prefix
-    /// `ConnectConfirmationTranscript.encoded()` uses.
+    /// initiatorPQSigningKeyCommitment, responderDID, responderAgreementPK,
+    /// responderPQSigningPK, responderKEMPK, kemCiphertext])` — ten fields,
+    /// the same `UInt32`-big-endian length prefix
+    /// `ConnectConfirmationTranscript.encoded()` uses. Pinned by
+    /// `Spec/vectors/pair_secret.json`.
     public func transcript(kemCiphertext: Data) -> Data {
         ConnectKeyConfirmation.lengthPrefixed([
             Data(PairSecretParties.transcriptLabel.utf8),
             Data(initiatorDID.utf8),
             initiatorAgreementPublicKey,
             initiatorPQSigningPublicKey,
+            initiatorPQSigningKeyCommitment,
             Data(responderDID.utf8),
             responderAgreementPublicKey,
             responderPQSigningPublicKey,
-            kemPublicKey,
+            responderKEMPublicKey,
             kemCiphertext
         ])
     }
 
     /// X25519 of `myAgreementKey` and whichever party's agreement key is NOT
-    /// mine.
-    func x25519SharedSecret(myAgreementKey: Curve25519.KeyAgreement.PrivateKey) throws -> Data {
+    /// mine — kept as CryptoKit's `SharedSecret`, never copied to `Data`.
+    func x25519SharedSecret(myAgreementKey: Curve25519.KeyAgreement.PrivateKey) throws -> SharedSecret {
         let mine = myAgreementKey.publicKey.rawRepresentation
         let peerBytes: Data
         if mine == initiatorAgreementPublicKey {
@@ -394,13 +498,18 @@ public struct PairSecretParties: Sendable, Equatable {
         } else {
             throw PairSecretError.notAParty
         }
+        let z: SharedSecret
         do {
             let peer = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerBytes)
-            let z = try myAgreementKey.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) }
-            guard !PairSecret.isAllZero(z) else { throw PairSecretError.degenerateAgreementKey }
-            return z
+            z = try myAgreementKey.sharedSecretFromKeyAgreement(with: peer)
         } catch {
             throw PairSecretError.degenerateAgreementKey
         }
+        // swift-crypto/BoringSSL hands back an all-zero secret for a
+        // low-order point instead of throwing; CryptoKit throws above.
+        guard !z.withUnsafeBytes({ PairSecret.isAllZero($0) }) else {
+            throw PairSecretError.degenerateAgreementKey
+        }
+        return z
     }
 }

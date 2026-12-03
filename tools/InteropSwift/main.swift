@@ -86,7 +86,7 @@ func run(_ r: [String: String]) throws -> Data {
         return try DaywardWireCoding.encoder().encode(SignedEnvelope.sign(sealed, with: identity.signer))
     case "first_open":
         let message = try DaywardWireCoding.decode(OneScanFirstContactMessage.self, from: b("payload"))
-        return try message.open(with: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: b("private")),
+        return try message.openFirstContact(with: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: b("private")),
             pairId: s("mailbox"), expectedRecipientDID: s("recipient")).plaintext
     case "open":
         let message = try DaywardWireCoding.decode(SignedEnvelope.self, from: b("payload"))

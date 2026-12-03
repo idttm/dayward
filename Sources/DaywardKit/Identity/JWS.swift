@@ -1,28 +1,40 @@
 // JWS.swift
 // DaywardKit
 //
-// JWS compact serialization (RFC 7515) restricted to the single algorithm
-// this package ever uses since 0.7: the COMPOSITE `ML-DSA-65-Ed25519`
-// (naming after draft-ietf-jose-pq-composite-sigs; construction below).
-// Every signature DaywardKit produces or checks — `SignedEnvelope`,
-// `MandateSigner`, `SignedConnectRequest`/`Accept`/`Ack` — goes through
-// this file.
+// JWS compact serialization (RFC 7515) restricted to the two algorithms this
+// package speaks since 0.7: the COMPOSITE `DW-MLDSA65-Ed25519-v1` (every
+// purpose but one) and plain RFC 8037 `EdDSA` (the connect link's leg 1,
+// `JWSPurpose.connectRequest`, and nothing else). Every signature DaywardKit
+// produces or checks — `SignedEnvelope`, `MandateSigner`,
+// `SignedConnectRequest`/`Accept`/`Ack` — goes through this file.
 //
 // COMPOSITE SIGNATURE (Spec/PROTOCOL.md §5.1). With `SI` the RFC 7515 §5.1
-// signing input `ASCII(base64url(header) ‖ '.' ‖ base64url(payload))`:
+// signing input `ASCII(base64url(header) ‖ '.' ‖ base64url(payload))` and
+// `L = "dayward-composite-v1"`:
 //
-//     M'        = LP(["dayward-composite-v1", ed25519_pk, mldsa65_pk, SI])
-//     signature = MLDSA65.sign(M') ‖ Ed25519.sign(M')      (3309 + 64 bytes)
+//     M'        = LP([L, ed25519_pk, mldsa65_pk, SI])
+//     signature = MLDSA65.sign(M', ctx = L) ‖ Ed25519.sign(M')   (3309 + 64 bytes)
 //
+// The ML-DSA half uses FIPS 204's context string (`ctx = L`), so the
+// domain label is bound by the ML-DSA algorithm itself as well as by M'.
 // Verification requires BOTH halves to verify over the same M'. Binding both
 // public keys into M' means neither half can be re-signed under a
 // substituted key of the other kind (a "key-substitution / stripping"
 // attack): an ML-DSA key swapped in by a forger invalidates the Ed25519 half
-// and vice versa. There is no EdDSA-only path: a JWS whose header says
-// `"alg":"EdDSA"` (0.6 and earlier) is refused at the header check, so no
-// downgrade exists. The construction follows the draft's shape
-// (`mldsa_sig ‖ trad_sig`, one shared message representative) but its M'
-// is Dayward's own and is NOT byte-compatible with the draft's.
+// and vice versa.
+//
+// THIS IS DAYWARD'S OWN CONSTRUCTION, NOT THE IETF ONE. It has the general
+// shape of draft-ietf-jose-pq-composite-sigs (`mldsa_sig ‖ trad_sig`, one
+// shared message representative), but its M', its label and its context are
+// Dayward's, and it is NOT byte-compatible with the draft — hence the
+// Dayward-specific `alg` value `DW-MLDSA65-Ed25519-v1` rather than any
+// registered name.
+//
+// NO DOWNGRADE. Each purpose's algorithm is fixed by its pinned header: a
+// composite purpose refuses an `EdDSA` header (and an Ed25519-only or
+// ML-DSA-only signature, by length), and the classical purpose refuses a
+// composite one. A header Dayward 0.6 signed under (`"alg":"EdDSA"` with a
+// 0.6 `typ`) is recognised first and refused as `JWSError.legacyProtocol`.
 //
 // WIRE CONTRACT (DOMAIN SEPARATION): every signed object in this package
 // signs under a `JWSPurpose`-specific protected header, PINNED FOREVER
@@ -83,6 +95,16 @@ public enum JWSError: Error, Equatable, Sendable {
     /// the recomputed message representative — tampered header/payload,
     /// tampered signature, or a wrong Ed25519 OR ML-DSA-65 public key.
     case signatureVerificationFailed
+    /// The protected header is byte-for-byte one of the five headers
+    /// Dayward 0.6 (wire 0.1) signed under (`JWSPurpose.legacyHeaders`).
+    /// Checked BEFORE the purpose/header check, so an app can tell the user
+    /// "the other phone must update" instead of "this was forged". It is
+    /// still a refusal: nothing from a 0.6 peer is ever accepted.
+    case legacyProtocol
+    /// A composite entry point was called for the one classical purpose
+    /// (`.connectRequest`), or the classical entry point for a composite
+    /// purpose — a caller bug, never a wire condition.
+    case algorithmNotAllowedForPurpose
 }
 
 /// Which signed object family a JWS is over (see the file doc for the
@@ -128,18 +150,43 @@ public enum JWSPurpose: Sendable, Equatable {
     /// drift.
     var headerJSON: Data {
         switch self {
-        case .envelope: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-env+jws"}"#.utf8)
-        case .mandate: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-mnd+jws"}"#.utf8)
-        case .connectRequest: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-connect-req+jws"}"#.utf8)
-        case .connectAccept: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-connect-acc+jws"}"#.utf8)
-        case .connectAck: return Data(#"{"alg":"ML-DSA-65-Ed25519","typ":"rdv-connect-ack+jws"}"#.utf8)
+        case .envelope: return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-env+jws"}"#.utf8)
+        case .mandate: return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-mnd+jws"}"#.utf8)
+        // The ONE classical header (see `isComposite`). Its `typ` differs
+        // from 0.6's `rdv-connect-req+jws` so a 0.6 request is told apart
+        // (`JWSError.legacyProtocol`) rather than half-parsed.
+        case .connectRequest: return Data(#"{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}"#.utf8)
+        case .connectAccept: return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-acc+jws"}"#.utf8)
+        case .connectAck: return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-ack+jws"}"#.utf8)
         }
     }
+
+    /// `false` for exactly one purpose: `.connectRequest`, the connect
+    /// link's leg 1, which is signed with Ed25519 ALONE (RFC 8037 `EdDSA`)
+    /// so the link stays near 1 KB (an ML-DSA-65 key plus signature would
+    /// add ~7 KB before base64). The leg carries a SHA-256 commitment to
+    /// the initiator's ML-DSA-65 key instead, and the key itself arrives,
+    /// composite-signed, on leg 3 (`ConnectAck`). Every other purpose is
+    /// composite. A purpose's algorithm is fixed by its pinned header, so a
+    /// classical signature can never stand in for a composite one.
+    public var isComposite: Bool { self != .connectRequest }
+
+    /// The five exact protected headers Dayward 0.6 (wire 0.1) signed
+    /// under. Recognised BEFORE the purpose check so a peer on the old
+    /// version is reported as `JWSError.legacyProtocol` ("the other phone
+    /// must update"), never as a forgery. Still a refusal.
+    static let legacyHeaders: Set<Data> = [
+        Data(#"{"alg":"EdDSA","typ":"rdv-env+jws"}"#.utf8),
+        Data(#"{"alg":"EdDSA","typ":"rdv-mnd+jws"}"#.utf8),
+        Data(#"{"alg":"EdDSA","typ":"rdv-connect-req+jws"}"#.utf8),
+        Data(#"{"alg":"EdDSA","typ":"rdv-connect-acc+jws"}"#.utf8),
+        Data(#"{"alg":"EdDSA","typ":"rdv-connect-ack+jws"}"#.utf8)
+    ]
 }
 
-/// RFC 7515 JWS compact serialization, narrowed to RFC 8037 EdDSA /
-/// Ed25519 — the only algorithm this package speaks. A pure namespace —
-/// no stored state, no instances.
+/// RFC 7515 JWS compact serialization, narrowed to the composite
+/// `DW-MLDSA65-Ed25519-v1` and, for `.connectRequest` only, RFC 8037
+/// `EdDSA`. A pure namespace — no stored state, no instances.
 public enum JWS {
     /// The bare, non-domain-separated header (`{"alg":"EdDSA"}`, no `typ`
     /// member). Present ONLY as the exact expected header for the RFC 8037
@@ -148,9 +195,11 @@ public enum JWS {
     /// signing/verification path in this package uses it.
     static let rfc8037BareHeaderJSON = Data(#"{"alg":"EdDSA"}"#.utf8)
 
-    /// The `alg` every pinned header carries (draft-ietf-jose-pq-composite-sigs
-    /// naming).
-    public static let compositeAlgorithm = "ML-DSA-65-Ed25519"
+    /// The `alg` every composite pinned header carries. Dayward's OWN
+    /// identifier for Dayward's own construction (see the file doc) — it is
+    /// deliberately not an IETF/IANA name, because the construction is not
+    /// byte-compatible with draft-ietf-jose-pq-composite-sigs.
+    public static let compositeAlgorithm = "DW-MLDSA65-Ed25519-v1"
 
     /// The domain-separation label that opens every composite message
     /// representative M' (see the file doc).
@@ -171,7 +220,8 @@ public enum JWS {
     public static func sign(
         payload: Data, with key: CompositeSigningKey, purpose: JWSPurpose
     ) throws -> String {
-        try signComposite(payload: payload, with: key, headerJSON: purpose.headerJSON)
+        guard purpose.isComposite else { throw JWSError.algorithmNotAllowedForPurpose }
+        return try signComposite(payload: payload, with: key, headerJSON: purpose.headerJSON)
     }
 
     /// Verifies a compact JWS string was produced for `purpose` by BOTH
@@ -195,7 +245,8 @@ public enum JWS {
     public static func verify(
         _ compact: String, with key: CompositeVerifyingKey, purpose: JWSPurpose
     ) throws -> Data {
-        try verifyComposite(compact, with: key, headerJSON: purpose.headerJSON)
+        guard purpose.isComposite else { throw JWSError.algorithmNotAllowedForPurpose }
+        return try verifyComposite(compact, with: key, headerJSON: purpose.headerJSON)
     }
 
     /// M' = LP(["dayward-composite-v1", ed25519_pk, mldsa65_pk, SI]).
@@ -218,7 +269,7 @@ public enum JWS {
         let payloadB64 = Base64URL.encode(payload)
         let signingInput = Data("\(headerB64).\(payloadB64)".utf8)
         let message = compositeMessage(signingInput: signingInput, key: key.publicKey)
-        var signature = try key.mlDSA65.signature(for: message)
+        var signature = try key.mlDSA65.signature(for: message, context: compositeLabel)
         signature.append(try key.ed25519.signature(for: message))
         return "\(headerB64).\(payloadB64).\(Base64URL.encode(signature))"
     }
@@ -237,7 +288,7 @@ public enum JWS {
         let mlDSASignature = signatureData.prefix(PostQuantumSizes.mlDSA65Signature)
         let ed25519Signature = signatureData.suffix(PostQuantumSizes.ed25519Signature)
         // Both halves are always evaluated; the result is their AND.
-        let mlDSAValid = key.mlDSA65.isValidSignature(mlDSASignature, for: message)
+        let mlDSAValid = key.mlDSA65.isValidSignature(mlDSASignature, for: message, context: compositeLabel)
         let ed25519Valid = key.ed25519.isValidSignature(ed25519Signature, for: message)
         guard mlDSAValid && ed25519Valid else {
             throw JWSError.signatureVerificationFailed
@@ -261,6 +312,7 @@ public enum JWS {
         }
 
         guard let headerData = Base64URL.decode(headerPart) else { throw JWSError.malformedBase64 }
+        guard !JWSPurpose.legacyHeaders.contains(headerData) else { throw JWSError.legacyProtocol }
         guard headerData == headerJSON else { throw JWSError.invalidHeader }
 
         guard let payloadData = Base64URL.decode(payloadPart) else { throw JWSError.malformedBase64 }
@@ -302,7 +354,30 @@ public enum JWS {
         let headerPart = String(parts[0])
         guard !headerPart.contains("=") else { throw JWSError.unexpectedPadding }
         guard let headerData = Base64URL.decode(headerPart) else { throw JWSError.malformedBase64 }
+        guard !JWSPurpose.legacyHeaders.contains(headerData) else { throw JWSError.legacyProtocol }
         guard headerData == purpose.headerJSON else { throw JWSError.invalidHeader }
+    }
+
+    /// The CLASSICAL entry point — Ed25519 alone, RFC 8037 `EdDSA` over the
+    /// RFC 7515 signing input, under a purpose's pinned header. Only
+    /// `.connectRequest` may use it (`JWSPurpose.isComposite`); every other
+    /// purpose throws `.algorithmNotAllowedForPurpose`. `internal`: the only
+    /// caller is `SignedConnectRequest`.
+    static func signClassical(
+        payload: Data, with key: Curve25519.Signing.PrivateKey, purpose: JWSPurpose
+    ) throws -> String {
+        guard !purpose.isComposite else { throw JWSError.algorithmNotAllowedForPurpose }
+        return try signRaw(payload: payload, with: key, headerJSON: purpose.headerJSON)
+    }
+
+    /// Verify half of `signClassical`: same structural checks as `verify`
+    /// (part count, padding, 0.6 header → `.legacyProtocol`, pinned header),
+    /// then a 64-byte Ed25519 signature over the signing input.
+    static func verifyClassical(
+        _ compact: String, with key: Curve25519.Signing.PublicKey, purpose: JWSPurpose
+    ) throws -> Data {
+        guard !purpose.isComposite else { throw JWSError.algorithmNotAllowedForPurpose }
+        return try verifyRaw(compact, with: key, headerJSON: purpose.headerJSON)
     }
 
     /// Low-level ED25519-ONLY sign over an ARBITRARY protected-header byte
@@ -312,8 +387,9 @@ public enum JWS {
     /// test (which must reproduce the RFC's own bare `{"alg":"EdDSA"}`
     /// header byte-for-byte — a purpose-tagged header would never match
     /// the RFC's published bytes) can still run, via `@testable import`.
-    /// NO PRODUCTION CODE PATH in this package calls this directly —
-    /// always go through `sign(payload:with:purpose:)`.
+    /// The only production caller is `signClassical`, which pins the header
+    /// to `.connectRequest`'s; everything else goes through
+    /// `sign(payload:with:purpose:)`.
     static func signRaw(
         payload: Data, with privateKey: Curve25519.Signing.PrivateKey, headerJSON: Data
     ) throws -> String {

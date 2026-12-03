@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/connect_ack.schema.json",
   "title": "ConnectAck",
-  "description": "The THIRD message in the connect handshake: A's completion acknowledgement of B's ConnectAccept. Mirrors ConnectAck in Sources/DaywardKit/Identity/Envelope.swift. Deliberately a SMALL, DISTINCT shape rather than ConnectAccept plus a field: an ack conveys no NEW identity (no display_name, no agreement_public_key -- both were already ADVERTISED on legs 1 and 2, over a signature that only proves control of the SIGNING key, not the agreement key beside it). B's own record of A's agreement key from leg 1 is PROVISIONAL and UNCONFIRMED until THIS message's key_confirmation field verifies -- that is the entire reason key_confirmation exists below, and is why B refuses all traffic on the pair until a verified ConnectAck arrives.",
+  "description": "The THIRD message in the connect handshake: A's completion acknowledgement of B's ConnectAccept. Mirrors ConnectAck in Sources/DaywardKit/Identity/Envelope.swift. Deliberately a SMALL, DISTINCT shape rather than ConnectAccept plus a field: an ack conveys no NEW identity (no display_name, no agreement_public_key -- both were already ADVERTISED on legs 1 and 2, over a signature that only proves control of the SIGNING key, not the agreement key beside it). B's own record of A's agreement key from leg 1 is PROVISIONAL and UNCONFIRMED until THIS message's key_confirmation field verifies -- that is the entire reason key_confirmation exists below, and is why B refuses all traffic on the pair until a verified ConnectAck arrives. 0.7 (wire 0.2): the ack also carries the initiator's ML-DSA-65 public key (which must hash to ConnectRequest.initiator_pq_signing_key_commitment) and the X-Wing ciphertext, and is composite-signed.",
   "type": "object",
-  "required": ["session_id", "signing_did", "accept_hash", "key_confirmation"],
+  "required": ["session_id", "signing_did", "accept_hash", "key_confirmation", "pq_signing_public_key", "kem_ciphertext"],
   "properties": {
     "session_id": {
       "type": "string",
@@ -26,7 +26,21 @@
       "type": "string",
       "contentEncoding": "base64",
       "pattern": "^[A-Za-z0-9+/]{43}=$",
-      "description": "dayward/kc/v2: standard base64 of the initiator's 32-byte HMAC-SHA256 key-confirmation tag over the rdv-kc-ack-v1 transcript, keyed from the PairSecret exactly as ConnectAccept.key_confirmation (PROTOCOL.md 8.9). It closes key confirmation in the other direction: the initiator decapsulated the same X-Wing secret and holds the X25519 private half it advertised on leg 1."
+      "description": "dayward/kc/v2: standard base64 of the initiator's 32-byte HMAC-SHA256 key-confirmation tag over the rdv-kc-ack-v1 transcript, keyed by K_conf = HKDF-SHA256(IKM: PairSecret, salt: \"dayward-v2\", info: LP([\"dayward/kc/v2\", session_id])) (PROTOCOL.md 8.9). The ONLY PairSecret-keyed tag of the three-leg flow: it proves to the responder that the initiator derived the same hybrid secret. The initiator receives no such tag back."
+    },
+    "pq_signing_public_key": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 2604,
+      "maxLength": 2604,
+      "description": "Standard base64 of the initiator's raw 1952-byte ML-DSA-65 public key. The responder checks SHA-256 of it against ConnectRequest.initiator_pq_signing_key_commitment BEFORE verifying the composite signature (SignedConnectAck.verifyAndExtract(initiatorPQSigningKeyCommitment:)), then pins it. Any length other than 1952 is rejected (ConnectError.invalidPQSigningKey)."
+    },
+    "kem_ciphertext": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 1496,
+      "maxLength": 1496,
+      "description": "Standard base64 of the 1120-byte X-Wing ciphertext the initiator encapsulated to ConnectAccept.kem_public_key. Inside the composite-signed payload and bound into the PairSecret transcript, so a swapped or garbled ciphertext yields a different PairSecret and key_confirmation fails. Any length other than 1120 is rejected (ConnectError.invalidKEMCiphertext)."
     }
   },
   "additionalProperties": true,
@@ -35,7 +49,9 @@
       "session_id": "6c1f7e2a-8b3d-4e5f-9a1b-2c3d4e5f6a7b",
       "signing_did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
       "accept_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "key_confirmation": "c7+bqclRel5YerLGD5Jnp4NDJ6b/m/E1KL9xnKNao0U="
+      "key_confirmation": "c7+bqclRel5YerLGD5Jnp4NDJ6b/m/E1KL9xnKNao0U=",
+      "pq_signing_public_key": "<2604 base64 characters: 1952 bytes>",
+      "kem_ciphertext": "<1496 base64 characters: 1120 bytes>"
     }
   ]
 }

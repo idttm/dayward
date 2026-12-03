@@ -48,9 +48,10 @@ public struct PairIdentity: Sendable {
     /// public key is advertised during pairing and pinned by the peer.
     public let pqSigning: MLDSA65.PrivateKey
 
-    /// The X-Wing KEM key. Used once, during pairing, by whichever side
-    /// advertises it (`ConnectRequest.kemPublicKey` /
-    /// `OneScanDeposit.responderKEMPublicKey`); the peer encapsulates to it.
+    /// The X-Wing KEM key. Used once, during pairing, when this identity is
+    /// the RESPONDER: it is advertised in `ConnectAccept.kemPublicKey` /
+    /// `OneScanDeposit.responderKEMPublicKey` and the initiator encapsulates
+    /// to it.
     public let kem: XWingMLKEM768X25519.PrivateKey
 
     /// Creates a pair identity from existing key material — the path
@@ -121,6 +122,12 @@ public struct PairIdentity: Sendable {
     /// The raw ML-DSA-65 public key (1952 bytes) — advertised in the
     /// handshake and pinned by the peer.
     public var pqSigningPublicKey: Data { pqSigning.publicKey.rawRepresentation }
+
+    /// `PQSigningKeyCommitment.commitment(to: pqSigningPublicKey)` — the
+    /// 32 bytes this identity puts in a connect link
+    /// (`ConnectRequest.initiatorPQSigningKeyCommitment`) or a one-scan QR
+    /// (`OneScanInvite.initiatorPQSigningKeyCommitment`) when it initiates.
+    public var pqSigningKeyCommitment: Data { PQSigningKeyCommitment.commitment(to: pqSigningPublicKey) }
 
     // MARK: - Persistence
 
@@ -195,8 +202,9 @@ public struct PairIdentity: Sendable {
 }
 
 /// The public halves of a `PairIdentity` — what a peer actually receives
-/// and pins. `pqSigning` arrives in the signed handshake (never in a QR) and
-/// is pinned per pair: every later signature from this peer is verified
+/// and pins. `pqSigning` arrives in a composite-signed pairing message
+/// (never in a QR or a link, which carry only its commitment) and is pinned
+/// per pair: every later signature from this peer is verified
 /// against `verifier`, i.e. the DID's Ed25519 key AND this ML-DSA-65 key.
 /// (The X-Wing key is used once, during pairing, and is not part of the
 /// pinned public identity.)

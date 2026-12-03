@@ -305,18 +305,25 @@ public enum ConnectConfirmationLeg: Sendable, Equatable {
         }
     }
 
-    /// 0.7: which key a leg's tag is keyed from. The three legs that close
-    /// pairing — `.accept` and `.ack` of the connect handshake and
+    /// 0.7: which key a leg's tag is keyed from. The two legs that carry
+    /// the X-Wing ciphertext — `.ack` of the connect handshake and
     /// `.oneScanClaim` (the one-scan confirm) — are keyed from the pair's
     /// `PairSecret` (`K_conf = HKDF(PairSecret, "dayward-v2",
     /// LP(["dayward/kc/v2", session_id]))`), so a verified tag also proves
-    /// both sides derived the same X-Wing secret. The four one-scan
-    /// BOOTSTRAP legs run before any KEM ciphertext exists and stay keyed
-    /// from the X25519 secret alone (`rdv-kc-v1`, unchanged from 0.6).
+    /// both sides derived the same X-Wing secret. Every other leg runs before
+    /// any KEM ciphertext exists and stays keyed from the X25519 secret alone
+    /// (`rdv-kc-v1`, unchanged from 0.6) — including `.accept`: in the
+    /// three-leg flow the responder advertises its X-Wing key ON the accept,
+    /// so the initiator encapsulates only after it.
+    ///
+    /// CONSEQUENCE (Spec/SECURITY.md §15.7): the initiator never receives a
+    /// PairSecret-keyed tag back from the responder. The responder's `.ack`
+    /// check is what proves the two derived the same secret; the
+    /// initiator's assurance of that is the first envelope that opens.
     public var usesPairSecret: Bool {
         switch self {
-        case .accept, .ack, .oneScanClaim: return true
-        case .oneScanDeposit, .checkCode, .oneScanDecline, .oneScanReceipt: return false
+        case .ack, .oneScanClaim: return true
+        case .accept, .oneScanDeposit, .checkCode, .oneScanDecline, .oneScanReceipt: return false
         }
     }
 }
@@ -598,8 +605,7 @@ public enum ConnectKeyConfirmation {
     /// The v2 confirmation-key label.
     static let pairSecretInfoLabel = Data("dayward/kc/v2".utf8)
 
-    /// The tag for a `PairSecret`-keyed leg (`.accept`, `.ack`,
-    /// `.oneScanClaim`): `HMAC-SHA256(K_conf, transcript.encoded())` with
+    /// The tag for a `PairSecret`-keyed leg (`.ack`, `.oneScanClaim`): `HMAC-SHA256(K_conf, transcript.encoded())` with
     /// `K_conf = HKDF-SHA256(PairSecret, salt "dayward-v2",
     /// info LP(["dayward/kc/v2", session_id]))`.
     ///

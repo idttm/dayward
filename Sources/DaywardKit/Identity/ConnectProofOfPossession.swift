@@ -125,10 +125,17 @@ public enum SignedConnectError: Error, Equatable, Sendable {
     /// `verifyAndExtract`'s PoP check anyway (a message can never exist
     /// claiming a `signingDID` it wasn't actually signed by).
     case signerNotAdvertisedDID
-    /// `sign` was asked to sign a `ConnectRequest`/`ConnectAccept` whose
-    /// `pqSigningPublicKey` is not the ML-DSA-65 half of the signing key —
-    /// the post-quantum twin of `signerNotAdvertisedDID`.
+    /// `sign` was asked to sign a `ConnectAccept`/`ConnectAck` whose
+    /// `pqSigningPublicKey` is not the ML-DSA-65 half of the signing key,
+    /// or a `ConnectRequest` whose `initiatorPQSigningKeyCommitment` does
+    /// not commit to it — the post-quantum twin of `signerNotAdvertisedDID`.
     case signerNotAdvertisedPQKey
+    /// `SignedConnectAck.verifyAndExtract(initiatorPQSigningKeyCommitment:)`:
+    /// the ML-DSA-65 key the ack carries does not hash to the commitment the
+    /// responder pinned from the initiator's `ConnectRequest`. Checked
+    /// BEFORE the signature, and a refusal: a key that was not committed to
+    /// on leg 1 is never pinned, however well it signs.
+    case pqSigningKeyCommitmentMismatch
     /// A decoded `jws` string wasn't exactly 3 non-empty, base64url-only,
     /// dot-separated segments — the RFC 7515 compact-serialization SHAPE,
     /// mirroring `SignedEnvelope.init`'s identical
@@ -288,17 +295,27 @@ public struct SignedConnectRequest: Codable, Sendable, Equatable {
     /// `JWSPurpose.connectRequest`, after confirming `signingKey`'s own
     /// `did:key` equals `request.signingDID` (self-binding — see
     /// `SignedConnectError.signerNotAdvertisedDID`'s doc).
+    ///
+    /// 0.7: signs with the Ed25519 half of `signingKey` ONLY
+    /// (`JWSPurpose.connectRequest` is the one classical purpose — see
+    /// `JWSPurpose.isComposite`), after also confirming the request's
+    /// `initiatorPQSigningKeyCommitment` commits to `signingKey`'s ML-DSA-65
+    /// half, so the key that arrives on leg 3 can be the signer's own.
     public static func sign(
         _ request: ConnectRequest, with signingKey: CompositeSigningKey
     ) throws -> SignedConnectRequest {
         guard signingKey.did == request.signingDID else {
             throw SignedConnectError.signerNotAdvertisedDID
         }
-        guard signingKey.publicKey.mlDSA65PublicKeyData == request.pqSigningPublicKey else {
+        guard PQSigningKeyCommitment.matches(
+            signingKey.publicKey.mlDSA65PublicKeyData, commitment: request.initiatorPQSigningKeyCommitment
+        ) else {
             throw SignedConnectError.signerNotAdvertisedPQKey
         }
         let payload = try DaywardWireCoding.encoder().encode(request)
-        return SignedConnectRequest(jws: try JWS.sign(payload: payload, with: signingKey, purpose: .connectRequest))
+        return SignedConnectRequest(
+            jws: try JWS.signClassical(payload: payload, with: signingKey.ed25519, purpose: .connectRequest)
+        )
     }
 
     /// Verifies Proof of Possession and returns the inner `ConnectRequest`.
@@ -333,13 +350,11 @@ public struct SignedConnectRequest: Codable, Sendable, Equatable {
         // See `JWS.requirePurposeHeader`'s doc.
         try JWS.requirePurposeHeader(jws, purpose: .connectRequest)
         let claimedRequest = try SignedConnectRequest.decodePayloadUnauthenticated(fromCompact: jws)
-        // The verifying key is the composite of the DID's Ed25519 key and
-        // the ML-DSA-65 key the SAME payload advertises: both halves must
-        // verify, so the ML-DSA key is bound to the DID (M' also carries both
-        // public keys — see `JWS.swift`).
-        let signingKey = try CompositeVerifyingKey(
-            did: claimedRequest.signingDID, mlDSA65PublicKey: claimedRequest.pqSigningPublicKey
-        )
+        // 0.7: leg 1 is CLASSICAL — the verifying key is the DID's Ed25519
+        // key alone (`JWSPurpose.connectRequest`). The ML-DSA-65 key is only
+        // committed to here; it is checked against that commitment, and its
+        // composite signature verified, on leg 3.
+        let signingKey = try DIDKey.decode(claimedRequest.signingDID)
         // The actual cryptographic check: re-verifies the ENTIRE JWS (header,
         // payload, signature) from scratch against the self-advertised key AND
         // `JWSPurpose.connectRequest` (an accept-purpose JWS is rejected here
@@ -347,7 +362,7 @@ public struct SignedConnectRequest: Codable, Sendable, Equatable {
         // — see this file's header). `claimedRequest` above was only ever used
         // to learn WHICH key to check against; this call is what proves
         // possession.
-        _ = try JWS.verify(jws, with: signingKey, purpose: .connectRequest)
+        _ = try JWS.verifyClassical(jws, with: signingKey, purpose: .connectRequest)
         return claimedRequest
     }
 
@@ -500,6 +515,9 @@ public struct SignedConnectAck: Codable, Sendable, Equatable {
         guard signingKey.did == ack.signingDID else {
             throw SignedConnectError.signerNotAdvertisedDID
         }
+        guard signingKey.publicKey.mlDSA65PublicKeyData == ack.pqSigningPublicKey else {
+            throw SignedConnectError.signerNotAdvertisedPQKey
+        }
         let payload = try DaywardWireCoding.encoder().encode(ack)
         return SignedConnectAck(jws: try JWS.sign(payload: payload, with: signingKey, purpose: .connectAck))
     }
@@ -509,20 +527,29 @@ public struct SignedConnectAck: Codable, Sendable, Equatable {
     /// chicken-and-egg rationale, identical here. Verifies under
     /// `JWSPurpose.connectAck` — a request- or accept-purpose JWS is
     /// rejected at the header check.
-    /// `initiatorPQSigningPublicKey` is the ML-DSA-65 key the responder
+    ///
+    /// `initiatorPQSigningKeyCommitment` is the commitment the responder
     /// PINNED from the initiator's verified `ConnectRequest`
-    /// (`ConnectRequest.pqSigningPublicKey`): the ack carries no key of its
-    /// own, so it is verified against the pinned one plus the DID's Ed25519
-    /// key.
-    public func verifyAndExtract(initiatorPQSigningPublicKey: Data) throws -> ConnectAck {
+    /// (`ConnectRequest.initiatorPQSigningKeyCommitment`). The ML-DSA-65 key
+    /// the ack carries must hash to it (else
+    /// `SignedConnectError.pqSigningKeyCommitmentMismatch`, before any
+    /// signature work); the composite signature is then verified under that
+    /// key plus the DID's Ed25519 key. On success the responder pins
+    /// `ConnectAck.pqSigningPublicKey` for every later signature.
+    public func verifyAndExtract(initiatorPQSigningKeyCommitment: Data) throws -> ConnectAck {
         // PURPOSE BEFORE DECODE. `JWS.verify` below checks the header too, but
         // only after the payload has been decoded into this type; a substituted
         // payload of another purpose would then be reported as a shape problem.
         // See `JWS.requirePurposeHeader`'s doc.
         try JWS.requirePurposeHeader(jws, purpose: .connectAck)
         let claimedAck = try SignedConnectAck.decodePayloadUnauthenticated(fromCompact: jws)
+        guard PQSigningKeyCommitment.matches(
+            claimedAck.pqSigningPublicKey, commitment: initiatorPQSigningKeyCommitment
+        ) else {
+            throw SignedConnectError.pqSigningKeyCommitmentMismatch
+        }
         let signingKey = try CompositeVerifyingKey(
-            did: claimedAck.signingDID, mlDSA65PublicKey: initiatorPQSigningPublicKey
+            did: claimedAck.signingDID, mlDSA65PublicKey: claimedAck.pqSigningPublicKey
         )
         _ = try JWS.verify(jws, with: signingKey, purpose: .connectAck)
         return claimedAck
