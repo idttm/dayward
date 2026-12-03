@@ -65,6 +65,57 @@ object MlDsa65 {
     }
 }
 
+/** The ML-KEM-768 modulus q (FIPS 203) and the encoded `t` vector's length in an X-Wing public key. */
+private const val MLKEM_Q = 3329
+private const val MLKEM768_T_BYTES = 1152
+
+/**
+ * A peer's X-Wing public key (PROTOCOL.md §3.6): exactly 1216 bytes, and its ML-KEM-768 part
+ * passes the FIPS 203 §7.2 modulus check — every 12-bit coefficient of the first 1152 bytes is
+ * below 3329. Explicit, not left to the library (BouncyCastle 1.85 also refuses such a key, with
+ * an IllegalArgumentException from `XWingPublicKeyParameters`). Failure: `invalid_kem_public_key`.
+ */
+fun checkXWingPublicKey(publicKey: ByteArray): ByteArray {
+    if (publicKey.size != XWING_PUBLIC_KEY_BYTES) throw DaywardError("invalid_kem_public_key", "X-Wing public key is 1216 bytes")
+    var reduced = true
+    var i = 0
+    while (i < MLKEM768_T_BYTES) {
+        val b0 = publicKey[i].toInt() and 0xff
+        val b1 = publicKey[i + 1].toInt() and 0xff
+        val b2 = publicKey[i + 2].toInt() and 0xff
+        val d0 = b0 or ((b1 and 0x0f) shl 8)
+        val d1 = (b1 shr 4) or (b2 shl 4)
+        reduced = reduced and (d0 < MLKEM_Q) and (d1 < MLKEM_Q)
+        i += 3
+    }
+    if (!reduced) throw DaywardError("invalid_kem_public_key", "an ML-KEM-768 coefficient is not below q (FIPS 203 modulus check)")
+    return publicKey
+}
+
+private fun lowOrderPoint(hex: String): ByteArray = fromHex(hex)
+
+/**
+ * The seven low-order X25519 u-coordinates of PROTOCOL.md §8.9, little-endian, compared with the
+ * top bit of byte 31 cleared: 0, 1, the two points of order 8, p−1, p and p+1.
+ */
+private val LOW_ORDER_X25519: List<ByteArray> = listOf(
+    lowOrderPoint("0000000000000000000000000000000000000000000000000000000000000000"),
+    lowOrderPoint("0100000000000000000000000000000000000000000000000000000000000000"),
+    lowOrderPoint("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),
+    lowOrderPoint("5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"),
+    lowOrderPoint("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
+    lowOrderPoint("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
+    lowOrderPoint("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
+)
+
+/** True if `ct_X`, the last 32 bytes of an X-Wing ciphertext, is a low-order X25519 point (§8.9). */
+fun xwingCiphertextHasLowOrderX25519Part(ciphertext: ByteArray): Boolean {
+    if (ciphertext.size < 32) return false
+    val u = ciphertext.copyOfRange(ciphertext.size - 32, ciphertext.size)
+    u[31] = (u[31].toInt() and 0x7f).toByte()
+    return LOW_ORDER_X25519.any { it.contentEquals(u) }
+}
+
 /** The X-Wing shared secret and the ciphertext that carries it to the key holder. */
 class XWingEncapsulation(val ciphertext: ByteArray, val sharedSecret: ByteArray)
 
@@ -88,7 +139,7 @@ object XWing {
 
     /** Encapsulates to [publicKey] (1216 bytes). Randomized. */
     fun encapsulate(publicKey: ByteArray, random: SecureRandom = SecureRandom()): XWingEncapsulation {
-        if (publicKey.size != XWING_PUBLIC_KEY_BYTES) throw DaywardError("invalid_kem_public_key", "X-Wing public key is 1216 bytes")
+        checkXWingPublicKey(publicKey)
         val result = try {
             XWingKEMGenerator(random).generateEncapsulated(XWingPublicKeyParameters(publicKey))
         } catch (e: Exception) {
@@ -99,11 +150,13 @@ object XWing {
 
     /**
      * Decapsulates [ciphertext] (1120 bytes) with the key from [seed]. ML-KEM's implicit rejection
-     * returns a pseudorandom secret for a garbled ciphertext; BouncyCastle's X25519 refuses a
-     * low-order ciphertext point, which is reported as `decapsulation_failed`.
+     * returns a pseudorandom secret for a garbled ciphertext. A low-order X25519 part is refused
+     * explicitly, before decapsulating (`decapsulation_failed`, PROTOCOL.md §8.9); BouncyCastle's
+     * X25519 would also raise for it, and any library error is `decapsulation_failed` too.
      */
     fun decapsulate(seed: ByteArray, ciphertext: ByteArray): ByteArray {
         if (ciphertext.size != XWING_CIPHERTEXT_BYTES) throw DaywardError("invalid_kem_ciphertext", "X-Wing ciphertext is 1120 bytes")
+        if (xwingCiphertextHasLowOrderX25519Part(ciphertext)) throw DaywardError("decapsulation_failed", "a low-order X25519 ciphertext part")
         val (privateKey, _) = keyPair(seed)
         return try {
             XWingKEMExtractor(privateKey).extractSecret(ciphertext)

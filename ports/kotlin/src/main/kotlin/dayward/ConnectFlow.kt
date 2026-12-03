@@ -44,7 +44,7 @@ object ConnectFlow {
 
     /** Leg 1: signs a ConnectRequest carrying the initiator's ML-DSA-65 key commitment. */
     fun makeRequest(initiator: PairIdentity, displayName: String, sentAt: Instant, sessionId: String): ConnectOutgoingRequest {
-        val request = ConnectRequest(displayName, initiator.did, initiator.agreementPublicKey, sentAt, sessionId, initiator.pqSigningKeyCommitment)
+        val request = ConnectRequest(truncatedDisplayName(displayName), initiator.did, initiator.agreementPublicKey, sentAt, sessionId, initiator.pqSigningKeyCommitment)
         return ConnectOutgoingRequest(request, signConnectRequest(request, initiator.signingPrivateKey).jws)
     }
 
@@ -73,7 +73,7 @@ object ConnectFlow {
         // Leg 2, produce (§8.5.4): initiator slots from the persisted leg 1, responder slots own.
         val slots = RoleSlots(request.signingDid, request.agreementPublicKey, responder.did, responder.agreementPublicKey)
         val tag = confirmationTag(ConfirmationLeg.ACCEPT, request.sessionId, requestHash, slots, responder.agreementPrivateKey, request.agreementPublicKey)
-        val accept = ConnectAccept(displayName, responder.did, responder.agreementPublicKey, sentAt, request.sessionId, requestHash, tag, capability, pqCarrierHash(carrierJws))
+        val accept = ConnectAccept(truncatedDisplayName(displayName), responder.did, responder.agreementPublicKey, sentAt, request.sessionId, requestHash, tag, capability, pqCarrierHash(carrierJws))
         val jws = signConnectAccept(accept, responder.signingPrivateKey).jws
         return ConnectOutgoingAccept(request, accept, jws, outgoing(capability, carrierJws))
     }

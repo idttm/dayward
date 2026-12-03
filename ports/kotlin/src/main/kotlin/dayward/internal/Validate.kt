@@ -107,6 +107,43 @@ fun hasDisallowedControl(s: String): Boolean = hasControlCharacter(s) || hasBidi
  * protocol asks an application to interpolate into the application's OWN consent sentence.
  * [BIDI_CONTROLS] and [TRIM_SET] are disjoint, so the bidi half never competes with emptiness.
  */
+/** The `display_name` cap: 256 UTF-8 BYTES, inclusive (wire 0.2, PROTOCOL.md §8.2). */
+const val MAX_DISPLAY_NAME_UTF8_BYTES = 256
+
+/**
+ * A received `display_name` (connect legs 1 and 2, the one-scan initiator and responder names):
+ * non-empty after the trim, no control or bidi character, and at most 256 UTF-8 BYTES — not
+ * scalars, so a name of 4-byte characters cannot reach 1 KB. Every failure is `invalid_display_name`.
+ */
+fun checkedDisplayName(value: String): String {
+    val code = "invalid_display_name"
+    if (isEmptyAfterTrim(value)) throw DaywardError(code, "empty after trimming")
+    if (hasDisallowedControl(value)) throw DaywardError(code, "contains a control or bidi character")
+    if (utf8ByteLength(value) > MAX_DISPLAY_NAME_UTF8_BYTES) throw DaywardError(code, "over $MAX_DISPLAY_NAME_UTF8_BYTES UTF-8 bytes")
+    return value
+}
+
+private val GRAPHEME_CLUSTER = Regex("\\X")
+
+/**
+ * What a SENDER puts on the wire for a name a person typed (PROTOCOL.md §8.2): the longest prefix
+ * of whole extended grapheme clusters (UAX #29, `java.util.regex` `\X`) that fits in 256 UTF-8
+ * bytes, so no emoji sequence, flag or letter-with-marks is cut in half. A name that fits is
+ * returned unchanged. The other `display_name` checks still run on the result.
+ */
+fun truncatedDisplayName(name: String): String {
+    if (utf8ByteLength(name) <= MAX_DISPLAY_NAME_UTF8_BYTES) return name
+    var bytes = 0
+    var end = 0
+    for (cluster in GRAPHEME_CLUSTER.findAll(name)) {
+        val size = utf8ByteLength(cluster.value)
+        if (bytes + size > MAX_DISPLAY_NAME_UTF8_BYTES) break
+        bytes += size
+        end = cluster.range.last + 1
+    }
+    return name.substring(0, end)
+}
+
 fun checkedText(value: String, maxScalars: Int, requireNonEmpty: Boolean, code: String): String {
     if (requireNonEmpty && isEmptyAfterTrim(value)) throw DaywardError(code, "empty after trimming")
     if (hasDisallowedControl(value)) throw DaywardError(code, "contains a control or bidi character")

@@ -88,8 +88,13 @@ val bobPair = ConnectFlow.completeAsResponder(accept, leg3.jws, relay.list(ack.a
 ```
 
 The legs stay at or under 1536 UTF-8 bytes; `buildConnectLink` refuses a longer one with
-`link_too_long`. `decodePayload()` returns an **unverified** leg. Use only what `ConnectFlow` or a
-`verifyConnect...` function returns.
+`link_too_long`, and `parseLink` refuses one too, before decoding. A `#p=` fragment on a connect
+path is a Dayward 0.6 link: `legacy_protocol`. `decodePayload()` returns an **unverified** leg. Use
+only what `ConnectFlow` or a `verifyConnect...` function returns; the `verifyConnect*Possession`
+functions report every JWS failure of a link leg as `proof_of_possession_failed`. `ConnectFlow` and
+`OneScanFlow` truncate a typed `display_name` to 256 UTF-8 bytes at an extended grapheme cluster
+boundary; a received one over 256 bytes is `invalid_display_name`. Freshness refusals are `expired`
+and `sent_in_future`.
 
 ## One-scan pairing
 
@@ -163,17 +168,22 @@ The unit tests in `src/test/kotlin` cover:
 * the connect flow through an in-memory relay, with its failure gates;
 * one-scan with the QR commitment;
 * link sizes;
-* the low-order X-Wing ciphertext.
+* the X-Wing input checks (all seven low-order X25519 points; the FIPS 203 modulus check);
+* the link parse order and reasons, freshness names, self-connect and self-ack, `display_name`
+  byte cap and truncation, and the one-scan wrapper cross-checks and deposit reasons.
 
-The gate runs the security regressions, then all fifteen shared vector sets (330 cases). It then
+The gate runs the security regressions, then all fifteen shared vector sets (342 cases). It then
 checks the case counts and the vectors digest against `Spec/vector_manifest.json`.
 
 ## Choices the specification leaves open
 
 * A key-confirmation failure inside the connect flow is `tag_mismatch`. On the one-scan receipt leg
   it is `key_confirmation_mismatch`.
-* An X-Wing ciphertext whose X25519 part gives an all-zero shared secret is `decapsulation_failed`.
-  BouncyCastle refuses it rather than deriving a secret.
+* X-Wing input checks are explicit in `Pq.kt`, whatever BouncyCastle does (PROTOCOL.md §3.6, §8.9):
+  a ciphertext whose X25519 part is one of the seven low-order u-coordinates is refused before
+  decapsulating (`decapsulation_failed`; BouncyCastle 1.85 would raise for it too), and every X-Wing
+  public key passes the FIPS 203 modulus check (`invalid_kem_public_key`; BouncyCastle 1.85's
+  `XWingPublicKeyParameters` would throw "Modulus check failed").
 * A proposal title refused for its text is `invalid_title`. A `sent_at` naming a day that does not
   exist is `invalid_timestamp`. Both are advisory reasons, and the verdict is the same.
 

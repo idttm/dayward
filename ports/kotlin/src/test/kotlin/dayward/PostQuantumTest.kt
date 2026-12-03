@@ -112,6 +112,51 @@ class PostQuantumTest {
     }
 
     @Test
+    fun everyLowOrderXWingCiphertextPartIsRefusedExplicitly() {
+        // PROTOCOL.md §8.9: the seven low-order u-coordinates, each also with the top bit set.
+        val bob = identity(0x20)
+        val ct = XWing.encapsulate(bob.kemPublicKey).ciphertext
+        val points = listOf(
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        )
+        for (point in points) for (high in listOf(0, 0x80)) {
+            val bad = ct.copyOf()
+            fromHex(point).copyInto(bad, XWING_CIPHERTEXT_BYTES - 32)
+            bad[XWING_CIPHERTEXT_BYTES - 1] = (bad[XWING_CIPHERTEXT_BYTES - 1].toInt() or high).toByte()
+            assertTrue(xwingCiphertextHasLowOrderX25519Part(bad), point)
+            expectCode("decapsulation_failed") { bob.decapsulate(bad) }
+        }
+        assertFalse(xwingCiphertextHasLowOrderX25519Part(ct))
+    }
+
+    @Test
+    fun xwingPublicKeyModulusCheckIsExplicit() {
+        // PROTOCOL.md §3.6: every 12-bit coefficient of the first 1152 bytes is below q = 3329.
+        val good = identity(0x20).kemPublicKey
+        checkXWingPublicKey(good)
+        fun withFirstCoefficients(d0: Int, d1: Int) = good.copyOf().also {
+            it[0] = (d0 and 0xff).toByte()
+            it[1] = ((d0 shr 8) or ((d1 and 0x0f) shl 4)).toByte()
+            it[2] = (d1 shr 4).toByte()
+        }
+        checkXWingPublicKey(withFirstCoefficients(3328, 0))
+        checkXWingPublicKey(withFirstCoefficients(0, 3328))
+        for ((d0, d1) in listOf(3329 to 0, 0 to 3329, 4095 to 0, 0 to 4095)) {
+            expectCode("invalid_kem_public_key") { checkXWingPublicKey(withFirstCoefficients(d0, d1)) }
+            expectCode("invalid_kem_public_key") { XWing.encapsulate(withFirstCoefficients(d0, d1)) }
+        }
+        // The last coefficient of t is checked; rho and the X25519 key after byte 1152 are not.
+        expectCode("invalid_kem_public_key") { checkXWingPublicKey(good.copyOf().also { it[1151] = 0xff.toByte(); it[1150] = (it[1150].toInt() or 0xf0).toByte() }) }
+        checkXWingPublicKey(good.copyOf().also { for (i in 1152 until XWING_PUBLIC_KEY_BYTES) it[i] = 0xff.toByte() })
+    }
+
+    @Test
     fun keyConfirmationKeySourcesAreNotInterchangeable() {
         val slots = RoleSlots(alice.did, alice.agreementPublicKey, mallory.did, mallory.agreementPublicKey)
         val hash = "ab".repeat(32)

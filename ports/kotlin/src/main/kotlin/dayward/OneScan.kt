@@ -26,7 +26,7 @@ fun oneScanMessage(kind: OneScanKind, input: JsonValue): JsonObject {
     val party = when(kind) { OneScanKind.INVITE -> "initiator"; OneScanKind.DEPOSIT -> "responder"; else -> null }
     if (party != null) {
         val name = requireString(o, "${party}_display_name")
-        checkedText(name, 256, true, "invalid_display_name")
+        checkedDisplayName(name)
         out["${party}_display_name"] = JsonString(name)
         val did = requireString(o, "${party}_did")
         if (!isValidDidKey(did)) throw DaywardError("invalid_sender_did")
@@ -53,7 +53,7 @@ fun oneScanMessage(kind: OneScanKind, input: JsonValue): JsonObject {
         out[field] = JsonString(hash)
         out["key_confirmation"] = b64Bytes(o, "key_confirmation", 32, "invalid_key_confirmation")
         if (kind == OneScanKind.DEPOSIT) {
-            out["responder_kem_public_key"] = b64Bytes(o, "responder_kem_public_key", XWING_PUBLIC_KEY_BYTES, "invalid_kem_public_key")
+            out["responder_kem_public_key"] = b64Bytes(o, "responder_kem_public_key", XWING_PUBLIC_KEY_BYTES, "invalid_kem_public_key") { checkXWingPublicKey(it) }
             out["responder_pq_signing_public_key"] = b64Bytes(o, "responder_pq_signing_public_key", MLDSA65_PUBLIC_KEY_BYTES, "invalid_pq_signing_key")
         }
         if (kind == OneScanKind.CONFIRM) {
@@ -145,10 +145,11 @@ class OneScanFirstContact(senderAgreementPublicKey: ByteArray, senderPqSigningPu
         val senderDid = claimedSenderDid()
         val (sealed, plaintext) = openSignedBootstrapEnvelope(envelope, CompositeVerifyingKey.fromDid(senderDid, pqKey), shower.agreementPrivateKey, key, mailboxId, shower.did)
         val deposit = decodeOneScan(OneScanKind.DEPOSIT, plaintext)
-        if (requireString(deposit, "responder_did") != sealed.senderDid) throw DaywardError("sender_binding_mismatch", "responder_did is not the envelope's sender")
+        // TRANSPORT.md §13.10.3 step 4, in this order: the signed agreement key, the signer, the ML-DSA-65 key.
         if (!fromBase64Std(requireString(deposit, "responder_agreement_public_key")).contentEquals(key)) {
-            throw DaywardError("sender_binding_mismatch", "the deposit's agreement key differs from the wrapper's")
+            throw DaywardError("sender_agreement_key_mismatch", "the deposit's agreement key differs from the wrapper's")
         }
+        if (requireString(deposit, "responder_did") != sealed.senderDid) throw DaywardError("responder_did_mismatch", "responder_did is not the envelope's sender")
         if (!fromBase64Std(requireString(deposit, "responder_pq_signing_public_key")).contentEquals(pqKey)) {
             throw DaywardError("pinned_pq_signing_key_mismatch", "the deposit's ML-DSA-65 key differs from the wrapper's")
         }
@@ -166,9 +167,15 @@ class OneScanFirstContact(senderAgreementPublicKey: ByteArray, senderPqSigningPu
         return openPinned(scanner, mailboxId, requireString(invite, "initiator_did"), fromBase64Std(requireString(invite, "initiator_agreement_public_key")), pqKey)
     }
 
-    /** Any later message from a peer whose ML-DSA-65 key is already pinned (`pinned_pq_signing_key_mismatch`). */
+    /**
+     * Any later message from a peer whose ML-DSA-65 key is already pinned (`pinned_pq_signing_key_mismatch`).
+     * The wrapper's unsigned agreement key is cross-checked against the QR's or the pinned key BEFORE
+     * the signature is verified, never ignored (`sender_agreement_key_mismatch`, TRANSPORT.md §13.10.3);
+     * the envelope is then opened with [senderAgreementPublicKey], not the wrapper's copy.
+     */
     fun openPinned(recipient: PairIdentity, mailboxId: String, senderDid: String, senderAgreementPublicKey: ByteArray, pinnedPqSigningPublicKey: ByteArray): ByteArray {
         if (!pqKey.contentEquals(pinnedPqSigningPublicKey)) throw DaywardError("pinned_pq_signing_key_mismatch", "a different ML-DSA-65 key is a different peer")
+        if (!key.contentEquals(senderAgreementPublicKey)) throw DaywardError("sender_agreement_key_mismatch", "the wrapper's agreement key is not the expected one")
         val (_, plaintext) = openSignedBootstrapEnvelope(envelope, CompositeVerifyingKey.fromDid(senderDid, pinnedPqSigningPublicKey), recipient.agreementPrivateKey, senderAgreementPublicKey, mailboxId, recipient.did)
         return plaintext
     }
@@ -222,7 +229,7 @@ object OneScanFlow {
             "expires_at" to expiresAt.toISOString(),
             "initiator_agreement_public_key" to toBase64Std(shower.agreementPublicKey),
             "initiator_did" to shower.did,
-            "initiator_display_name" to displayName,
+            "initiator_display_name" to truncatedDisplayName(displayName),
             "initiator_pq_signing_key_commitment" to toBase64Std(shower.pqSigningKeyCommitment),
             "session_id" to sessionId))
         return OneScanSession(invite, canonicalBytes(invite))
@@ -245,7 +252,7 @@ object OneScanFlow {
             "qr_payload_hash" to session.qrPayloadHash,
             "responder_agreement_public_key" to toBase64Std(scanner.agreementPublicKey),
             "responder_did" to scanner.did,
-            "responder_display_name" to displayName,
+            "responder_display_name" to truncatedDisplayName(displayName),
             "responder_kem_public_key" to toBase64Std(scanner.kemPublicKey),
             "responder_pq_signing_public_key" to toBase64Std(scanner.pqSigningPublicKey),
             "session_id" to session.sessionId))

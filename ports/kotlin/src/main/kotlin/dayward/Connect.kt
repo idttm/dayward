@@ -51,7 +51,7 @@ class ConnectRequest(
     val initiatorPqSigningKeyCommitment = initiatorPqSigningKeyCommitment.copyOf()
 
     init {
-        checkedText(displayName, 256, true, "invalid_display_name")
+        checkedDisplayName(displayName)
         if (!isValidDidKey(signingDid)) throw DaywardError("invalid_sender_did")
         if (this.agreementPublicKey.size != 32 || !isCanonicalX25519(this.agreementPublicKey)) throw DaywardError("invalid_agreement_key")
         checkedText(sessionId, 256, true, "invalid_session_id")
@@ -71,7 +71,7 @@ class ConnectRequest(
     companion object {
         fun fromWire(o: JsonObject): ConnectRequest {
             val displayName = requireString(o, "display_name")
-            checkedText(displayName, 256, true, "invalid_display_name")
+            checkedDisplayName(displayName)
             val signingDid = decodeSigningDid(o)
             val agreement = decodeAgreementKey(o, "agreement_public_key")
             val sentAt = Instant.parse(requireString(o, "sent_at"))
@@ -104,7 +104,7 @@ class ConnectAccept(
     val pqCarrierHash = pqCarrierHash.copyOf()
 
     init {
-        checkedText(displayName, 256, true, "invalid_display_name")
+        checkedDisplayName(displayName)
         if (!isValidDidKey(signingDid)) throw DaywardError("invalid_sender_did")
         if (this.agreementPublicKey.size != 32 || !isCanonicalX25519(this.agreementPublicKey)) throw DaywardError("invalid_agreement_key")
         checkedText(sessionId, 256, true, "invalid_session_id")
@@ -133,7 +133,7 @@ class ConnectAccept(
     companion object {
         fun fromWire(o: JsonObject): ConnectAccept {
             val displayName = requireString(o, "display_name")
-            checkedText(displayName, 256, true, "invalid_display_name")
+            checkedDisplayName(displayName)
             val signingDid = decodeSigningDid(o)
             val agreement = decodeAgreementKey(o, "agreement_public_key")
             val sentAt = Instant.parse(requireString(o, "sent_at"))
@@ -220,7 +220,7 @@ class ConnectAcceptCarrier(
         checkedLowercaseSha256Hex(requestHash, "invalid_request_hash")
         requireLength(this.pqCarrierCapability, PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability")
         requireLength(this.pqSigningPublicKey, MLDSA65_PUBLIC_KEY_BYTES, "invalid_pq_signing_key")
-        requireLength(this.kemPublicKey, XWING_PUBLIC_KEY_BYTES, "invalid_kem_public_key")
+        checkXWingPublicKey(this.kemPublicKey)
     }
 
     fun toWire(): JsonObject = jsonObjectOf(
@@ -244,7 +244,7 @@ class ConnectAcceptCarrier(
                 sessionId, signingDid, requestHash,
                 b64Field(o, "pq_carrier_capability", PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability"),
                 b64Field(o, "pq_signing_public_key", MLDSA65_PUBLIC_KEY_BYTES, "invalid_pq_signing_key"),
-                b64Field(o, "kem_public_key", XWING_PUBLIC_KEY_BYTES, "invalid_kem_public_key")
+                b64Field(o, "kem_public_key", XWING_PUBLIC_KEY_BYTES, "invalid_kem_public_key").also { checkXWingPublicKey(it) }
             )
         }
         fun fromCanonicalBytes(bytes: ByteArray): ConnectAcceptCarrier = fromWire(asObject(parseJson(bytes)))
@@ -382,19 +382,33 @@ fun verifyConnectRequest(compact: String): ConnectRequest {
 // Proof of possession (PROTOCOL.md §8.3): header first, then an unauthenticated peek at signing_did,
 // then the signature against that DID's key; nothing is returned unless it verifies.
 
-fun verifyConnectRequestPossession(compact: String): ConnectRequest {
+// A connect LINK reports every failure of its leg's JWS — shape, purpose header (another leg's
+// included), signature, signer binding — as `proof_of_possession_failed` (TRANSPORT.md §14.3 step 11,
+// PROTOCOL.md §8.11). A payload that verifies but fails a field check keeps that field's reason, and
+// the keyed `verifyConnect*` functions and the carriers keep the JWS layer's own names.
+private val JWS_LAYER_REASONS = setOf(
+    "wrong_part_count", "unexpected_padding", "malformed_base64", "invalid_header",
+    "invalid_signature_length", "signature_verification_failed"
+)
+
+private inline fun <T> possession(block: () -> T): T = try { block() } catch (e: DaywardError) {
+    if (e.code in JWS_LAYER_REASONS) throw DaywardError("proof_of_possession_failed", e.message)
+    throw e
+}
+
+fun verifyConnectRequestPossession(compact: String): ConnectRequest = possession {
     val claimed = peekConnectRequest(compact)
-    return verifyConnectRequest(compact, decodeDidKey(claimed.signingDid))
+    verifyConnectRequest(compact, decodeDidKey(claimed.signingDid))
 }
 
-fun verifyConnectAcceptPossession(compact: String): ConnectAccept {
+fun verifyConnectAcceptPossession(compact: String): ConnectAccept = possession {
     val claimed = ConnectAccept.fromWire(asObject(parseJson(peekPayload(compact, JwsPurpose.CONNECT_ACCEPT))))
-    return verifyConnectAccept(compact, decodeDidKey(claimed.signingDid))
+    verifyConnectAccept(compact, decodeDidKey(claimed.signingDid))
 }
 
-fun verifyConnectAckPossession(compact: String): ConnectAck {
+fun verifyConnectAckPossession(compact: String): ConnectAck = possession {
     val claimed = ConnectAck.fromWire(asObject(parseJson(peekPayload(compact, JwsPurpose.CONNECT_ACK))))
-    return verifyConnectAck(compact, decodeDidKey(claimed.signingDid))
+    verifyConnectAck(compact, decodeDidKey(claimed.signingDid))
 }
 
 /** Decodes a connect request without authenticating it, for display or routing only. */
