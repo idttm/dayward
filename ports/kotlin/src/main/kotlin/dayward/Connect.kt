@@ -3,181 +3,301 @@ package dayward
 import dayward.internal.*
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 
-data class ConnectRequest(
+// The connect handshake's messages, PROTOCOL.md §8.2 (link legs) and §8.10.1 (PQ carriers).
+
+internal fun b64Field(o: JsonObject, key: String, size: Int, reason: String): ByteArray {
+    val text = requireString(o, key)
+    val bytes = try { fromBase64Std(text) } catch (e: DaywardError) { throw DaywardError("malformed_payload", "$key is not base64") }
+    if (bytes.size != size) throw DaywardError(reason, "$key must be $size bytes")
+    return bytes
+}
+
+internal fun requireKeyConfirmation(o: JsonObject): ByteArray {
+    // Required, never optional (§8.2): an absent tag is a decode failure, not a skip.
+    val kc = o.map["key_confirmation"] ?: throw DaywardError("malformed_payload", "missing key_confirmation")
+    if (kc !is JsonString) throw DaywardError("malformed_payload", "key_confirmation must be a string")
+    val bytes = try { fromBase64Std(kc.value) } catch (e: DaywardError) { throw DaywardError("malformed_payload") }
+    if (bytes.size != 32) throw DaywardError("malformed_payload", "key_confirmation must be 32 bytes")
+    return bytes
+}
+
+internal fun requireLength(bytes: ByteArray, size: Int, reason: String) {
+    if (bytes.size != size) throw DaywardError(reason, "expected $size bytes")
+}
+
+private fun decodeAgreementKey(o: JsonObject, key: String): ByteArray {
+    val text = requireString(o, key)
+    val bytes = try { fromBase64Std(text) } catch (e: DaywardError) { throw DaywardError("malformed_payload", e.message) }
+    if (bytes.size != 32 || !isCanonicalX25519(bytes)) throw DaywardError("malformed_payload", "invalid agreement key")
+    return bytes
+}
+
+private fun decodeSigningDid(o: JsonObject): String {
+    val did = requireString(o, "signing_did")
+    if (!isValidDidKey(did)) throw DaywardError("malformed_payload", "invalid signing_did")
+    return did
+}
+
+/** Leg 1. Carries the initiator's ML-DSA-65 key commitment, never the key (§3.6). */
+class ConnectRequest(
     val displayName: String,
     val signingDid: String,
-    val agreementPublicKey: ByteArray,
+    agreementPublicKey: ByteArray,
     val sentAt: Instant,
-    val sessionId: String
+    val sessionId: String,
+    initiatorPqSigningKeyCommitment: ByteArray
 ) {
+    val agreementPublicKey = agreementPublicKey.copyOf()
+    val initiatorPqSigningKeyCommitment = initiatorPqSigningKeyCommitment.copyOf()
+
     init {
         checkedText(displayName, 256, true, "invalid_display_name")
         if (!isValidDidKey(signingDid)) throw DaywardError("invalid_sender_did")
-        if (agreementPublicKey.size != 32 || !isCanonicalX25519(agreementPublicKey)) throw DaywardError("invalid_agreement_key")
+        if (this.agreementPublicKey.size != 32 || !isCanonicalX25519(this.agreementPublicKey)) throw DaywardError("invalid_agreement_key")
         checkedText(sessionId, 256, true, "invalid_session_id")
+        requireLength(this.initiatorPqSigningKeyCommitment, PQ_SIGNING_KEY_COMMITMENT_BYTES, "invalid_pq_signing_key_commitment")
     }
-    fun toWire(): JsonObject {
-        val m = mutableMapOf<String, JsonValue>()
-        m["agreement_public_key"] = JsonString(toBase64Std(agreementPublicKey))
-        m["display_name"] = JsonString(displayName)
-        m["sent_at"] = JsonString(sentAt.toISOString())
-        m["session_id"] = JsonString(sessionId)
-        m["signing_did"] = JsonString(signingDid)
-        return JsonObject(m)
-    }
+
+    fun toWire(): JsonObject = jsonObjectOf(
+        "agreement_public_key" to toBase64Std(agreementPublicKey),
+        "display_name" to displayName,
+        "initiator_pq_signing_key_commitment" to toBase64Std(initiatorPqSigningKeyCommitment),
+        "sent_at" to sentAt.toISOString(),
+        "session_id" to sessionId,
+        "signing_did" to signingDid
+    )
     fun toCanonicalBytes(): ByteArray = canonicalBytes(toWire())
+
     companion object {
         fun fromWire(o: JsonObject): ConnectRequest {
             val displayName = requireString(o, "display_name")
             checkedText(displayName, 256, true, "invalid_display_name")
-            val signingDid = requireString(o, "signing_did")
-            if (!isValidDidKey(signingDid)) throw DaywardError("malformed_payload", "invalid signing_did")
-            val agStr = requireString(o, "agreement_public_key")
-            val agBytes = try { fromBase64Std(agStr) } catch (e: DaywardError) { throw DaywardError("malformed_payload", e.message) }
-            if (agBytes.size != 32 || !isCanonicalX25519(agBytes)) throw DaywardError("malformed_payload", "invalid agreement key")
+            val signingDid = decodeSigningDid(o)
+            val agreement = decodeAgreementKey(o, "agreement_public_key")
             val sentAt = Instant.parse(requireString(o, "sent_at"))
             val sessionId = requireString(o, "session_id")
             checkedText(sessionId, 256, true, "invalid_session_id")
-            return ConnectRequest(displayName, signingDid, agBytes, sentAt, sessionId)
+            val commitment = b64Field(o, "initiator_pq_signing_key_commitment", PQ_SIGNING_KEY_COMMITMENT_BYTES, "invalid_pq_signing_key_commitment")
+            return ConnectRequest(displayName, signingDid, agreement, sentAt, sessionId, commitment)
         }
         fun fromWireGeneric(v: JsonValue): ConnectRequest = fromWire(asObject(v))
         fun fromCanonicalBytes(bytes: ByteArray): ConnectRequest = fromWire(asObject(parseJson(bytes)))
         fun fromJsonString(s: String): ConnectRequest = fromWire(asObject(parseJson(s)))
     }
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is ConnectRequest) return false
-        return displayName == other.displayName && signingDid == other.signingDid && agreementPublicKey.contentEquals(other.agreementPublicKey) && sentAt == other.sentAt && sessionId == other.sessionId
-    }
-    override fun hashCode(): Int {
-        var r = displayName.hashCode()
-        r = 31*r + signingDid.hashCode()
-        r = 31*r + agreementPublicKey.contentHashCode()
-        r = 31*r + sentAt.hashCode()
-        r = 31*r + sessionId.hashCode()
-        return r
-    }
 }
 
-data class ConnectAccept(
+/** Leg 2. Its key confirmation is X25519-keyed (rdv-kc-v1); its PQ material rides the leg-2 carrier. */
+class ConnectAccept(
     val displayName: String,
     val signingDid: String,
-    val agreementPublicKey: ByteArray,
+    agreementPublicKey: ByteArray,
     val sentAt: Instant,
     val sessionId: String,
     val requestHash: String,
-    val keyConfirmation: ByteArray
+    keyConfirmation: ByteArray,
+    pqCarrierCapability: ByteArray,
+    pqCarrierHash: ByteArray
 ) {
+    val agreementPublicKey = agreementPublicKey.copyOf()
+    val keyConfirmation = keyConfirmation.copyOf()
+    val pqCarrierCapability = pqCarrierCapability.copyOf()
+    val pqCarrierHash = pqCarrierHash.copyOf()
+
     init {
         checkedText(displayName, 256, true, "invalid_display_name")
         if (!isValidDidKey(signingDid)) throw DaywardError("invalid_sender_did")
-        if (agreementPublicKey.size != 32 || !isCanonicalX25519(agreementPublicKey)) throw DaywardError("invalid_agreement_key")
+        if (this.agreementPublicKey.size != 32 || !isCanonicalX25519(this.agreementPublicKey)) throw DaywardError("invalid_agreement_key")
         checkedText(sessionId, 256, true, "invalid_session_id")
         checkedLowercaseSha256Hex(requestHash, "invalid_request_hash")
-        if (keyConfirmation.size != 32) throw DaywardError("invalid_key_confirmation")
+        requireLength(this.keyConfirmation, 32, "invalid_key_confirmation")
+        requireLength(this.pqCarrierCapability, PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability")
+        requireLength(this.pqCarrierHash, 32, "invalid_pq_carrier_hash")
     }
-    fun toWire(): JsonObject {
-        val m = mutableMapOf<String, JsonValue>()
-        m["agreement_public_key"] = JsonString(toBase64Std(agreementPublicKey))
-        m["display_name"] = JsonString(displayName)
-        m["key_confirmation"] = JsonString(toBase64Std(keyConfirmation))
-        m["request_hash"] = JsonString(requestHash)
-        m["sent_at"] = JsonString(sentAt.toISOString())
-        m["session_id"] = JsonString(sessionId)
-        m["signing_did"] = JsonString(signingDid)
-        return JsonObject(m)
-    }
+
+    /** The relay mailbox of this leg's carrier (TRANSPORT §13.12). */
+    val pqCarrierMailboxAddress: String get() = pqCarrierMailbox(pqCarrierCapability)
+
+    fun toWire(): JsonObject = jsonObjectOf(
+        "agreement_public_key" to toBase64Std(agreementPublicKey),
+        "display_name" to displayName,
+        "key_confirmation" to toBase64Std(keyConfirmation),
+        "pq_carrier_capability" to toBase64Std(pqCarrierCapability),
+        "pq_carrier_hash" to toBase64Std(pqCarrierHash),
+        "request_hash" to requestHash,
+        "sent_at" to sentAt.toISOString(),
+        "session_id" to sessionId,
+        "signing_did" to signingDid
+    )
     fun toCanonicalBytes(): ByteArray = canonicalBytes(toWire())
+
     companion object {
         fun fromWire(o: JsonObject): ConnectAccept {
             val displayName = requireString(o, "display_name")
             checkedText(displayName, 256, true, "invalid_display_name")
-            val signingDid = requireString(o, "signing_did")
-            if (!isValidDidKey(signingDid)) throw DaywardError("malformed_payload")
-            val agStr = requireString(o, "agreement_public_key")
-            val agBytes = try { fromBase64Std(agStr) } catch (e: DaywardError) { throw DaywardError("malformed_payload") }
-            if (agBytes.size != 32 || !isCanonicalX25519(agBytes)) throw DaywardError("malformed_payload")
+            val signingDid = decodeSigningDid(o)
+            val agreement = decodeAgreementKey(o, "agreement_public_key")
             val sentAt = Instant.parse(requireString(o, "sent_at"))
             val sessionId = requireString(o, "session_id")
             checkedText(sessionId, 256, true, "invalid_session_id")
             val requestHash = requireString(o, "request_hash")
             checkedLowercaseSha256Hex(requestHash, "invalid_request_hash")
-            val kcStr = o.map["key_confirmation"] ?: throw DaywardError("malformed_payload", "missing key_confirmation")
-            if (kcStr is JsonNull) throw DaywardError("malformed_payload", "key_confirmation required")
-            if (kcStr !is JsonString) throw DaywardError("malformed_payload")
-            val kcBytes = try { fromBase64Std(kcStr.value) } catch (e: DaywardError) { throw DaywardError("malformed_payload") }
-            if (kcBytes.size != 32) throw DaywardError("malformed_payload")
-            return ConnectAccept(displayName, signingDid, agBytes, sentAt, sessionId, requestHash, kcBytes)
+            val kc = requireKeyConfirmation(o)
+            val cap = b64Field(o, "pq_carrier_capability", PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability")
+            val hash = b64Field(o, "pq_carrier_hash", 32, "invalid_pq_carrier_hash")
+            return ConnectAccept(displayName, signingDid, agreement, sentAt, sessionId, requestHash, kc, cap, hash)
         }
         fun fromWireGeneric(v: JsonValue): ConnectAccept = fromWire(asObject(v))
         fun fromCanonicalBytes(bytes: ByteArray): ConnectAccept = fromWire(asObject(parseJson(bytes)))
     }
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is ConnectAccept) return false
-        return displayName==other.displayName && signingDid==other.signingDid && agreementPublicKey.contentEquals(other.agreementPublicKey) && sentAt==other.sentAt && sessionId==other.sessionId && requestHash==other.requestHash && keyConfirmation.contentEquals(other.keyConfirmation)
-    }
-    override fun hashCode(): Int {
-        var r = displayName.hashCode()
-        r = 31*r + signingDid.hashCode()
-        r = 31*r + agreementPublicKey.contentHashCode()
-        r = 31*r + sentAt.hashCode()
-        r = 31*r + sessionId.hashCode()
-        r = 31*r + requestHash.hashCode()
-        r = 31*r + keyConfirmation.contentHashCode()
-        return r
-    }
 }
 
-data class ConnectAck(
+/** Leg 3. Its key confirmation is PairSecret-keyed (dayward/kc/v2). No `sent_at` (§8.7). */
+class ConnectAck(
     val sessionId: String,
     val signingDid: String,
     val acceptHash: String,
-    val keyConfirmation: ByteArray
+    keyConfirmation: ByteArray,
+    pqCarrierCapability: ByteArray,
+    pqCarrierHash: ByteArray
 ) {
+    val keyConfirmation = keyConfirmation.copyOf()
+    val pqCarrierCapability = pqCarrierCapability.copyOf()
+    val pqCarrierHash = pqCarrierHash.copyOf()
+
     init {
         checkedText(sessionId, 256, true, "invalid_session_id")
         if (!isValidDidKey(signingDid)) throw DaywardError("invalid_sender_did")
-        checkedLowercaseSha256Hex(acceptHash, "invalid_request_hash")
-        if (keyConfirmation.size != 32) throw DaywardError("invalid_key_confirmation")
+        checkedLowercaseSha256Hex(acceptHash, "invalid_accept_hash")
+        requireLength(this.keyConfirmation, 32, "invalid_key_confirmation")
+        requireLength(this.pqCarrierCapability, PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability")
+        requireLength(this.pqCarrierHash, 32, "invalid_pq_carrier_hash")
     }
-    fun toWire(): JsonObject {
-        val m = mutableMapOf<String, JsonValue>()
-        m["accept_hash"] = JsonString(acceptHash)
-        m["key_confirmation"] = JsonString(toBase64Std(keyConfirmation))
-        m["session_id"] = JsonString(sessionId)
-        m["signing_did"] = JsonString(signingDid)
-        return JsonObject(m)
-    }
+
+    val pqCarrierMailboxAddress: String get() = pqCarrierMailbox(pqCarrierCapability)
+
+    fun toWire(): JsonObject = jsonObjectOf(
+        "accept_hash" to acceptHash,
+        "key_confirmation" to toBase64Std(keyConfirmation),
+        "pq_carrier_capability" to toBase64Std(pqCarrierCapability),
+        "pq_carrier_hash" to toBase64Std(pqCarrierHash),
+        "session_id" to sessionId,
+        "signing_did" to signingDid
+    )
     fun toCanonicalBytes(): ByteArray = canonicalBytes(toWire())
+
     companion object {
         fun fromWire(o: JsonObject): ConnectAck {
             val sessionId = requireString(o, "session_id")
             checkedText(sessionId, 256, true, "invalid_session_id")
-            val signingDid = requireString(o, "signing_did")
-            if (!isValidDidKey(signingDid)) throw DaywardError("malformed_payload")
+            val signingDid = decodeSigningDid(o)
             val acceptHash = requireString(o, "accept_hash")
-            checkedLowercaseSha256Hex(acceptHash, "invalid_request_hash")
-            val kcStr = o.map["key_confirmation"] ?: throw DaywardError("malformed_payload")
-            if (kcStr is JsonNull) throw DaywardError("malformed_payload")
-            if (kcStr !is JsonString) throw DaywardError("malformed_payload")
-            val kcBytes = try { fromBase64Std(kcStr.value) } catch (e: DaywardError) { throw DaywardError("malformed_payload") }
-            if (kcBytes.size != 32) throw DaywardError("malformed_payload")
-            return ConnectAck(sessionId, signingDid, acceptHash, kcBytes)
+            checkedLowercaseSha256Hex(acceptHash, "invalid_accept_hash")
+            val kc = requireKeyConfirmation(o)
+            val cap = b64Field(o, "pq_carrier_capability", PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability")
+            val hash = b64Field(o, "pq_carrier_hash", 32, "invalid_pq_carrier_hash")
+            return ConnectAck(sessionId, signingDid, acceptHash, kc, cap, hash)
         }
         fun fromCanonicalBytes(bytes: ByteArray): ConnectAck = fromWire(asObject(parseJson(bytes)))
     }
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is ConnectAck) return false
-        return sessionId==other.sessionId && signingDid==other.signingDid && acceptHash==other.acceptHash && keyConfirmation.contentEquals(other.keyConfirmation)
+}
+
+/** The leg-2 PQ carrier: the responder's ML-DSA-65 and X-Wing keys, composite-signed (§8.10.1). */
+class ConnectAcceptCarrier(
+    val sessionId: String,
+    val signingDid: String,
+    val requestHash: String,
+    pqCarrierCapability: ByteArray,
+    pqSigningPublicKey: ByteArray,
+    kemPublicKey: ByteArray
+) {
+    val pqCarrierCapability = pqCarrierCapability.copyOf()
+    val pqSigningPublicKey = pqSigningPublicKey.copyOf()
+    val kemPublicKey = kemPublicKey.copyOf()
+
+    init {
+        checkedText(sessionId, 256, true, "invalid_session_id")
+        if (!isValidDidKey(signingDid)) throw DaywardError("invalid_sender_did")
+        checkedLowercaseSha256Hex(requestHash, "invalid_request_hash")
+        requireLength(this.pqCarrierCapability, PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability")
+        requireLength(this.pqSigningPublicKey, MLDSA65_PUBLIC_KEY_BYTES, "invalid_pq_signing_key")
+        requireLength(this.kemPublicKey, XWING_PUBLIC_KEY_BYTES, "invalid_kem_public_key")
     }
-    override fun hashCode(): Int {
-        var r = sessionId.hashCode()
-        r = 31*r + signingDid.hashCode()
-        r = 31*r + acceptHash.hashCode()
-        r = 31*r + keyConfirmation.contentHashCode()
-        return r
+
+    fun toWire(): JsonObject = jsonObjectOf(
+        "kem_public_key" to toBase64Std(kemPublicKey),
+        "pq_carrier_capability" to toBase64Std(pqCarrierCapability),
+        "pq_signing_public_key" to toBase64Std(pqSigningPublicKey),
+        "request_hash" to requestHash,
+        "session_id" to sessionId,
+        "signing_did" to signingDid
+    )
+    fun toCanonicalBytes(): ByteArray = canonicalBytes(toWire())
+
+    companion object {
+        fun fromWire(o: JsonObject): ConnectAcceptCarrier {
+            val sessionId = requireString(o, "session_id")
+            checkedText(sessionId, 256, true, "invalid_session_id")
+            val signingDid = decodeSigningDid(o)
+            val requestHash = requireString(o, "request_hash")
+            checkedLowercaseSha256Hex(requestHash, "invalid_request_hash")
+            return ConnectAcceptCarrier(
+                sessionId, signingDid, requestHash,
+                b64Field(o, "pq_carrier_capability", PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability"),
+                b64Field(o, "pq_signing_public_key", MLDSA65_PUBLIC_KEY_BYTES, "invalid_pq_signing_key"),
+                b64Field(o, "kem_public_key", XWING_PUBLIC_KEY_BYTES, "invalid_kem_public_key")
+            )
+        }
+        fun fromCanonicalBytes(bytes: ByteArray): ConnectAcceptCarrier = fromWire(asObject(parseJson(bytes)))
+    }
+}
+
+/** The leg-3 PQ carrier: the initiator's ML-DSA-65 key and the X-Wing ciphertext (§8.10.1). */
+class ConnectAckCarrier(
+    val sessionId: String,
+    val signingDid: String,
+    val acceptHash: String,
+    pqCarrierCapability: ByteArray,
+    pqSigningPublicKey: ByteArray,
+    kemCiphertext: ByteArray
+) {
+    val pqCarrierCapability = pqCarrierCapability.copyOf()
+    val pqSigningPublicKey = pqSigningPublicKey.copyOf()
+    val kemCiphertext = kemCiphertext.copyOf()
+
+    init {
+        checkedText(sessionId, 256, true, "invalid_session_id")
+        if (!isValidDidKey(signingDid)) throw DaywardError("invalid_sender_did")
+        checkedLowercaseSha256Hex(acceptHash, "invalid_accept_hash")
+        requireLength(this.pqCarrierCapability, PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability")
+        requireLength(this.pqSigningPublicKey, MLDSA65_PUBLIC_KEY_BYTES, "invalid_pq_signing_key")
+        requireLength(this.kemCiphertext, XWING_CIPHERTEXT_BYTES, "invalid_kem_ciphertext")
+    }
+
+    fun toWire(): JsonObject = jsonObjectOf(
+        "accept_hash" to acceptHash,
+        "kem_ciphertext" to toBase64Std(kemCiphertext),
+        "pq_carrier_capability" to toBase64Std(pqCarrierCapability),
+        "pq_signing_public_key" to toBase64Std(pqSigningPublicKey),
+        "session_id" to sessionId,
+        "signing_did" to signingDid
+    )
+    fun toCanonicalBytes(): ByteArray = canonicalBytes(toWire())
+
+    companion object {
+        fun fromWire(o: JsonObject): ConnectAckCarrier {
+            val sessionId = requireString(o, "session_id")
+            checkedText(sessionId, 256, true, "invalid_session_id")
+            val signingDid = decodeSigningDid(o)
+            val acceptHash = requireString(o, "accept_hash")
+            checkedLowercaseSha256Hex(acceptHash, "invalid_accept_hash")
+            return ConnectAckCarrier(
+                sessionId, signingDid, acceptHash,
+                b64Field(o, "pq_carrier_capability", PQ_CARRIER_CAPABILITY_BYTES, "invalid_pq_carrier_capability"),
+                b64Field(o, "pq_signing_public_key", MLDSA65_PUBLIC_KEY_BYTES, "invalid_pq_signing_key"),
+                b64Field(o, "kem_ciphertext", XWING_CIPHERTEXT_BYTES, "invalid_kem_ciphertext")
+            )
+        }
+        fun fromCanonicalBytes(bytes: ByteArray): ConnectAckCarrier = fromWire(asObject(parseJson(bytes)))
     }
 }
 
@@ -191,31 +311,40 @@ private fun requireOwnDid(signingDid: String, privateKey: ByteArray) {
     }
 }
 
-/** Signs leg 1. The result's canonical bytes, `{"jws":...}`, are the link payload. */
+/** Signs leg 1 (EdDSA). The compact JWS is the link fragment after `j=`. */
 fun signConnectRequest(req: ConnectRequest, privateKey: ByteArray): SignedEnvelope {
     requireOwnDid(req.signingDid, privateKey)
     return SignedEnvelope(signCompact(req.toCanonicalBytes(), JwsPurpose.CONNECT_REQUEST, privateKey))
 }
 
-/** Signs leg 2. */
+/** Signs leg 2 (EdDSA). */
 fun signConnectAccept(accept: ConnectAccept, privateKey: ByteArray): SignedEnvelope {
     requireOwnDid(accept.signingDid, privateKey)
     return SignedEnvelope(signCompact(accept.toCanonicalBytes(), JwsPurpose.CONNECT_ACCEPT, privateKey))
 }
 
-/** Signs leg 3. */
+/** Signs leg 3 (EdDSA). */
 fun signConnectAck(ack: ConnectAck, privateKey: ByteArray): SignedEnvelope {
     requireOwnDid(ack.signingDid, privateKey)
     return SignedEnvelope(signCompact(ack.toCanonicalBytes(), JwsPurpose.CONNECT_ACK, privateKey))
 }
 
+/** Composite-signs the leg-2 carrier; returns its compact JWS (the carrier bytes are its UTF-8). */
+fun signConnectAcceptCarrier(carrier: ConnectAcceptCarrier, key: CompositeSigningKey): String {
+    if (carrier.signingDid != key.did) throw DaywardError("sender_binding_mismatch", "signing_did must be the signer's DID")
+    if (!carrier.pqSigningPublicKey.contentEquals(key.mldsaPublicKey)) throw DaywardError("sender_binding_mismatch", "pq_signing_public_key must be the signer's key")
+    return signCompact(carrier.toCanonicalBytes(), JwsPurpose.CONNECT_ACCEPT_CARRIER, key)
+}
+
+/** Composite-signs the leg-3 carrier. */
+fun signConnectAckCarrier(carrier: ConnectAckCarrier, key: CompositeSigningKey): String {
+    if (carrier.signingDid != key.did) throw DaywardError("sender_binding_mismatch", "signing_did must be the signer's DID")
+    if (!carrier.pqSigningPublicKey.contentEquals(key.mldsaPublicKey)) throw DaywardError("sender_binding_mismatch", "pq_signing_public_key must be the signer's key")
+    return signCompact(carrier.toCanonicalBytes(), JwsPurpose.CONNECT_ACK_CARRIER, key)
+}
+
 // Verification against a key the caller already holds.
 
-/**
- * Verifies a connect request and decodes it only after the signature checks.
- * A verification key is mandatory: a helper named `verify...` must never
- * return attacker-controlled identity material from an unauthenticated peek.
- */
 fun verifyConnectRequest(compact: String, publicKey: ByteArray): ConnectRequest {
     val payload = verifyCompact(compact, JwsPurpose.CONNECT_REQUEST, publicKey)
     val request = ConnectRequest.fromWire(asObject(parseJson(payload)))
@@ -223,7 +352,6 @@ fun verifyConnectRequest(compact: String, publicKey: ByteArray): ConnectRequest 
     return request
 }
 
-/** [verifyConnectRequest] for leg 2. */
 fun verifyConnectAccept(compact: String, publicKey: ByteArray): ConnectAccept {
     val payload = verifyCompact(compact, JwsPurpose.CONNECT_ACCEPT, publicKey)
     val accept = ConnectAccept.fromWire(asObject(parseJson(payload)))
@@ -231,10 +359,6 @@ fun verifyConnectAccept(compact: String, publicKey: ByteArray): ConnectAccept {
     return accept
 }
 
-/**
- * [verifyConnectRequest] for leg 3. The key comes from the peer DID recorded for this session at
- * leg 1 (PROTOCOL.md §8.6), never from the ack itself, so there is no proof-of-possession form.
- */
 fun verifyConnectAck(compact: String, publicKey: ByteArray): ConnectAck {
     val payload = verifyCompact(compact, JwsPurpose.CONNECT_ACK, publicKey)
     val ack = ConnectAck.fromWire(asObject(parseJson(payload)))
@@ -255,22 +379,22 @@ fun verifyConnectRequest(compact: String): ConnectRequest {
     throw DaywardError("verification_key_required", "verifyConnectRequest requires the expected public key")
 }
 
-// Proof of possession (PROTOCOL.md §8.3), for first contact. The verifying key is the signing_did
-// inside the payload, so the payload is read before it is verified; the header is checked first and
-// nothing is returned unless the signature verifies. It proves that the sender holds the key of the
-// DID it advertises. It does not prove whose DID that is, nor that the sender holds the private
-// half of the X25519 key: key confirmation (§8.5) does the latter.
+// Proof of possession (PROTOCOL.md §8.3): header first, then an unauthenticated peek at signing_did,
+// then the signature against that DID's key; nothing is returned unless it verifies.
 
-/** Verifies leg 1 against the DID it advertises. */
 fun verifyConnectRequestPossession(compact: String): ConnectRequest {
     val claimed = peekConnectRequest(compact)
     return verifyConnectRequest(compact, decodeDidKey(claimed.signingDid))
 }
 
-/** Verifies leg 2 against the DID it advertises. */
 fun verifyConnectAcceptPossession(compact: String): ConnectAccept {
     val claimed = ConnectAccept.fromWire(asObject(parseJson(peekPayload(compact, JwsPurpose.CONNECT_ACCEPT))))
     return verifyConnectAccept(compact, decodeDidKey(claimed.signingDid))
+}
+
+fun verifyConnectAckPossession(compact: String): ConnectAck {
+    val claimed = ConnectAck.fromWire(asObject(parseJson(peekPayload(compact, JwsPurpose.CONNECT_ACK))))
+    return verifyConnectAck(compact, decodeDidKey(claimed.signingDid))
 }
 
 /** Decodes a connect request without authenticating it, for display or routing only. */
