@@ -1,8 +1,11 @@
-// Package dayward implements the verifiable core of the Dayward
-// protocol, version 0.1: did:key identity, pairId and mailbox address
-// derivation, the compact JWS profile with its five pinned purposes, the
-// canonical wire encoding, the sealed envelope, the rdv-kc-v1 key confirmation,
-// the one-scan pairing messages, and the human-carried link grammar.
+// Package dayward implements the verifiable core of the Dayward protocol,
+// wire 0.2 (Dayward 0.7, port version 0.7.0): did:key identity, the hybrid
+// post-quantum layer (composite ML-DSA-65 + Ed25519 signatures, X-Wing and the
+// PairSecret), pairId and mailbox address derivation, the compact JWS profile
+// with its seven pinned purposes, the canonical wire encoding, the sealed
+// envelope, key confirmation, the connect flow with its PQ carriers, the
+// one-scan pairing messages with the QR commitment, and the human-carried link
+// grammar. Dayward 0.6 (wire 0.1) input is refused, never served.
 //
 // The package is transport-agnostic and application-agnostic. It holds no
 // state, touches no clock unless you hand it one, and performs no I/O. The
