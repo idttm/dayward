@@ -50,7 +50,7 @@ export const skip = (note: string): Outcome => ({ kind: 'skip', note });
 /** A handler runs one case of one set. Throwing is a failure, never a crash. */
 export type CaseHandler = (c: VectorCase, set: VectorSet) => Outcome;
 
-export const REQUIRED_SETS = ['did_key','pair_id','jws','wire_encoding','envelope','key_confirmation','links','relay_http','one_scan','one_scan_receipt','timestamps','mailbox_address'];
+export const REQUIRED_SETS = ['did_key','pair_id','jws','wire_encoding','envelope','key_confirmation','links','relay_http','one_scan','one_scan_receipt','timestamps','mailbox_address','pair_secret','pq_carrier','pq_keys'];
 export let vectorsSha256 = '';
 /** Differences from Spec/vector_manifest.json found by the last `loadSets`; empty when pinned. */
 export let manifestErrors: string[] = [];

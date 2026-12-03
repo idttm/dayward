@@ -17,6 +17,9 @@ import { links } from './sets/links.ts';
 import { relayHttp } from './sets/relay-http.ts';
 import { timestamps } from './sets/timestamps.ts';
 import { mailboxAddress } from './sets/mailbox-address.ts';
+import { pairSecret } from './sets/pair-secret.ts';
+import { pqCarrier } from './sets/pq-carrier.ts';
+import { pqKeys } from './sets/pq-keys.ts';
 
 const HANDLERS: Readonly<Record<string, CaseHandler>> = {
   one_scan: oneScan,
@@ -32,6 +35,9 @@ const HANDLERS: Readonly<Record<string, CaseHandler>> = {
   key_confirmation: keyConfirmation,
   links,
   relay_http: relayHttp,
+  pair_secret: pairSecret,
+  pq_carrier: pqCarrier,
+  pq_keys: pqKeys,
 };
 
 const results: SetResult[] = [];
