@@ -42,8 +42,8 @@ the post-quantum half holds ([SECURITY §15.7](Spec/SECURITY.md)). Wire protocol
   before anything else. Both carriers' capability and hash are bound into a fourteen-field connect
   transcript (label `dayward/pair-secret-transcript/connect/v2`). **Connect links now carry the compact
   JWS directly: `https://<host>/<prefix>/<session>#j=<compact JWS>`** (no `{"jws":…}` wrapper, no second
-  base64); `/i/` keeps `#p=`. Measured: 674 / 918 / 747 bytes (names "Alice"/"Bob"), 1 010 / 1 260 / 747
-  with 256-character names; carriers about 10.6 KB. A missing carrier is its own error
+  base64); `/i/` keeps `#p=`. Measured: about 675 / 920 / 750 bytes (names "Alice"/"Bob"; a few bytes vary
+  with the keys), about 1 010 / 1 260 / 750 with 256-byte names; carriers about 10.6 KB. A missing carrier is its own error
   (`carrier_missing`); an ack link older than the relay's 30-day retention reports it. No relay change
   ([PROTOCOL §8.10](Spec/PROTOCOL.md), [TRANSPORT §13.12](Spec/TRANSPORT.md)).
 - **New wire fields.** `connect_request`: `initiator_pq_signing_key_commitment` (SHA-256 of the
@@ -104,6 +104,48 @@ the post-quantum half holds ([SECURITY §15.7](Spec/SECURITY.md)). Wire protocol
     `ConnectError.invalidPQCarrierCapability`, `.invalidPQCarrierHash`.
   - The app's link builder and parser change to `#j=<compact JWS>` for the three connect prefixes.
 
+### Spec pass (2026-12-03): the spec is the single source of every refusal reason
+
+- **`display_name` is at most 256 UTF-8 BYTES** (was 256 Unicode scalars), in every message that carries
+  one. Receivers refuse a longer one as `invalid_display_name`; senders truncate at an extended grapheme
+  cluster boundary (`ConnectDisplayName.truncated`, applied by `ConnectFlow.makeRequest`/`makeAccept`)
+  ([PROTOCOL §8.2](Spec/PROTOCOL.md)).
+- **A `#p=` fragment on a connect path is `legacy_protocol`** (was `invalid_link`): every 0.6 connect link
+  has it, so the person learns the other phone needs an update ([TRANSPORT §14.2](Spec/TRANSPORT.md)).
+- **Connect links: a sender MUST NOT build one over 1536 UTF-8 bytes (`link_too_long`); a receiver SHOULD
+  refuse one** ([TRANSPORT §14.4](Spec/TRANSPORT.md)). Link sizes are now given as "about" with the
+  bound; only a name dense in `"`, `\` and `/` can reach the cap.
+- **X-Wing inputs are checked by the protocol, not left to the library:** an X-Wing public key whose
+  ML-KEM part fails the FIPS 203 modulus check is `invalid_kem_public_key`, and a ciphertext whose
+  X25519 part is one of the seven low-order points is `decapsulation_failed`
+  ([PROTOCOL §3.6, §8.9](Spec/PROTOCOL.md); `XWingInputChecks` in the reference).
+- **One table of refusal reasons** for both pairing flows and the connect-link grammar
+  ([PROTOCOL §8.11](Spec/PROTOCOL.md)): among others `peer_mismatch` (now also self-connect, which the
+  reference's `ConnectFlow` checks), `session_mismatch`, `request_hash_mismatch`, `accept_hash_mismatch`,
+  `degenerate_pair_secret`, `pinned_pq_signing_key_mismatch`, `sender_agreement_key_mismatch`,
+  `responder_did_mismatch`, `qr_payload_hash_mismatch`, `deposit_hash_mismatch`, `expired`,
+  `sent_in_future`, `link_too_long`. Key confirmation keeps two names: `key_confirmation_mismatch` for
+  the one-scan receipt, `tag_mismatch` everywhere else, connect flow included. A connect LINK parser
+  reports every JWS failure as `proof_of_possession_failed`; carriers pass JWS errors through. The
+  parse order of a connect link is normative ([TRANSPORT §14.3](Spec/TRANSPORT.md)).
+- **Clarified:** the one-scan scanner cross-checks the wrapper's `sender_agreement_public_key` against
+  the QR's (TRANSPORT §13.10.3); `pairId` is not validated before PairSecret derivation (it is computed
+  locally, PROTOCOL §8.9); PROTOCOL §8.5.3 now says leg 2 is X25519-keyed and leg 3 PairSecret-keyed;
+  `ConnectAck` has six fields (§8.7); §3.6 names each new field's length error.
+- **X-Wing cross-check done.** `pq_keys.json` agrees with draft-connolly-cfrg-xwing-kem-09 Appendix C
+  (vector 1's public key; the ports' libraries reproduce vectors 1–3: @noble/post-quantum 0.7.1,
+  cryptography 51.0.0, x-wing 0.1.1), Go's crypto/hpke MLKEM768-X25519 vectors (KEM id `0x647a`), the
+  FIPS 203 ML-KEM-768 and FIPS 204 ML-DSA-65 KATs (Python), and BouncyCastle bcprov-jdk18on 1.85
+  reproduces every `pq_keys.json` value (Kotlin).
+- **Vectors:** 342 cases in 15 sets (was 330). `links.json` +3 (`accept_connect_accept_link_max_display_name`,
+  `reject_connect_link_fragment_not_a_compact_jws`, `reject_connect_link_over_1536_bytes`), the leg-3 case
+  carries `leg1_initiator_pq_signing_key_commitment_b64`, `reject_connect_link_with_p_fragment` now
+  expects `legacy_protocol`; `wire_encoding.json` +2 and `one_scan.json` +1 (the byte cap);
+  `key_confirmation.json` +1 (`reject_pair_secret_all_zero`) and K_conf fields on
+  `accept_leg2_tag_x25519`; `pq_keys.json` +5 (three low-order ciphertexts, two modulus-check cases);
+  the one-scan opaque JWS uses the pinned `rdv-env+jws` header. `pq_keys.json` and `links.json` were
+  regenerated, so their verify-only ciphertexts and signatures are new bytes.
+
 ### Ports
 
 **0.6 wire; 0.7 port pending.** The five ports are unchanged and implement wire 0.1. CI checks them
@@ -117,8 +159,8 @@ ciphertexts are random, so signature vectors are verify-only and the key-schedul
 secret as an input ([VECTOR_FORMAT](Spec/VECTOR_FORMAT.md)). New sets: `pair_secret.json` (Z, ss and
 every transcript field to the PairSecret, all hex) and `pq_keys.json` (ML-DSA-65 and X-Wing keygen
 from seeds, X-Wing decapsulation, one composite signature with M'). `pq_keys.json` is generated by
-CryptoKit, not copied from the X-Wing draft's published vectors (the draft text could not be fetched
-verbatim); one keygen case reuses the draft's vector-1 seed for a manual cross-check. Round 2:
+CryptoKit; its draft-09 vector-1 keygen case and every other value have since been cross-checked
+against independent libraries (see the spec pass below). Round 2:
 `links.json` moves to the `#j=` connect grammar and carries the legs' real signed carriers,
 `jws.json` pins seven purposes, `pair_secret.json` gains the `connect_flow_*` cases (fourteen-field
 transcript), and the new `pq_carrier.json` pins the carrier mailbox and the selection by hash.

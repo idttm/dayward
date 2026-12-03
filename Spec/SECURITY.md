@@ -668,9 +668,9 @@ long-term agreement keys the handshake key-confirms.
 | ML-DSA-65 public key / signature | 1952 / 3309 |
 | composite signature (`mldsa ‖ ed25519`) | 3373 |
 | a signed envelope with a 4 KB body | about 12 KB (relay cap 64 KiB) |
-| `/connect/` link (leg 1) | 674 bytes for "Alice" (`links.json`), 1 010 with a 256-character name — the DID, the X25519 key, the session id, a 32-byte commitment, an Ed25519 signature |
-| `/connect-accept/` link (leg 2) | 918 bytes for "Bob", 1 260 with a 256-character name — adds `request_hash`, the key-confirmation tag, the carrier capability and hash |
-| `/connect-ack/` link (leg 3) | 747 bytes (no name) |
+| `/connect/` link (leg 1) | about 675 bytes for "Alice" (`links.json`), about 1 010 with a 256-byte name — the DID, the X25519 key, the session id, a 32-byte commitment, an Ed25519 signature |
+| `/connect-accept/` link (leg 2) | about 920 bytes for "Bob", about 1 260 with a 256-byte name — adds `request_hash`, the key-confirmation tag, the carrier capability and hash |
+| `/connect-ack/` link (leg 3) | about 750 bytes (no name) |
 | PQ carrier, leg 2 / leg 3 (relay, not the link) | about 10.7 / 10.5 KB: an ML-DSA-65 key, an X-Wing key or ciphertext, a composite signature |
 | one-scan QR (`rdv1p:`) | the 0.6 payload plus the 32-byte commitment (85 canonical bytes, about 113 QR characters more) |
 

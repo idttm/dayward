@@ -44,7 +44,7 @@ layer, are listed in
 | [SECURITY.md](SECURITY.md) | §15–§18 | Security considerations, conformance, versioning, known divergences |
 | [VECTOR_FORMAT.md](VECTOR_FORMAT.md) | — | The conformance-vector file format and the sets |
 
-The corpus has twelve vector sets and 291 cases, pinned by
+The corpus has fifteen vector sets and 342 cases, pinned by
 [`vector_manifest.json`](vector_manifest.json). What each of the six implementations is checked
 against, and what that evidence does not cover, is in [docs/CONFORMANCE.md](../docs/CONFORMANCE.md).
 
@@ -431,9 +431,21 @@ Since Dayward 0.7 an identity holds two more private keys, and every secret and 
   `OneScanConfirm.kem_ciphertext`). **No full post-quantum key, ciphertext or composite signature is
   ever in the one-scan QR or in any `/connect*` link**: the QR grows over 0.6 by the 32-byte commitment
   only (TRANSPORT.md §13.10), and connect legs 2 and 3 name their carrier by a 16-byte capability and a
-  32-byte hash (§8.10), so every connect link stays under 1.5 KB.
-* A key of any other length is refused at decode (`invalid_pq_signing_key`, `invalid_kem_public_key`,
-  `invalid_kem_ciphertext`, `invalid_pq_signing_key_commitment`).
+  32-byte hash (§8.10), so a connect link stays within its 1536-byte cap (TRANSPORT.md §14.4).
+* **Every new field has its own refusal, at decode, before any cryptographic work** (the reference's
+  `ConnectError` cases; the reason strings are normative, §8.11):
+
+  | Field | Refused when | Reason |
+  |---|---|---|
+  | `pq_signing_public_key`, `responder_pq_signing_public_key`, `sender_pq_signing_public_key` | not exactly 1952 bytes, or not an ML-DSA-65 public key | `invalid_pq_signing_key` |
+  | `kem_public_key`, `responder_kem_public_key` | not exactly 1216 bytes; **or its ML-KEM-768 part fails the FIPS 203 §7.2 modulus check** (some 12-bit coefficient of the encoded `t`, the first 1152 bytes, is ≥ 3329); or it does not parse | `invalid_kem_public_key` |
+  | `kem_ciphertext` | not exactly 1120 bytes | `invalid_kem_ciphertext` |
+  | `initiator_pq_signing_key_commitment` | not exactly 32 bytes | `invalid_pq_signing_key_commitment` |
+  | `pq_carrier_capability` | not exactly 16 bytes | `invalid_pq_carrier_capability` |
+  | `pq_carrier_hash` | not exactly 32 bytes | `invalid_pq_carrier_hash` |
+
+  The modulus check is explicit, not left to the library: a receiver **MUST** refuse such a key even if
+  its ML-KEM implementation would accept it (`pq_keys.json`, `reject_xwing_public_key_coefficient_q`).
 * **Randomness.** X-Wing encapsulation and ML-DSA-65 signing (hedged, FIPS 204 §3.4) draw fresh
   entropy, like the Ed25519 signing and AEAD nonces before them, so ciphertexts and signatures are not
   reproducible; vectors that contain them are verify-only ([VECTOR_FORMAT.md](VECTOR_FORMAT.md)).
@@ -1166,7 +1178,7 @@ leg 3.
 
 | Key | Type | Validation |
 |---|---|---|
-| `display_name` | string | non-empty after trimming (the 26-scalar trim set in the note below, **not** a built-in `trim`); no ASCII control character and no `Bidi_Control=Yes` scalar anywhere in the untrimmed value ([SECURITY.md §15.4](SECURITY.md#154-text-you-render-is-attacker-controlled) — this is the field that clause exists for); ≤ 256 Unicode scalars |
+| `display_name` | string | non-empty after trimming (the 26-scalar trim set in the note below, **not** a built-in `trim`); no ASCII control character and no `Bidi_Control=Yes` scalar anywhere in the untrimmed value ([SECURITY.md §15.4](SECURITY.md#154-text-you-render-is-attacker-controlled) — this is the field that clause exists for); **≤ 256 UTF-8 bytes** (wire 0.2; not Unicode scalars — see the note below). Any failure: `invalid_display_name` |
 | `signing_did` | string | MUST decode as a `did:key` (§3.3) |
 | `agreement_public_key` | `B64(32 bytes)` | MUST be 32 bytes and canonical (§3.5) |
 | `sent_at` | timestamp | whole-second, floored at construction and decode |
@@ -1182,6 +1194,21 @@ above (everything but the commitment), **plus**:
 | `key_confirmation` | `B64(32 bytes)` | MUST be exactly 32 bytes; X25519-keyed (rdv-kc-v1, §8.5) |
 | `pq_carrier_capability` | `B64(16 bytes)` | fresh random per link; names the leg-2 carrier's relay mailbox (§8.10); MUST be 16 bytes (`invalid_pq_carrier_capability`) |
 | `pq_carrier_hash` | `B64(32 bytes)` | SHA-256 of the exact leg-2 carrier bytes (§8.10); MUST be 32 bytes (`invalid_pq_carrier_hash`) |
+
+> **`display_name` is capped in UTF-8 BYTES (wire 0.2).** Dayward 0.6 capped it at 256 Unicode scalars,
+> which let a name of 4-byte characters reach 1 KB and push the accept link past its 1536-byte ceiling
+> ([TRANSPORT.md §14.4](TRANSPORT.md#144-size-caps--checked-before-decoding)). The rule is the same for
+> every message that carries a display name (`ConnectRequest`, `ConnectAccept`, and the one-scan
+> `initiator_display_name` and `responder_display_name`):
+>
+> * A **receiver MUST refuse** a value longer than 256 UTF-8 bytes as `invalid_display_name`, before
+>   showing it to anyone. The cap is inclusive: exactly 256 bytes is legal (`wire_encoding.json`,
+>   `accept_display_name_256_utf8_bytes_multibyte` / `reject_display_name_257_utf8_bytes`).
+> * A **sender MUST NOT send** a longer one. It does not refuse a long name a person typed: it truncates
+>   it to the longest prefix of whole **extended grapheme clusters** (Unicode UAX #29) that fits in 256
+>   bytes, so no emoji sequence, flag or letter-with-marks is cut in half (reference:
+>   `ConnectDisplayName.truncated`, applied by `ConnectFlow.makeRequest`/`makeAccept`). The result is a
+>   byte prefix of the original. The other `display_name` checks run on the truncated value.
 
 **`ConnectAck`** — signed under purpose **connect ack** (classical EdDSA). A deliberately small, distinct shape — an
 ack conveys no new identity, so there is nothing in it for a role-confusion attack to reuse.
@@ -1201,8 +1228,8 @@ they ride the carriers of §8.10.
 > **On every field in this specification validated as "non-empty after trimming whitespace"**
 > (`display_name`, `session_id` here; `title` in
 > [MESSAGES.md §10.2](MESSAGES.md#102-proposal-and-counterproposal)): **the trim is a validation-only
-> step.** The Unicode-scalar length cap is measured on, and the wire carries, the **original,
-> untrimmed** string — leading or trailing whitespace that survives validation is preserved on the
+> step.** The length cap (UTF-8 bytes for `display_name`, Unicode scalars for `session_id` and
+> `title`) is measured on, and the wire carries, the **original, untrimmed** string — leading or trailing whitespace that survives validation is preserved on the
 > wire and is part of the signed bytes. **Do not normalize the value by re-encoding the trimmed
 > form** — a sender and a receiver that disagree about this produce different signed bytes for the
 > identical logical input, and every downstream signature check fails.
@@ -1407,10 +1434,15 @@ transcript = LP32([ UTF8(label),
                     responder_agreement_public_key ])    # raw 32 bytes
 ```
 
-| Leg | `label` | `binding_hash` | Tag carried in | Proves |
-|---|---|---|---|---|
-| 2 | `rdv-kc-accept-v1` (16 bytes) | the accept's `request_hash` | `ConnectAccept.key_confirmation` | B holds the private half of B's advertised X25519 key |
-| 3 | `rdv-kc-ack-v1` (13 bytes) | the ack's `accept_hash` | `ConnectAck.key_confirmation` | A holds the private half of A's advertised X25519 key |
+| Leg | `label` | `binding_hash` | `K_conf` keyed from (§8.5.2) | Tag carried in | Proves |
+|---|---|---|---|---|---|
+| 2 | `rdv-kc-accept-v1` (16 bytes) | the accept's `request_hash` | **X25519** `Z` (`rdv-kc-v1`): B has no `PairSecret` yet | `ConnectAccept.key_confirmation` | B holds the private half of B's advertised X25519 key |
+| 3 | `rdv-kc-ack-v1` (13 bytes) | the ack's `accept_hash` | the **`PairSecret`** (`dayward/kc/v2`) | `ConnectAck.key_confirmation` | A derived the same `PairSecret`: A holds the private half of A's X25519 key AND encapsulated to B's X-Wing key with the exact carriers both sides used |
+
+The one-scan **claim** leg (`.oneScanClaim`, in `OneScanConfirm`) is also `PairSecret`-keyed; the other
+four one-scan legs are X25519-keyed. A verifier keyed the wrong way refuses with
+`leg_requires_pair_secret` / `leg_requires_agreement_keys` (§8.5.2). `key_confirmation.json` publishes
+`hkdf_salt_utf8`, `hkdf_info_b64` and `confirmation_key_b64` for both connect legs.
 
 **This same construction is reused, unchanged, by five more legs for the one-scan bootstrap flow**
 ([TRANSPORT.md §13.10](TRANSPORT.md#1310-the-one-scan-bootstrap-mailbox--a-capability-not-a-pairid)) —
@@ -1521,8 +1553,9 @@ Order matters for two reasons: cheap gates before expensive crypto, and — more
 **Leg 1, received by B**
 
 1. Parse the link; **MUST** reject a scheme other than `https`, a wrong host, a wrong path prefix.
-2. Enforce fragment and payload size caps **before** any decode
-   ([TRANSPORT.md §14.4](TRANSPORT.md#144-size-caps--checked-before-decoding)).
+2. Enforce the link and payload size caps **before** any decode
+   ([TRANSPORT.md §14.4](TRANSPORT.md#144-size-caps--checked-before-decoding): `link_too_long`,
+   `payload_too_large`).
 3. Verify PoP (§8.3).
 4. Require the signed `session_id` to equal the unsigned path segment.
 5. Check freshness (§8.7).
@@ -1536,14 +1569,16 @@ Order matters for two reasons: cheap gates before expensive crypto, and — more
 **Leg 2, received by A**
 
 1–5 as above (with purpose **connect accept**).
-6. Look up the pending row by `session_id`; unknown ⇒ reject.
-7. Reject if the accept's `signing_did` equals A's own DID for this session (self-connect).
-8. **Compare `request_hash` against the stored value.** *This cheap gate MUST run before the ECDH.*
+6. Look up the pending row by `session_id`; unknown ⇒ reject. The signed `session_id` of the accept
+   MUST equal the request's: `session_mismatch`.
+7. Reject if the accept's `signing_did` equals A's own DID for this session (self-connect):
+   `peer_mismatch`.
+8. **Compare `request_hash` against the stored value** (`request_hash_mismatch`). *This cheap gate MUST run before the ECDH.*
    It keeps the common benign error ("the wrong link got pasted") reporting as a hash mismatch rather
    than as the alarming key-confirmation failure, and it means the ECDH never runs on
    attacker-chosen input a cheaper check already rejects.
-9. **Verify `key_confirmation`** with the transcript built per §8.5.4. A missing stored hash or a
-   missing stored peer key is a **mismatch, never a skip**.
+9. **Verify `key_confirmation`** with the transcript built per §8.5.4 (X25519-keyed). A missing stored
+   hash or a missing stored peer key is a **mismatch, never a skip**. Failure: `tag_mismatch`.
 10. **Fetch and verify the leg-2 carrier** (§8.10.3): GET the mailbox named by
     `pq_carrier_capability`, select the body whose SHA-256 is `pq_carrier_hash`, verify it against the
     accept. Then encapsulate to its `kem_public_key` and derive the `PairSecret` (§8.9, connect
@@ -1557,15 +1592,20 @@ Order matters for two reasons: cheap gates before expensive crypto, and — more
 1–4 as leg 1 (with purpose **connect ack**; there is no freshness check — §8.7).
 5. Look up the row by `session_id`; unknown ⇒ reject.
 6. Require the ack's `signing_did` to equal **the specific peer DID B recorded for this row** — not
-   merely "some valid DID".
-7. Reject a self-ack.
-8. **Compare `accept_hash` against the stored value** — cheap gate before ECDH.
+   merely "some valid DID" (`peer_mismatch`), and its `session_id` to equal the row's
+   (`session_mismatch`).
+7. Reject a self-ack — a request whose `signing_did` is B's own (`peer_mismatch`).
+8. **Compare `accept_hash` against the stored value** — cheap gate before ECDH
+   (`accept_hash_mismatch`).
 9. **Fetch and verify the leg-3 carrier** (§8.10.3), including its ML-DSA-65 key against leg 1's
    `initiator_pq_signing_key_commitment`; decapsulate its `kem_ciphertext` and derive the `PairSecret`
    (§8.9, connect transcript).
 10. **Verify `key_confirmation`** per §8.5.4 (PairSecret-keyed). A `null` stored peer agreement key
-    is a mismatch, never a skip.
+    is a mismatch, never a skip. Failure: `tag_mismatch`.
 11. Transition awaiting-initiator-ack → **active**.
+
+Steps 1–4 of each leg are the link parser's ([TRANSPORT.md §14.3](TRANSPORT.md#143-connect-links)) and
+report its reasons. Every reason above and below is listed once in §8.11.
 
 > **Nothing may be written before the key-confirmation check passes.** Every gate above it is a pure
 > read. This is what makes a key-confirmation failure recoverable: the row stays in its prior state
@@ -1601,8 +1641,9 @@ The 72 h / 5 min numbers are **application policy, not protocol constants**. A c
 tolerate any values another implementation picks; what is normative is that the check exists on legs
 1 and 2 and uses a caller-supplied "now".
 
-**Leg 3 has no freshness and structurally cannot** — `ConnectAck` has four fields and none of them is
-a timestamp; adding one is a wire change, not a code change. The argument that the
+**Leg 3 has no freshness and structurally cannot** — `ConnectAck` has six fields (`session_id`,
+`signing_did`, `accept_hash`, `key_confirmation`, `pq_carrier_capability`, `pq_carrier_hash`) and none
+of them is a timestamp; adding one is a wire change, not a code change. The argument that the
 request/accept pair bounds the exchange's timing is true of *production* time and false of *delivery*
 time: the ack link is a static string a human forwards whenever. Combined with awaiting-ack rows
 never being swept, an ack minted months ago still flips a responder to active. Replay is nonetheless
@@ -1683,7 +1724,29 @@ PairSecret  = HKDF-SHA256( IKM  = Z ‖ ss,
   `pq_carrier_capability` and `pq_carrier_hash` of legs 2 and 3 (§8.10). A connect transcript can
   never equal a one-scan one, and the `PairSecret` — and with it the leg-3 `key_confirmation` — exists
   only for the exact carriers both sides used. The one-scan flow keeps the ten-field transcript.
-* A `ct` or key of the wrong length is refused before any KEM work.
+* A `ct` or key of the wrong length is refused before any KEM work (`invalid_kem_ciphertext`,
+  `invalid_kem_public_key`, §3.6), and an X-Wing public key failing the FIPS 203 modulus check is
+  refused before encapsulation (`invalid_kem_public_key`).
+* **A low-order X25519 ciphertext part is refused (`decapsulation_failed`).** The last 32 bytes of the
+  X-Wing ciphertext (`ct_X`) are an X25519 public value. If it is one of the seven low-order
+  u-coordinates — `0`, `1`, the two points of order 8
+  (`e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800`,
+  `5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157`), `p−1`, `p` and `p+1`, compared
+  with the top bit of byte 31 cleared, as X25519 clears it — the classical half of X-Wing contributes
+  32 zero bytes for every private key. Some X-Wing libraries raise, others return a secret built on
+  those zeros. The decapsulating side **MUST** check `ct_X` against that list explicitly (before
+  decapsulating, or by refusing an all-zero X25519 output) and refuse with `decapsulation_failed`,
+  whatever its library does (`pq_keys.json`, `reject_xwing_decapsulate_x25519_part_*`). A library error
+  during decapsulation is also `decapsulation_failed`.
+* **`pairId` is not validated before the derivation.** Each side computes it itself from the two DIDs
+  (§4.1) — it is never read from the wire here — so there is nothing to validate; the reference passes
+  its own `PairID.derive` output straight into `info`. (Where a `pairId` IS an input, as in the mailbox
+  address of [TRANSPORT.md §13.11](TRANSPORT.md#1311-the-long-term-mailbox-address--derived-from-the-shared-secret-not-from-the-pairid),
+  it is validated there: `invalid_pair_id`.)
+* **A stored `PairSecret` of 32 zero bytes is refused** (`degenerate_pair_secret`) when it is loaded,
+  before any key derives from it: a real derivation yields it with probability 2⁻²⁵⁶, so it is always a
+  blank or corrupted value. A stored value of another length is `invalid_pair_secret_length`
+  (`key_confirmation.json`).
 * The `PairSecret` is never on the wire and has no JSON form. `pair_secret.json` publishes `Z`, `ss`,
   every transcript field, the transcript, its SHA-256 and the `PairSecret` in hex.
 
@@ -1753,16 +1816,67 @@ cannot be moved to another link (different capability), another session, or anot
    `pq_carrier_hash`; skip, unhashed, every body over **16384 bytes**. None hashed:
    **`carrier_too_large`**; none matches: **`carrier_hash_mismatch`**. Nothing in a body is decoded
    before its hash matches.
-3. Check the compact-JWS shape and the pinned carrier header (§5.3); decode the payload.
+3. Check the compact-JWS shape and the pinned carrier header (§5.3); decode the payload. A carrier's
+   JWS errors **pass through unchanged** — `wrong_part_count`, `unexpected_padding`, `malformed_base64`,
+   `invalid_header`, `legacy_protocol` (a 0.6 header) as in `jws.json` — and a payload that is not the
+   carrier type, or a field that fails its own check, is `malformed_payload` or that field's reason
+   (§3.6). (A connect LINK reports its JWS failures differently: TRANSPORT.md §14.3.)
 4. `signing_did` MUST equal the link's: **`carrier_signer_mismatch`**.
 5. `session_id`, `pq_carrier_capability` and `request_hash`/`accept_hash` MUST equal the link's:
    **`carrier_binding_mismatch`**.
 6. Leg 3 only: SHA-256 of `pq_signing_public_key` MUST equal leg 1's commitment:
    **`pq_signing_key_commitment_mismatch`**.
-7. Verify the composite signature under the DID's Ed25519 key and the carrier's ML-DSA-65 key.
+7. Verify the composite signature under the DID's Ed25519 key and the carrier's ML-DSA-65 key:
+   `signature_verification_failed` (or `invalid_signature_length`), as in `jws.json`.
 
 The hash check runs first because it is the one that cannot be fooled; the binding checks run before
 the expensive signature so a misrouted carrier reports as what it is.
+
+### 8.11 Refusal reasons of the pairing flows (normative)
+
+Every refusal of the two pairing flows has ONE reason string, and this table is where it is defined.
+A port reports exactly these strings; the vector sets that pin a reason are named. A reason marked
+"advisory" in a vector (VECTOR_FORMAT.md rule 4) still has the name given here. The connect flow
+(§8.2–§8.10), the one-scan flow ([TRANSPORT.md §13.10](TRANSPORT.md#1310-the-one-scan-bootstrap-mailbox--a-capability-not-a-pairid))
+and the link grammar ([TRANSPORT.md §14.3](TRANSPORT.md#143-connect-links)) share it.
+
+| Reason | Where | When |
+|---|---|---|
+| `wrong_scheme`, `wrong_host`, `unsupported_path` | link parse (TRANSPORT §14.3) | scheme not `https`; host off the allowlist; wrong path prefix for the expected leg (`links.json`) |
+| `invalid_link` | link parse | a connect path segment that is not a UUID; a space, control character, query, port, user info, percent-escape or dot segment in the raw link (`links.json`) |
+| `missing_fragment` | link parse | no `#`, or an empty fragment |
+| `legacy_protocol` | link parse; JWS; QR | a `#p=` fragment on a connect path (`links.json` `reject_connect_link_with_p_fragment`); one of the five 0.6 JWS headers (`jws.json`); a 0.6 one-scan QR without `initiator_pq_signing_key_commitment` (`one_scan.json`) |
+| `invalid_fragment_payload` | link parse | a connect fragment that does not start with `j=` (and is not `p=`), is empty after it, or is not three base64url segments joined by two dots (`links.json`) |
+| `link_too_long` | link build (MUST); link parse (SHOULD) | a connect link over 1536 UTF-8 bytes (TRANSPORT §14.4; `links.json`, advisory on the receive side) |
+| `payload_too_large` | link parse | fragment over 32 768 UTF-8 bytes, or decoded payload over 24 576 bytes (TRANSPORT §14.4) |
+| `malformed_payload` | decode | a payload that is not valid canonical JSON of the expected type; a required field missing (e.g. `key_confirmation`, §8.2); a canonical one-scan invite MESSAGE without its commitment |
+| `proof_of_possession_failed` | connect link parse | ANY failure of the leg's JWS: wrong purpose header (including another leg's), bad signature, signer not the advertised DID (§8.3). The JWS layer itself names these `invalid_header` / `signature_verification_failed` (`jws.json`); a link parser collapses them (`links.json` `reject_connect_accept_on_connect_path`) |
+| `session_mismatch` | link parse; connect flow; one-scan | the path's session id ≠ the signed `session_id`; two legs of one handshake name different sessions; a one-scan message's `session_id` ≠ the invite's |
+| `expired`, `sent_in_future` | connect legs 1–2; one-scan invite | freshness (§8.7): `sent_at` older than the maximum age, or ahead by more than the tolerance (reference `ConnectFreshnessError.expired` / `.sentInFuture`); a one-scan invite past its deadline is `expired` (TRANSPORT §13.10.5). No vector: the windows are policy |
+| `peer_mismatch` | connect flow | the ack is signed by another DID than the request; self-connect (an accept signed by the initiator's own DID) or self-ack (a request from the responder's own DID) |
+| `request_hash_mismatch` | connect leg 2 | `ConnectAccept.request_hash` ≠ the stored request hash |
+| `accept_hash_mismatch` | connect leg 3 | `ConnectAck.accept_hash` ≠ the stored accept hash |
+| `invalid_request_hash`, `invalid_accept_hash` | decode; transcript | a binding hash that is not 64 lowercase hex: `request_hash` (leg 2), `accept_hash` (leg 3, `key_confirmation.json`) |
+| `invalid_display_name` | decode | `display_name` empty after the trim, carrying a control or `Bidi_Control` scalar, or over 256 UTF-8 bytes (§8.2) |
+| `invalid_pq_signing_key`, `invalid_kem_public_key`, `invalid_kem_ciphertext`, `invalid_pq_signing_key_commitment`, `invalid_pq_carrier_capability`, `invalid_pq_carrier_hash` | decode | §3.6's table, including the FIPS 203 modulus check (`pq_keys.json`) |
+| `carrier_missing`, `carrier_too_large`, `carrier_hash_mismatch` | carrier fetch | §8.10.3 steps 1–2 (`pq_carrier.json`) |
+| `carrier_signer_mismatch`, `carrier_binding_mismatch` | carrier | §8.10.3 steps 4–5 |
+| `pq_signing_key_commitment_mismatch` | leg-3 carrier; one-scan scanner | an ML-DSA-65 key whose SHA-256 ≠ the commitment of leg 1 or of the QR (§3.6) |
+| `pinned_pq_signing_key_mismatch` | one-scan | the shower's check that the wrapper's `sender_pq_signing_public_key` equals the deposit's `responder_pq_signing_public_key`; any later message whose wrapper carries another key than the pinned one (TRANSPORT §13.10.3) |
+| `sender_agreement_key_mismatch` | one-scan | the wrapper's `sender_agreement_public_key` ≠ the signed key it must equal: the deposit's `responder_agreement_public_key` (shower), the QR's `initiator_agreement_public_key` (scanner) or the pinned key (TRANSPORT §13.10.3) |
+| `responder_did_mismatch` | one-scan | the deposit's `responder_did` ≠ the DID that signed its envelope |
+| `qr_payload_hash_mismatch` | one-scan (shower) | the deposit's `qr_payload_hash` ≠ the hash of the QR this device showed |
+| `deposit_hash_mismatch` | one-scan | a receipt's `accepted_deposit_hash`, a confirm's `deposit_hash` or a decline's `declined_deposit_hash` ≠ the `deposit_binding_hash` the receiver holds |
+| `tag_mismatch` | key confirmation | a key-confirmation tag that does not verify, on connect legs 2 and 3 (inside the flow too) and on the one-scan deposit, claim, check-code and decline legs (`key_confirmation.json`, `one_scan.json`) |
+| `key_confirmation_mismatch` | one-scan receipt | the `.oneScanReceipt` tag does not verify (`one_scan_receipt.json`). Named differently from `tag_mismatch` for history only; kept to avoid churn |
+| `degenerate_agreement_key` | key confirmation; pair secret | X25519 refused the peer key or gave 32 zero bytes (§8.5.2, §8.9; `pair_secret.json`) |
+| `decapsulation_failed` | pair secret | an X-Wing ciphertext with a low-order X25519 part; a library decapsulation error; a shared secret that is not 32 bytes (§8.9; `pq_keys.json`, `pair_secret.json`) |
+| `degenerate_pair_secret`, `invalid_pair_secret_length` | pair secret load | a stored `PairSecret` of 32 zero bytes, or not 32 bytes (§8.9; `key_confirmation.json`) |
+| `leg_requires_pair_secret`, `leg_requires_agreement_keys` | key confirmation | a leg keyed the wrong way (§8.5.2) |
+| JWS reasons (`wrong_part_count`, `unexpected_padding`, `malformed_base64`, `invalid_header`, `invalid_signature_length`, `signature_verification_failed`) | carriers; one-scan envelopes | passed through unchanged from the JWS layer (§5, `jws.json`); only a connect LINK collapses them into `proof_of_possession_failed` |
+
+Order inside each leg is §8.6, §8.10.3 and TRANSPORT §13.10.3: cheap shape and hash gates first, the
+key-confirmation tag last, so the common benign failure reports as what it is.
 
 ---
 

@@ -450,7 +450,13 @@ prefix included, to be at most **8192** characters, before any base64 or JSON wo
 unpadded, canonical base64url ([§5.4](PROTOCOL.md#54-base64url-decoding-and-a-known-malleability));
 apply [§6.1 rules 1 and 16](PROTOCOL.md#61-the-rules-exhaustively) to the decoded bytes; and decode
 and validate the invite. An invite with every 0.6 field but no `initiator_pq_signing_key_commitment`
-is a Dayward 0.6 QR and **MUST** be refused as `legacy_protocol` (not `malformed_payload`).
+is a Dayward 0.6 QR and **MUST** be refused as `legacy_protocol` (not `malformed_payload`). The
+refusal reasons, in that order: `invalid_scheme`, `payload_too_large`, `malformed_base64`,
+`legacy_protocol`, `malformed_payload`, then the field's own reason (`invalid_display_name`,
+`invalid_agreement_key`, `invalid_capability_hex_string`, `invalid_pq_signing_key_commitment`, …;
+`one_scan.json`). The `legacy_protocol` rule belongs to the QR TEXT: the canonical invite MESSAGE on
+its own (`one_scan.json`, `reject_invite_without_pq_signing_key_commitment`) is a missing required
+field, `malformed_payload`.
 
 ```
 qr_payload_hash = HEX( SHA256( the raw bytes decoded from the base64url part of qr_text ) )
@@ -488,19 +494,19 @@ confirm ([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-
 | Key | Type | Validation |
 |---|---|---|
 | `key_confirmation` | `B64(32 bytes)` | the `.oneScanDeposit` tag (§13.10.4); MUST be exactly 32 bytes |
-| `qr_payload_hash` | string | exactly 64 lowercase hex characters; MUST equal the hash of the QR the shower displayed |
+| `qr_payload_hash` | string | exactly 64 lowercase hex characters (`invalid_qr_payload_hash`); MUST equal the hash of the QR the shower displayed (`qr_payload_hash_mismatch`) |
 | `responder_agreement_public_key` | `B64(32 bytes)` | MUST be 32 bytes and canonical |
-| `responder_did` | string | MUST decode as a `did:key`; MUST equal the envelope's `sender_did` |
+| `responder_did` | string | MUST decode as a `did:key`; MUST equal the envelope's `sender_did` (`responder_did_mismatch`) |
 | `responder_display_name` | string | as `display_name` in [§8.2](PROTOCOL.md#82-the-three-message-types) |
 | `responder_kem_public_key` | `B64(1216 bytes)` | the scanner's X-Wing public key; the shower encapsulates to it at confirm time |
-| `responder_pq_signing_public_key` | `B64(1952 bytes)` | the scanner's ML-DSA-65 key; MUST equal the wrapper's `sender_pq_signing_public_key`; pinned by the shower |
-| `session_id` | string | MUST equal the invite's `session_id` |
+| `responder_pq_signing_public_key` | `B64(1952 bytes)` | the scanner's ML-DSA-65 key; MUST equal the wrapper's `sender_pq_signing_public_key` (`pinned_pq_signing_key_mismatch`); pinned by the shower |
+| `session_id` | string | MUST equal the invite's `session_id` (`session_mismatch`) |
 
 **`OneScanLockReceipt`**
 
 | Key | Type | Validation |
 |---|---|---|
-| `accepted_deposit_hash` | string | exactly 64 lowercase hex characters; MUST equal the `deposit_binding_hash` of the deposit the scanner sent |
+| `accepted_deposit_hash` | string | exactly 64 lowercase hex characters (`invalid_deposit_hash`); MUST equal the `deposit_binding_hash` of the deposit the scanner sent (`deposit_hash_mismatch`) |
 | `key_confirmation` | `B64(32 bytes)` | the `.oneScanReceipt` tag; MUST be exactly 32 bytes |
 | `session_id` | string | MUST equal the invite's `session_id` |
 
@@ -508,7 +514,7 @@ confirm ([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-
 
 | Key | Type | Validation |
 |---|---|---|
-| `deposit_hash` | string | exactly 64 lowercase hex characters; MUST equal the `deposit_binding_hash` of the deposit the scanner sent |
+| `deposit_hash` | string | exactly 64 lowercase hex characters (`invalid_deposit_hash`); MUST equal the `deposit_binding_hash` of the deposit the scanner sent (`deposit_hash_mismatch`) |
 | `kem_ciphertext` | `B64(1120 bytes)` | the X-Wing ciphertext the shower encapsulated to `responder_kem_public_key`; the scanner decapsulates it and derives the `PairSecret` |
 | `key_confirmation` | `B64(32 bytes)` | the `.oneScanClaim` tag, keyed from the `PairSecret` (§13.10.4); MUST be exactly 32 bytes |
 | `session_id` | string | MUST equal the invite's `session_id` |
@@ -517,7 +523,7 @@ confirm ([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-
 
 | Key | Type | Validation |
 |---|---|---|
-| `declined_deposit_hash` | string | exactly 64 lowercase hex characters; MUST equal the `deposit_binding_hash` of the deposit the receiver holds |
+| `declined_deposit_hash` | string | exactly 64 lowercase hex characters (`invalid_deposit_hash`); MUST equal the `deposit_binding_hash` of the deposit the receiver holds (`deposit_hash_mismatch`) |
 | `key_confirmation` | `B64(32 bytes)` | the `.oneScanDecline` tag; MUST be exactly 32 bytes |
 | `session_id` | string | MUST equal the invite's `session_id` |
 
@@ -527,6 +533,30 @@ decode failure, as in [§8.2](PROTOCOL.md#82-the-three-message-types).
 The scanner verifies and opens the receipt, the confirm and a decline with `initiator_did` and
 `initiator_agreement_public_key` from the QR and the shower's pinned ML-DSA-65 key (§13.10.3). The shower verifies and opens a decline with the DID and
 agreement key of the deposit it locked.
+
+**The wrapper's `sender_agreement_public_key` is cross-checked, never trusted, and never ignored
+silently** (the reference's `OneScanFirstContactMessage.openFirstContact`/`openPinned`/`openDeposit`):
+the scanner **MUST** require it to equal the QR's `initiator_agreement_public_key`, and a pinned sender's
+to equal the pinned key, BEFORE verifying the signature; the shower requires it to equal the signed
+deposit's `responder_agreement_public_key` (step 4 below). A difference is `sender_agreement_key_mismatch`.
+The receiver then opens the envelope with the QR's, the pinned or the deposit's key — never with the
+wrapper's copy.
+
+**Opening a receipt, confirm or decline — the order of checks and their reasons.** (1) The wrapper's ML-DSA-65
+key: against the QR commitment on the first shower message the scanner opens
+(`pq_signing_key_commitment_mismatch`), against the pinned key afterwards
+(`pinned_pq_signing_key_mismatch`); (2) the wrapper's agreement key (`sender_agreement_key_mismatch`);
+(3) the composite signature (JWS reasons, `jws.json`) and the envelope's own checks (§7.5:
+`pair_id_mismatch`, `recipient_mismatch`, `aead_authentication_failed`); (4) decode as the expected type
+(`malformed_payload`, or the field's reason); (5) `session_id` against the invite's (`session_mismatch`);
+(6) the deposit-hash field against the `deposit_binding_hash` this device holds (`deposit_hash_mismatch`);
+(7) the key-confirmation tag under the type's own leg — `tag_mismatch` for the confirm (claim leg) and a
+decline, `key_confirmation_mismatch` for the receipt. The shower opening a deposit runs (1) as step 4's
+`pinned_pq_signing_key_mismatch`, then the same (3)–(5), `qr_payload_hash_mismatch`, and the `.oneScanDeposit`
+tag (`tag_mismatch`). Hash and session gates run before the tag, as in
+[PROTOCOL.md §8.6](PROTOCOL.md#86-the-required-order-of-checks-per-leg): a wrong deposit reports as a hash
+mismatch, not as a key-confirmation failure. Every reason is in
+[PROTOCOL.md §8.11](PROTOCOL.md#811-refusal-reasons-of-the-pairing-flows-normative).
 
 There is no type field. The receipt, the confirm and a decline are told apart by decoding the opened
 plaintext: each has a required hash field under a different name, so the canonical encoding of one
@@ -545,7 +575,7 @@ signature without its ML-DSA-65 key, so the wrapper carries both in the clear:
 |---|---|---|
 | `envelope` | object | a `SignedEnvelope`, `{"jws":"…"}` ([§7.1](PROTOCOL.md#71-shape)) |
 | `sender_agreement_public_key` | `B64(32 bytes)` | MUST be 32 bytes and canonical; unsigned |
-| `sender_pq_signing_public_key` | `B64(1952 bytes)` | the sender's ML-DSA-65 key; unsigned, but the composite signature of `envelope` only verifies under the right one. The shower MUST require it to equal the deposit's `responder_pq_signing_public_key`. The scanner MUST require its SHA-256 to equal the QR's `initiator_pq_signing_key_commitment` before verifying or pinning anything (`pq_signing_key_commitment_mismatch`), then pin it and refuse any later message carrying a different one. This is what gives the QR channel post-quantum authentication of the shower |
+| `sender_pq_signing_public_key` | `B64(1952 bytes)` | the sender's ML-DSA-65 key; unsigned, but the composite signature of `envelope` only verifies under the right one. The shower MUST require it to equal the deposit's `responder_pq_signing_public_key` (`pinned_pq_signing_key_mismatch`). The scanner MUST require its SHA-256 to equal the QR's `initiator_pq_signing_key_commitment` before verifying or pinning anything (`pq_signing_key_commitment_mismatch`), then pin it and refuse any later message carrying a different one (`pinned_pq_signing_key_mismatch`). This is what gives the QR channel post-quantum authentication of the shower |
 
 ```
 deposit_binding_hash = HEX( SHA256( UTF8( envelope.jws ) ) )
@@ -567,7 +597,9 @@ To open a first-contact message, the shower:
 3. decrypts with `sender_agreement_public_key` and decodes the `OneScanDeposit`;
 4. **MUST use `responder_agreement_public_key` from the decrypted, signed deposit as the scanner's
    key from here on, and MUST reject the deposit when it differs from
-   `sender_agreement_public_key`.** Successful decryption is not that comparison: it proves the two
+   `sender_agreement_public_key`** (`sender_agreement_key_mismatch`); then require the deposit's
+   `responder_did` to equal the envelope's signer (`responder_did_mismatch`) and its
+   `responder_pq_signing_public_key` to equal the wrapper's (`pinned_pq_signing_key_mismatch`). Successful decryption is not that comparison: it proves the two
    keys give the same X25519 shared secret, and different 32-byte keys can do that
    ([SECURITY.md §15.4c](SECURITY.md#154c-the-deposit-binding-hash-covers-the-signed-jws-never-the-wrapper)).
 
@@ -606,7 +638,8 @@ are the only relay-side bound.
 checks it against its **own** clock; exactly at `expires_at` is not expired. `expires_at` arrives
 inside an unsigned QR, so a scanner **MUST** honour
 `min(expires_at, its own scan time + its own maximum lifetime)`
-(`OneScanInviteFreshness.effectiveDeadline`) rather than whatever the other side wrote. Every
+(`OneScanInviteFreshness.effectiveDeadline`) rather than whatever the other side wrote. Past it, the
+refusal is `expired`. Every
 irreversible step **MUST** re-read the clock immediately before it commits, not only on entry.
 
 #### 13.10.6 Activation
@@ -800,7 +833,9 @@ https://<host>/<connect prefix>/<session_id>#j=<compact JWS>
 followed by the leg's compact JWS, verbatim — three base64url segments and two dots, already URL-safe.
 There is no `{"jws":…}` wrapper and no second base64 layer; those cost about a third of the link and
 pushed the accept link past 1.5 KB. A connect link with a `p=` fragment (the 0.6 grammar) **MUST** be
-refused (`invalid_link`), and an `/i/` link keeps `p=`. Everything below about `p=` applies to `/i/`;
+refused as **`legacy_protocol`**, before any decode: every Dayward 0.6 connect link has that shape, and
+the person must learn that the other phone needs an update, not that the link is broken. An `/i/` link
+keeps `p=`. Everything below about `p=` applies to `/i/`;
 for connect links read `j=` and "the compact JWS".
 
 * **The scheme MUST be exactly `https`.** A client **MUST** reject any other scheme — including
@@ -853,6 +888,34 @@ origin server. The link is fully self-contained and touches no server when opene
   disambiguated by payload content is deliberate: a link built for one leg can never be fed to the
   function that expects another.
 
+**Parsing a connect link — the order and the reasons** (normative; the same table is
+[PROTOCOL.md §8.11](PROTOCOL.md#811-refusal-reasons-of-the-pairing-flows-normative)):
+
+1. Scheme exactly `https`: else `wrong_scheme`.
+2. No space, control character, user information, port, query, percent-escape or dot segment in the raw
+   text: else `invalid_link`.
+3. Host on the allowlist: else `wrong_host`.
+4. The expected leg's path prefix: else `unsupported_path`.
+5. Link longer than 1536 UTF-8 bytes: `link_too_long` (a receiver SHOULD refuse here, §14.4).
+6. The path segment is a UUID (above): else `invalid_link`.
+7. A fragment is present and non-empty: else `missing_fragment`.
+8. A fragment beginning `p=` is the 0.6 grammar: `legacy_protocol` (§14.2).
+9. The fragment begins `j=`, is non-empty after it, and is a compact JWS — three non-empty base64url
+   segments joined by two dots: else `invalid_fragment_payload`.
+10. Size caps on the fragment and the decoded payload segment (§14.4): `payload_too_large`.
+11. Proof of possession ([PROTOCOL.md §8.3](PROTOCOL.md#83-proof-of-possession-and-its-unavoidable-decode-before-verify)):
+    the leg's pinned purpose header, the signature and the signer binding. **A link parser reports every
+    one of these failures as `proof_of_possession_failed`** — including another leg's valid JWS under
+    this leg's prefix (`links.json`, `reject_connect_accept_on_connect_path`). The JWS layer below keeps
+    its own names (`invalid_header`, `signature_verification_failed`, `jws.json`); the link parser
+    collapses them because a caller's only correct response to any of them is to refuse the link. A
+    payload that verifies but is not the leg's type, or a field that fails its own check, reports
+    `malformed_payload` or that field's reason (`invalid_display_name`, …).
+12. The signed `session_id` equals the path segment: else `session_mismatch`.
+
+PQ **carriers** are not links: their JWS errors pass through unchanged
+([PROTOCOL.md §8.10.3](PROTOCOL.md#8103-receiving--the-order-of-checks)).
+
 ### 14.4 Size caps — checked before decoding
 
 | Cap | Value | When checked |
@@ -880,13 +943,26 @@ The two numbers are chosen so they never disagree about where "too large" starts
 24576` exactly, so a fragment exactly at its cap decodes to bytes exactly at the other cap. A typical
 invite is well under 2 KB. The largest `title`, `location` and `note` together are 2700 Unicode scalars,
 at most 10 800 bytes of UTF-8, so even an invite with every capped field at its maximum leaves about
-half of both caps unused. **Every connect link MUST stay at or under 1 536 UTF-8 bytes** (it is pasted
-into chats and rendered as a QR). Since wire 0.2 round 2 all three are Ed25519-signed and the
-post-quantum material rides the PQ carriers (§13.12), so the measured sizes on `share.example.com`
-are: `/connect/` 674 bytes, `/connect-accept/` 918, `/connect-ack/` 747 (the `links.json` vectors,
-names "Alice"/"Bob"); with 256-character display names 1 010 and 1 260 (the ack carries no name).
-([SECURITY.md §15.7](SECURITY.md#157-post-quantum-hybrid-wire-02)). The identifiers have no cap of their own
+half of both caps unused. The identifiers have no cap of their own
 ([MESSAGES.md §9.2](MESSAGES.md#92-daywardmessageheader)); these two bounds are what limits them.
+
+**Connect links: at most 1 536 UTF-8 bytes** (a link is pasted into chats and rendered as a QR). A
+**sender MUST NOT build** a longer connect link; it reports `link_too_long` instead and shares nothing.
+A **receiver SHOULD refuse** a longer one with the same reason, before decoding anything (§14.3 step 5;
+`links.json`, `reject_connect_link_over_1536_bytes`, reason advisory because a receiver that skips this
+SHOULD refuses the oversized name instead). Since wire 0.2 round 2 all three legs are Ed25519-signed
+and the post-quantum material rides the PQ carriers (§13.12). The sizes on `share.example.com` are
+**about** `/connect/` 675 bytes, `/connect-accept/` 920, `/connect-ack/` 750 (names "Alice"/"Bob";
+the `links.json` cases carry the exact `url_utf8_bytes` of their own links). They vary by a few bytes
+from key to key: canonical JSON writes a `/` in standard base64 as `\/`, so the number of slashes in
+the keys and the commitment changes the length. With a `display_name` at its 256-UTF-8-byte cap
+([PROTOCOL.md §8.2](PROTOCOL.md#82-the-three-message-types)) the request link is about 1 010 bytes and
+the accept link about 1 260 (`links.json`, `accept_connect_accept_link_max_display_name`); the ack
+carries no name. **The bound:** a 256-byte name of characters canonical JSON writes as themselves (any
+UTF-8 other than `"`, `\` and `/`) keeps every connect link under about 1 270 bytes. Each `"`, `\` or
+`/` in the name costs two JSON bytes instead of one, about 1.33 more link bytes, so only a name with
+more than about 200 of them can reach 1 536 bytes on the accept link; its sender refuses to build that
+link (`link_too_long`) and asks for a shorter name.
 
 The caps exist because a link's payload is self-contained with no server to pre-validate it, and
 because a JSON decoder materialises the entire value tree in memory *before* any field-level

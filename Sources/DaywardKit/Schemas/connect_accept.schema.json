@@ -10,7 +10,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 256,
-      "description": "Shown to the recipient's human before they decide to accept. Non-empty after trimming, no ASCII control characters and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section), at most 256 Unicode scalars."
+      "description": "Shown to the recipient's human before they decide to accept. Non-empty after trimming, no ASCII control characters and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section), at most 256 UTF-8 BYTES (wire 0.2, PROTOCOL.md 8.2; a longer name is refused as invalid_display_name, and a sender truncates at a grapheme boundary). JSON Schema's maxLength counts code points, so the maxLength of 256 here is only the looser bound implied by the byte cap; the byte cap itself is checked by the decoder, not by this schema."
     },
     "signing_did": {
       "type": "string",
