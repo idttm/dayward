@@ -21,7 +21,7 @@ it is not implemented.
 
 **Releases before 1.0.** A minor release (`0.5` → `0.6`) may break an API or change behaviour both peers
 must share. [`CHANGELOG.md`](../CHANGELOG.md) marks these as **Breaking**. A patch release does neither.
-SwiftPM's plain `from: "0.6.0"` accepts every release below 1.0; use `.upToNextMinor(from: "0.6.0")`.
+SwiftPM's plain `from: "0.7.0"` accepts every release below 1.0; use `.upToNextMinor(from: "0.7.0")`.
 
 **Vectors and schemas.** Within one protocol version, cases that exist keep their inputs and expected
 results, and schema files gain only optional fields. Sets and cases may be added;

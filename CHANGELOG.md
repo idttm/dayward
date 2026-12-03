@@ -4,7 +4,7 @@ Releases cover the whole repository. See [`docs/VERSIONING.md`](docs/VERSIONING.
 dates. Versions before 0.6.0 were developed in a private repository and have no tags here; they are listed
 because peers running them exist.
 
-## 0.7.0 — unreleased
+## 0.7.0 — 2026-12-03
 
 Hybrid post-quantum cryptography. Pairing and every signature stay secure while EITHER the classical OR
 the post-quantum half holds ([SECURITY §15.7](Spec/SECURITY.md)). Wire protocol `0.2`.
