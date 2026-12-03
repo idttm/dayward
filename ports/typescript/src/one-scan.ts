@@ -8,7 +8,7 @@ import { peekPayloadUnverified } from './jws.ts';
 import { computeTag, type AgreementKeySource, type TranscriptIdentities } from './key-confirmation.ts';
 import { Instant } from './internal/time.ts';
 import { asObject, canonicalBytes, parseJson, requireString, type JsonObject } from './internal/json.ts';
-import { checkedText, checkedLowercaseSha256Hex } from './internal/validate.ts';
+import { checkedDisplayName, checkedLowercaseSha256Hex, truncatedDisplayName } from './internal/validate.ts';
 import { bytesEqual, fromBase64Std, fromBase64Url, toBase64Std, toBase64Url } from './internal/bytes.ts';
 import type { DaywardErrorCode } from './errors.ts';
 import {
@@ -16,6 +16,7 @@ import {
   MLDSA65_PUBLIC_KEY_BYTES,
   XWING_CIPHERTEXT_BYTES,
   XWING_PUBLIC_KEY_BYTES,
+  checkedKemPublicKey,
   checkedPqSigningKey,
   requireCommittedPqSigningKey,
   type CompositeSigningKey,
@@ -37,8 +38,7 @@ export function oneScanMessage(kind: OneScanKind, input: unknown): JsonObject {
   const out: JsonObject = { session_id: validateSessionId(requireString(o, 'session_id')) };
   const party = kind === 'invite' ? 'initiator' : kind === 'deposit' ? 'responder' : undefined;
   if (party) {
-    out[`${party}_display_name`] = checkedText(requireString(o, `${party}_display_name`),
-      { maxScalars: 256, requireNonEmpty: true, code: 'invalid_display_name' });
+    out[`${party}_display_name`] = checkedDisplayName(requireString(o, `${party}_display_name`));
     const did = requireString(o, `${party}_did`);
     if (!Ed25519PublicKey.isValidDid(did)) fail('invalid_sender_did', 'invalid one-scan DID');
     out[`${party}_did`] = did;
@@ -67,6 +67,7 @@ export function oneScanMessage(kind: OneScanKind, input: unknown): JsonObject {
     out.key_confirmation = toBase64Std(tag);
     if (kind === 'deposit') {
       out.responder_kem_public_key = bytesField(o, 'responder_kem_public_key', XWING_PUBLIC_KEY_BYTES, 'invalid_kem_public_key');
+      checkedKemPublicKey(fromBase64Std(out.responder_kem_public_key as string));
       out.responder_pq_signing_public_key = bytesField(o, 'responder_pq_signing_public_key', MLDSA65_PUBLIC_KEY_BYTES, 'invalid_pq_signing_key');
     } else if (kind === 'confirm') {
       out.kem_ciphertext = bytesField(o, 'kem_ciphertext', XWING_CIPHERTEXT_BYTES, 'invalid_kem_ciphertext');
@@ -75,8 +76,20 @@ export function oneScanMessage(kind: OneScanKind, input: unknown): JsonObject {
   return out;
 }
 
+/**
+ * The SENDER's encoder: an invite's or deposit's display name is first truncated to whole
+ * grapheme clusters within 256 UTF-8 bytes (PROTOCOL.md §8.2), then every field is validated.
+ * A receiver decodes with `decodeOneScan`/`decodeOneScanQR`, which refuse a longer name.
+ */
 export function encodeOneScan(kind: OneScanKind, input: unknown): Uint8Array {
-  return canonicalBytes(oneScanMessage(kind, input));
+  return canonicalBytes(oneScanMessage(kind, withTruncatedDisplayName(kind, input)));
+}
+
+function withTruncatedDisplayName(kind: OneScanKind, input: unknown): unknown {
+  const field = kind === 'invite' ? 'initiator_display_name' : kind === 'deposit' ? 'responder_display_name' : undefined;
+  if (field === undefined || input === null || typeof input !== 'object' || Array.isArray(input)) return input;
+  const name = (input as Record<string, unknown>)[field];
+  return typeof name === 'string' ? { ...(input as Record<string, unknown>), [field]: truncatedDisplayName(name) } : input;
 }
 export function decodeOneScan(kind: OneScanKind, input: string | Uint8Array): JsonObject {
   return oneScanMessage(kind, parseJson(input));
@@ -102,7 +115,7 @@ export function decodeOneScanQR(text: string): { invite: JsonObject; rawBytes: U
   return { invite: oneScanMessage('invite', parsed), rawBytes };
 }
 export function checkOneScanFreshness(expiresAt: Instant, now: Instant): void {
-  if (now.epochSeconds > expiresAt.epochSeconds) fail('link_expired', 'invite expired');
+  if (now.epochSeconds > expiresAt.epochSeconds) fail('expired', 'invite expired');
 }
 export function oneScanDeadline(expiresAt: Instant, now: Instant, maxLifetimeSeconds: number): Instant {
   if (!Number.isFinite(maxLifetimeSeconds) || maxLifetimeSeconds <= 0) fail('invalid_timestamp', 'positive finite lifetime required');
@@ -177,23 +190,39 @@ export interface OpenedFirstContact {
  * the composite signature is verified, the sender binding, `pair_id` = `mid` and the recipient
  * check are enforced, then the bootstrap envelope is decrypted.
  *
- * `senderAgreementPublicKey` is the key from your own record (the QR for the scanner, the locked
- * deposit for the shower); omit it only when opening a deposit, where the wrapper's is used and
- * MUST then be compared with the signed deposit (`checkDepositAgainstWrapper`).
+ * `senderAgreementPublicKey` is the key from your own record (the QR for the scanner, the pinned
+ * or locked deposit's key afterwards); the wrapper's copy must equal it
+ * (`sender_agreement_key_mismatch`). Omit it only when opening a deposit, where the wrapper's is
+ * used and MUST then be compared with the signed deposit (`checkDepositAgainstWrapper`).
  */
 export function openFirstContact(message: OneScanFirstContact, params: {
   readonly myAgreementPrivateKey: X25519PrivateKey;
   readonly pairId: string;
   readonly expectedRecipientDid: Did;
-  readonly senderPq: FirstContactSenderPq;
   readonly expectedSenderDid?: Did;
-  readonly senderAgreementPublicKey?: X25519PublicKey;
-}): OpenedFirstContact {
+} & (
+  | { readonly senderPq: { readonly fromWrapper: true }; readonly senderAgreementPublicKey?: undefined }
+  // The scanner (and every pinned sender) MUST name the key it holds: the QR's or the pinned one.
+  | { readonly senderPq: { readonly commitment: Uint8Array } | { readonly pinned: Uint8Array }; readonly senderAgreementPublicKey: X25519PublicKey }
+)): OpenedFirstContact {
   if (!Ed25519PublicKey.isValidDid(params.expectedRecipientDid)) fail('invalid_recipient_did', 'expected local DID is required');
+  // (1) The wrapper's ML-DSA-65 key: against the QR's commitment, or the pinned key.
   const pq = checkedPqSigningKey(message.senderPqSigningPublicKey);
   if ('commitment' in params.senderPq) requireCommittedPqSigningKey(pq, params.senderPq.commitment);
   if ('pinned' in params.senderPq && !bytesEqual(pq, params.senderPq.pinned)) {
-    fail('pq_signing_key_mismatch', 'the sender\'s ML-DSA-65 key differs from the pinned one');
+    fail('pinned_pq_signing_key_mismatch', 'the sender\'s ML-DSA-65 key differs from the pinned one');
+  }
+  // (2) The wrapper's agreement key is cross-checked, never trusted and never silently ignored:
+  // it must equal the key from this device's own record (the QR's, the pinned one) BEFORE the
+  // signature is verified, and the envelope is opened with the recorded key (§13.10.3).
+  if (!('fromWrapper' in params.senderPq) && params.senderAgreementPublicKey === undefined) {
+    fail('sender_agreement_key_mismatch', 'the scanner must name the agreement key it holds');
+  }
+  if (
+    params.senderAgreementPublicKey !== undefined &&
+    !bytesEqual(message.senderAgreementPublicKey.bytes, params.senderAgreementPublicKey.bytes)
+  ) {
+    fail('sender_agreement_key_mismatch', 'the wrapper\'s agreement key is not the recorded one');
   }
   const claimed = decodeSealedEnvelope(peekPayloadUnverified(message.jws, 'envelope'));
   if (params.expectedSenderDid !== undefined && claimed.senderDid !== params.expectedSenderDid) {
@@ -217,12 +246,33 @@ export function openFirstContact(message: OneScanFirstContact, params: {
  * equal the envelope's sender and the wrapper's two keys. Successful decryption is NOT that check.
  */
 export function checkDepositAgainstWrapper(deposit: JsonObject, opened: OpenedFirstContact): void {
-  if (deposit.responder_did !== opened.senderDid) fail('sender_binding_mismatch', 'responder_did is not the envelope\'s sender');
   if (deposit.responder_agreement_public_key !== opened.senderAgreementPublicKey.toBase64()) {
-    fail('invalid_agreement_key', 'the deposit\'s agreement key differs from the wrapper\'s');
+    fail('sender_agreement_key_mismatch', 'the deposit\'s agreement key differs from the wrapper\'s');
   }
+  if (deposit.responder_did !== opened.senderDid) fail('responder_did_mismatch', 'responder_did is not the envelope\'s signer');
   if (deposit.responder_pq_signing_public_key !== toBase64Std(opened.senderPqSigningPublicKey)) {
-    fail('pq_signing_key_mismatch', 'the deposit\'s ML-DSA-65 key differs from the wrapper\'s');
+    fail('pinned_pq_signing_key_mismatch', 'the deposit\'s ML-DSA-65 key differs from the wrapper\'s');
+  }
+}
+
+/**
+ * The cheap gates of an opened one-scan message, run BEFORE its key-confirmation tag
+ * (TRANSPORT.md §13.10.3, steps 5–6): `session_id` against the invite's (`session_mismatch`),
+ * then the binding hash against the value this device holds — a deposit's `qr_payload_hash`
+ * against the hash of the QR it showed (`qr_payload_hash_mismatch`); a receipt's, confirm's or
+ * decline's deposit hash against the `deposit_binding_hash` it holds (`deposit_hash_mismatch`).
+ * So a wrong deposit reports as a hash mismatch, never as a key-confirmation failure.
+ * `message` is a decoded, validated value (`decodeOneScan`).
+ */
+export function checkOneScanBinding(kind: Exclude<OneScanKind, 'invite'>, message: JsonObject, expected: {
+  readonly sessionId: string;
+  /** The QR payload hash (deposit) or the `deposit_binding_hash` (receipt, confirm, decline). */
+  readonly bindingHash: string;
+}): void {
+  if (message.session_id !== expected.sessionId) fail('session_mismatch', 'the message names another session');
+  const field = { deposit: 'qr_payload_hash', confirm: 'deposit_hash', decline: 'declined_deposit_hash', receipt: 'accepted_deposit_hash' }[kind];
+  if (message[field] !== expected.bindingHash) {
+    fail(kind === 'deposit' ? 'qr_payload_hash_mismatch' : 'deposit_hash_mismatch', `${field} is not the one this device holds`);
   }
 }
 

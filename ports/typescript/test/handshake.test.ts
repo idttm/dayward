@@ -231,8 +231,8 @@ describe('a complete pairing', () => {
     const now = Instant.fromEpochSeconds(1_800_000_000);
     checkFreshness(Instant.fromEpochSeconds(now.epochSeconds - 72 * 3600), now);
     checkFreshness(Instant.fromEpochSeconds(now.epochSeconds + 300), now);
-    throws(() => checkFreshness(Instant.fromEpochSeconds(now.epochSeconds - 72 * 3600 - 1), now), code('link_expired'));
-    throws(() => checkFreshness(Instant.fromEpochSeconds(now.epochSeconds + 301), now), code('link_from_the_future'));
+    throws(() => checkFreshness(Instant.fromEpochSeconds(now.epochSeconds - 72 * 3600 - 1), now), code('expired'));
+    throws(() => checkFreshness(Instant.fromEpochSeconds(now.epochSeconds + 301), now), code('sent_in_future'));
   });
 
   it('a signer refuses to claim a DID it does not hold', () => {

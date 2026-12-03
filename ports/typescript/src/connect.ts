@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { fail, type DaywardErrorCode } from './errors.ts';
 import { X25519PublicKey, Ed25519PublicKey, type Ed25519PrivateKey, type Did } from './keys.ts';
 import { Instant } from './internal/time.ts';
-import { checkedLowercaseSha256Hex, checkedText } from './internal/validate.ts';
+import { checkedDisplayName, checkedLowercaseSha256Hex, checkedText } from './internal/validate.ts';
 import { bytesEqual, fromBase64Std, toBase64Std, toHexLower, utf8 } from './internal/bytes.ts';
 import { asObject, canonicalBytes, optionalString, parseJson, requireString, type JsonObject } from './internal/json.ts';
 import { peekPayloadUnverified, signCompact, verifyCompact } from './jws.ts';
@@ -12,6 +12,7 @@ import {
   MLDSA65_PUBLIC_KEY_BYTES,
   XWING_CIPHERTEXT_BYTES,
   XWING_PUBLIC_KEY_BYTES,
+  checkedKemPublicKey,
   requireCommittedPqSigningKey,
   type CompositeSigningKey,
 } from './pq.ts';
@@ -100,8 +101,9 @@ export function validateSessionId(value: string): string {
   return checkedText(value, { maxScalars: MAX_TEXT_SCALARS, requireNonEmpty: true, code: 'invalid_session_id' });
 }
 
+/** Any failure is `invalid_display_name`; the cap is 256 UTF-8 BYTES (PROTOCOL.md §8.2, §8.11). */
 export function validateDisplayName(value: string): string {
-  return checkedText(value, { maxScalars: MAX_TEXT_SCALARS, requireNonEmpty: true, code: 'malformed_payload' });
+  return checkedDisplayName(value);
 }
 
 function requireDid(o: JsonObject, key: string, code: 'invalid_sender_did' | 'malformed_payload'): Did {
@@ -214,7 +216,7 @@ export function decodeConnectAck(o: JsonObject): ConnectAck {
 
 export function encodeConnectAcceptCarrier(c: ConnectAcceptCarrier): JsonObject {
   return {
-    kem_public_key: toBase64Std(checkedLength(c.kemPublicKey, XWING_PUBLIC_KEY_BYTES, 'invalid_kem_public_key')),
+    kem_public_key: toBase64Std(checkedKemPublicKey(c.kemPublicKey)),
     pq_carrier_capability: toBase64Std(checkedLength(c.pqCarrierCapability, PQ_CARRIER_CAPABILITY_BYTES, 'invalid_pq_carrier_capability')),
     pq_signing_public_key: toBase64Std(checkedLength(c.pqSigningPublicKey, MLDSA65_PUBLIC_KEY_BYTES, 'invalid_pq_signing_key')),
     request_hash: checkedLowercaseSha256Hex(c.requestHash, 'invalid_request_hash'),
@@ -230,7 +232,7 @@ export function decodeConnectAcceptCarrier(o: JsonObject): ConnectAcceptCarrier 
     requestHash: checkedLowercaseSha256Hex(requireString(o, 'request_hash'), 'invalid_request_hash'),
     pqCarrierCapability: requireBytes(o, 'pq_carrier_capability', PQ_CARRIER_CAPABILITY_BYTES, 'invalid_pq_carrier_capability'),
     pqSigningPublicKey: requireBytes(o, 'pq_signing_public_key', MLDSA65_PUBLIC_KEY_BYTES, 'invalid_pq_signing_key'),
-    kemPublicKey: requireBytes(o, 'kem_public_key', XWING_PUBLIC_KEY_BYTES, 'invalid_kem_public_key'),
+    kemPublicKey: checkedKemPublicKey(requireBytes(o, 'kem_public_key', XWING_PUBLIC_KEY_BYTES, 'invalid_kem_public_key')),
   };
 }
 

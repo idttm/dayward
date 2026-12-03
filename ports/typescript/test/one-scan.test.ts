@@ -2,7 +2,7 @@ import { strictEqual, deepStrictEqual, throws } from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { it } from 'node:test';
 import {
-  Ed25519PrivateKey, X25519PrivateKey, Instant, PairIdentity, derivePairIdChecked,
+  Ed25519PrivateKey, X25519PrivateKey, X25519PublicKey, Instant, PairIdentity, derivePairIdChecked,
   encapsulatePairSecret, decapsulatePairSecret,
 } from '../src/index.ts';
 import {
@@ -75,7 +75,7 @@ it('one scan end to end: the QR commits to the shower\'s ML-DSA key, both sides 
   // ─── B checks A's ML-DSA key against the QR commitment, decapsulates, verifies the claim ───
   const commitment = Buffer.from(invite.initiator_pq_signing_key_commitment as string, 'base64');
   const confirmSeenByB = openFirstContact(confirmWrapper, { myAgreementPrivateKey: b.agreement, pairId, expectedRecipientDid: b.did,
-    senderPq: { commitment }, expectedSenderDid: a.did });
+    senderPq: { commitment }, senderAgreementPublicKey: X25519PublicKey.fromBase64(invite.initiator_agreement_public_key as string), expectedSenderDid: a.did });
   const c = decodeOneScan('confirm', confirmSeenByB.plaintext);
   const bSecret = decapsulatePairSecret({ myAgreementPrivateKey: b.agreement, myKemPrivateKey: b.kem,
     parties: oneScanPairSecretParties(invite, deposit, confirmSeenByB.senderPqSigningPublicKey),
@@ -90,7 +90,7 @@ it('one scan end to end: the QR commits to the shower\'s ML-DSA key, both sides 
   // A confirm signed with any ML-DSA key but the committed one is refused before decapsulation.
   const other = PairIdentity.generate();
   throws(() => openFirstContact(confirmWrapper, { myAgreementPrivateKey: b.agreement, pairId, expectedRecipientDid: b.did,
-    senderPq: { commitment: other.pqSigningKeyCommitment } }), code('pq_signing_key_commitment_mismatch'));
+    senderPq: { commitment: other.pqSigningKeyCommitment }, senderAgreementPublicKey: a.agreement.publicKey }), code('pq_signing_key_commitment_mismatch'));
 });
 it('clamps expiry and requires a positive finite policy lifetime', () => {
   const now = Instant.fromEpochSeconds(1000);

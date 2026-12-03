@@ -24,6 +24,7 @@ import {
   type ConnectRequest,
 } from './connect.ts';
 import type { Instant } from './internal/time.ts';
+import { truncatedDisplayName } from './internal/validate.ts';
 
 /**
  * The three-leg connect flow of wire 0.2 (PROTOCOL.md §8.1, §8.6, §8.9, §8.10), as four calls:
@@ -77,7 +78,8 @@ export function makeConnectRequest(params: {
   readonly sessionId: string;
 }): ConnectLegMessage<ConnectRequest> {
   const value: ConnectRequest = {
-    displayName: params.displayName,
+    // A sender truncates, never refuses, a long name (PROTOCOL.md §8.2).
+    displayName: truncatedDisplayName(params.displayName),
     signingDid: params.initiator.did,
     agreementPublicKey: params.initiator.agreement.publicKey,
     sentAt: params.sentAt,
@@ -131,7 +133,7 @@ export function makeConnectAccept(params: {
   }));
 
   const value: ConnectAccept = {
-    displayName: params.displayName,
+    displayName: truncatedDisplayName(params.displayName),
     signingDid: responder.did,
     agreementPublicKey: responder.agreement.publicKey,
     sentAt: params.sentAt,

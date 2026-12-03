@@ -46,6 +46,8 @@ const PHASE_OF_CODE: Readonly<Record<string, string>> = {
   invalid_fragment_payload: 'link_parse',
   payload_too_large: 'link_parse',
   invalid_link: 'link_parse',
+  legacy_protocol: 'link_parse',
+  link_too_long: 'link_parse',
   proof_of_possession_failed: 'jws_purpose_check',
   session_mismatch: 'session_id_binding_check',
 };
@@ -93,9 +95,9 @@ export const links: CaseHandler = (c, set) => {
     if (leg === 'accept') {
       verifyConnectAcceptCarrier([carrier], value as ConnectAccept);
     } else {
-      const leg1 = (set.cases as readonly VectorCase[]).find((x) => x.name === 'accept_connect_link_leg1') as VectorCase;
-      const request = parseConnectLink(urlOf(leg1), 'request', config).value;
-      verifyConnectAckCarrier([carrier], value as ConnectAck, request.initiatorPqSigningKeyCommitment);
+      // §8.10.3 step 6 against the case's own leg-1 commitment (self-contained since the spec pass).
+      const commitment = fromBase64Url(c.leg1_initiator_pq_signing_key_commitment_b64 as string);
+      verifyConnectAckCarrier([carrier], value as ConnectAck, commitment);
     }
   });
 

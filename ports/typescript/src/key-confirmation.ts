@@ -248,6 +248,9 @@ export function computeTag(inputs: ConfirmationInputs): Uint8Array {
  * function has no nullable parameters to be tempted by.
  */
 export function verifyTag(inputs: ConfirmationInputs, presented: Uint8Array): void {
-  if (presented.length !== 32) fail('tag_mismatch', 'a confirmation tag is 32 bytes');
-  if (!constantTimeEqual(computeTag(inputs), presented)) fail('tag_mismatch', 'key confirmation failed');
+  // §8.11: the receipt leg's refusal is `key_confirmation_mismatch` (named so for history);
+  // every other leg's is `tag_mismatch`.
+  const code = inputs.leg === 'one_scan_receipt' ? 'key_confirmation_mismatch' : 'tag_mismatch';
+  if (presented.length !== 32) fail(code, 'a confirmation tag is 32 bytes');
+  if (!constantTimeEqual(computeTag(inputs), presented)) fail(code, 'key confirmation failed');
 }
