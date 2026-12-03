@@ -736,6 +736,12 @@ public enum ConnectError: Error, Equatable, Sendable {
     /// An ML-DSA-65 key commitment (`initiator_pq_signing_key_commitment`)
     /// was not exactly 32 bytes. Associated value: the byte count.
     case invalidPQSigningKeyCommitment(Int)
+    /// A `pq_carrier_capability` (wire 0.2, legs 2 and 3) was not exactly
+    /// 16 bytes. Associated value: the byte count.
+    case invalidPQCarrierCapability(Int)
+    /// A `pq_carrier_hash` (wire 0.2, legs 2 and 3) was not exactly 32
+    /// bytes. Associated value: the byte count.
+    case invalidPQCarrierHash(Int)
 }
 
 /// Shared validation for `ConnectRequest`/`ConnectAccept`'s fields — this
@@ -879,6 +885,18 @@ enum ConnectValidation {
     /// An X-Wing ciphertext: exactly 1120 bytes. (There is no structural
     /// check beyond the length; a garbled ciphertext decapsulates to an
     /// unrelated secret and the key-confirmation tag refuses it.)
+    static func validatePQCarrierCapability(_ value: Data) throws {
+        guard value.count == ConnectPQCarrier.capabilityByteCount else {
+            throw ConnectError.invalidPQCarrierCapability(value.count)
+        }
+    }
+
+    static func validatePQCarrierHash(_ value: Data) throws {
+        guard value.count == ConnectPQCarrier.hashByteCount else {
+            throw ConnectError.invalidPQCarrierHash(value.count)
+        }
+    }
+
     static func validateKEMCiphertext(_ value: Data) throws {
         guard value.count == PostQuantumSizes.kemCiphertext else {
             throw ConnectError.invalidKEMCiphertext(value.count)
@@ -1057,9 +1075,10 @@ enum ConnectValidation {
 /// `initiatorPQSigningKeyCommitment`, the 32-byte SHA-256 of the
 /// initiator's ML-DSA-65 key, and it is signed with Ed25519 ALONE
 /// (`JWSPurpose.connectRequest`, RFC 8037 `EdDSA`). The key itself arrives
-/// on leg 3 (`ConnectAck.pqSigningPublicKey`, composite-signed) and the
-/// responder refuses it unless it matches this commitment
-/// (`SignedConnectAck.verifyAndExtract(initiatorPQSigningKeyCommitment:)`).
+/// on leg 3 in the composite-signed PQ carrier
+/// (`ConnectAckCarrier.pqSigningPublicKey`) and the responder refuses it
+/// unless it matches this commitment
+/// (`ConnectAckCarrier.verify(_:for:initiatorPQSigningKeyCommitment:)`).
 ///
 /// WIRE CONTRACT: `display_name`, `signing_did`, `agreement_public_key`
 /// (standard base64 of raw 32-byte X25519 public key bytes), `sent_at`,
@@ -1179,14 +1198,20 @@ public struct ConnectRequest: Codable, Sendable, Equatable {
 /// to complete a NEW pairing. Existing `.active` pairs are entirely
 /// unaffected (nothing about the message path changes).
 ///
-/// 0.7 (wire 0.2): the responder advertises BOTH its post-quantum keys
-/// here — `pqSigningPublicKey` (ML-DSA-65, which also verifies this
-/// leg's composite signature) and `kemPublicKey` (X-Wing, which the
-/// initiator encapsulates to before it builds `ConnectAck`).
+/// 0.7 (wire 0.2): THIS LEG STAYS SMALL, like leg 1. It rides a link, so it
+/// is signed with Ed25519 ALONE (`JWSPurpose.connectAccept`, `EdDSA`) and
+/// carries none of the responder's post-quantum keys. They travel in the
+/// leg's PQ CARRIER (`ConnectAcceptCarrier`, `ConnectPQCarrier.swift`), a
+/// composite-signed blob the responder posts to the relay BEFORE it shares
+/// this link, at the mailbox `ConnectPQCarrier.mailboxAddress(capability:)`
+/// derives from `pqCarrierCapability`. `pqCarrierHash` is SHA-256 of the
+/// carrier's exact bytes: the initiator refuses any carrier that does not
+/// hash to it, before it decodes or verifies anything in it.
 ///
 /// WIRE CONTRACT: `display_name`, `signing_did`, `agreement_public_key`,
 /// `sent_at`, `session_id` (all as `ConnectRequest`), PLUS `request_hash`,
-/// `key_confirmation`, `pq_signing_public_key` and `kem_public_key`.
+/// `key_confirmation`, `pq_carrier_capability` (standard base64 of 16
+/// bytes) and `pq_carrier_hash` (standard base64 of 32 bytes).
 public struct ConnectAccept: Codable, Sendable, Equatable {
     public let displayName: String
     public let signingDID: String
@@ -1206,19 +1231,19 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
     /// without one.
     public let keyConfirmation: Data
 
-    /// The responder's ML-DSA-65 public key (1952 bytes) — bound and pinned
-    /// exactly as `ConnectRequest.pqSigningPublicKey` is.
-    public let pqSigningPublicKey: Data
+    /// 16 fresh random bytes naming the relay mailbox of this leg's PQ
+    /// carrier (`ConnectPQCarrier.mailboxAddress(capability:)`). Only a
+    /// holder of this link can compute that address.
+    public let pqCarrierCapability: Data
 
-    /// The responder's X-Wing public key (1216 bytes). The initiator
-    /// encapsulates to it (`PairSecret.encapsulate`) once this accept has
-    /// verified, and returns the ciphertext in `ConnectAck.kemCiphertext`.
-    public let kemPublicKey: Data
+    /// SHA-256 of the exact bytes of this leg's PQ carrier
+    /// (`ConnectPQCarrier.hash(of:)`), 32 bytes.
+    public let pqCarrierHash: Data
 
     public init(
         displayName: String, signingDID: String, agreementPublicKey: Data, sentAt: Date,
         sessionId: String, requestHash: String, keyConfirmation: Data,
-        pqSigningPublicKey: Data, kemPublicKey: Data
+        pqCarrierCapability: Data, pqCarrierHash: Data
     ) throws {
         try ConnectValidation.validateDisplayName(displayName)
         try ConnectValidation.validateSigningDID(signingDID)
@@ -1226,10 +1251,8 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
         try ConnectValidation.validateSessionId(sessionId)
         try ConnectValidation.validateRequestHash(requestHash)
         try ConnectValidation.validateKeyConfirmation(keyConfirmation)
-        try ConnectValidation.validatePQSigningPublicKey(pqSigningPublicKey)
-        try ConnectValidation.validateKEMPublicKey(kemPublicKey)
-        self.pqSigningPublicKey = pqSigningPublicKey
-        self.kemPublicKey = kemPublicKey
+        try ConnectValidation.validatePQCarrierCapability(pqCarrierCapability)
+        try ConnectValidation.validatePQCarrierHash(pqCarrierHash)
         self.displayName = displayName
         self.signingDID = signingDID
         self.agreementPublicKey = agreementPublicKey
@@ -1237,6 +1260,17 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
         self.sessionId = sessionId
         self.requestHash = requestHash
         self.keyConfirmation = keyConfirmation
+        self.pqCarrierCapability = pqCarrierCapability
+        self.pqCarrierHash = pqCarrierHash
+    }
+
+    /// The relay mailbox this leg's PQ carrier was posted to — what the
+    /// initiator fetches (`GET /pair/{address}/messages`) before it calls
+    /// `ConnectFlow.makeAck`.
+    public var pqCarrierMailboxAddress: String {
+        // Force-try is safe: the capability's length was validated at init.
+        // swiftlint:disable:next force_try
+        try! ConnectPQCarrier.mailboxAddress(capability: pqCarrierCapability)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1247,8 +1281,8 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
         case sessionId = "session_id"
         case requestHash = "request_hash"
         case keyConfirmation = "key_confirmation"
-        case pqSigningPublicKey = "pq_signing_public_key"
-        case kemPublicKey = "kem_public_key"
+        case pqCarrierCapability = "pq_carrier_capability"
+        case pqCarrierHash = "pq_carrier_hash"
     }
 
     /// `container.decode`, NEVER `decodeIfPresent`, for
@@ -1265,8 +1299,8 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
             sessionId: try container.decode(String.self, forKey: .sessionId),
             requestHash: try container.decode(String.self, forKey: .requestHash),
             keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation),
-            pqSigningPublicKey: try container.decode(Data.self, forKey: .pqSigningPublicKey),
-            kemPublicKey: try container.decode(Data.self, forKey: .kemPublicKey)
+            pqCarrierCapability: try container.decode(Data.self, forKey: .pqCarrierCapability),
+            pqCarrierHash: try container.decode(Data.self, forKey: .pqCarrierHash)
         )
     }
 }
@@ -1313,20 +1347,18 @@ public struct ConnectAccept: Codable, Sendable, Equatable {
 ///    `ConnectConfirmationTranscript.bindingHash`'s doc explains why that
 ///    transitively covers the whole prior transcript.
 ///
-/// 0.7 (wire 0.2): the ack also carries the initiator's post-quantum
-/// material, which leg 1 could not (the link must stay small):
-///  - `pqSigningPublicKey`: the initiator's ML-DSA-65 key. The responder
-///    refuses it unless `SHA-256(key)` equals the
-///    `ConnectRequest.initiatorPQSigningKeyCommitment` it pinned from leg 1
-///    (`SignedConnectError.pqSigningKeyCommitmentMismatch`), then verifies
-///    this leg's composite signature under it and pins it.
-///  - `kemCiphertext`: the X-Wing ciphertext the initiator encapsulated to
-///    `ConnectAccept.kemPublicKey`. The responder decapsulates it
-///    (`PairSecret.decapsulate`) BEFORE checking `keyConfirmation`, which
-///    (leg `.ack`) is keyed from the resulting `PairSecret`.
+/// 0.7 (wire 0.2): like legs 1 and 2, THIS LEG STAYS SMALL and is signed
+/// with Ed25519 alone (`JWSPurpose.connectAck`). The initiator's
+/// post-quantum material — its ML-DSA-65 key (which must match leg 1's
+/// `initiator_pq_signing_key_commitment`) and the X-Wing ciphertext — rides
+/// the leg's PQ CARRIER (`ConnectAckCarrier`), posted to the relay before
+/// this link is shared, at the mailbox derived from `pqCarrierCapability`;
+/// `pqCarrierHash` is SHA-256 of its exact bytes. `keyConfirmation` (leg
+/// `.ack`) is keyed from the `PairSecret`, whose transcript binds both
+/// carriers' capabilities and hashes.
 ///
 /// WIRE CONTRACT: `session_id`, `signing_did`, `accept_hash`,
-/// `key_confirmation`, `pq_signing_public_key`, `kem_ciphertext`.
+/// `key_confirmation`, `pq_carrier_capability`, `pq_carrier_hash`.
 public struct ConnectAck: Codable, Sendable, Equatable {
     /// The handshake session id — see this type's doc.
     public let sessionId: String
@@ -1338,28 +1370,36 @@ public struct ConnectAck: Codable, Sendable, Equatable {
     /// `ConnectConfirmationTranscript(leg: .ack, bindingHash: acceptHash,
     /// …)`. REQUIRED; there is no valid `ConnectAck` without one.
     public let keyConfirmation: Data
-    /// The initiator's ML-DSA-65 public key (1952 bytes) — see this type's
-    /// doc.
-    public let pqSigningPublicKey: Data
-    /// The X-Wing ciphertext (1120 bytes) — see this type's doc.
-    public let kemCiphertext: Data
+    /// 16 fresh random bytes naming the relay mailbox of this leg's PQ
+    /// carrier — see `ConnectAccept.pqCarrierCapability`.
+    public let pqCarrierCapability: Data
+    /// SHA-256 of the exact bytes of this leg's PQ carrier, 32 bytes.
+    public let pqCarrierHash: Data
 
     public init(
         sessionId: String, signingDID: String, acceptHash: String, keyConfirmation: Data,
-        pqSigningPublicKey: Data, kemCiphertext: Data
+        pqCarrierCapability: Data, pqCarrierHash: Data
     ) throws {
         try ConnectValidation.validateSessionId(sessionId)
         try ConnectValidation.validateSigningDID(signingDID)
         try ConnectValidation.validateAcceptHash(acceptHash)
         try ConnectValidation.validateKeyConfirmation(keyConfirmation)
-        try ConnectValidation.validatePQSigningPublicKey(pqSigningPublicKey)
-        try ConnectValidation.validateKEMCiphertext(kemCiphertext)
+        try ConnectValidation.validatePQCarrierCapability(pqCarrierCapability)
+        try ConnectValidation.validatePQCarrierHash(pqCarrierHash)
         self.sessionId = sessionId
         self.signingDID = signingDID
         self.acceptHash = acceptHash
         self.keyConfirmation = keyConfirmation
-        self.pqSigningPublicKey = pqSigningPublicKey
-        self.kemCiphertext = kemCiphertext
+        self.pqCarrierCapability = pqCarrierCapability
+        self.pqCarrierHash = pqCarrierHash
+    }
+
+    /// The relay mailbox this leg's PQ carrier was posted to — what the
+    /// responder fetches before it calls `ConnectFlow.completeAsResponder`.
+    public var pqCarrierMailboxAddress: String {
+        // Force-try is safe: the capability's length was validated at init.
+        // swiftlint:disable:next force_try
+        try! ConnectPQCarrier.mailboxAddress(capability: pqCarrierCapability)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1367,8 +1407,8 @@ public struct ConnectAck: Codable, Sendable, Equatable {
         case signingDID = "signing_did"
         case acceptHash = "accept_hash"
         case keyConfirmation = "key_confirmation"
-        case pqSigningPublicKey = "pq_signing_public_key"
-        case kemCiphertext = "kem_ciphertext"
+        case pqCarrierCapability = "pq_carrier_capability"
+        case pqCarrierHash = "pq_carrier_hash"
     }
 
     /// Routes through `init` so a hand-crafted payload can't smuggle a
@@ -1383,8 +1423,8 @@ public struct ConnectAck: Codable, Sendable, Equatable {
             signingDID: try container.decode(String.self, forKey: .signingDID),
             acceptHash: try container.decode(String.self, forKey: .acceptHash),
             keyConfirmation: try container.decode(Data.self, forKey: .keyConfirmation),
-            pqSigningPublicKey: try container.decode(Data.self, forKey: .pqSigningPublicKey),
-            kemCiphertext: try container.decode(Data.self, forKey: .kemCiphertext)
+            pqCarrierCapability: try container.decode(Data.self, forKey: .pqCarrierCapability),
+            pqCarrierHash: try container.decode(Data.self, forKey: .pqCarrierHash)
         )
     }
 }

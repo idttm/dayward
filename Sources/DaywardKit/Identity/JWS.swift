@@ -2,11 +2,13 @@
 // DaywardKit
 //
 // JWS compact serialization (RFC 7515) restricted to the two algorithms this
-// package speaks since 0.7: the COMPOSITE `DW-MLDSA65-Ed25519-v1` (every
-// purpose but one) and plain RFC 8037 `EdDSA` (the connect link's leg 1,
-// `JWSPurpose.connectRequest`, and nothing else). Every signature DaywardKit
-// produces or checks — `SignedEnvelope`, `MandateSigner`,
-// `SignedConnectRequest`/`Accept`/`Ack` — goes through this file.
+// package speaks since 0.7: the COMPOSITE `DW-MLDSA65-Ed25519-v1` (envelopes,
+// mandates and the two connect PQ carriers) and plain RFC 8037 `EdDSA` (the
+// three connect LINKS — `JWSPurpose.connectRequest`/`.connectAccept`/
+// `.connectAck` — and nothing else). Every signature DaywardKit produces or
+// checks — `SignedEnvelope`, `MandateSigner`, `SignedConnectRequest`/
+// `Accept`/`Ack`, `ConnectAcceptCarrier`/`ConnectAckCarrier` — goes through
+// this file.
 //
 // COMPOSITE SIGNATURE (Spec/PROTOCOL.md §5.1). With `SI` the RFC 7515 §5.1
 // signing input `ASCII(base64url(header) ‖ '.' ‖ base64url(payload))` and
@@ -101,8 +103,8 @@ public enum JWSError: Error, Equatable, Sendable {
     /// "the other phone must update" instead of "this was forged". It is
     /// still a refusal: nothing from a 0.6 peer is ever accepted.
     case legacyProtocol
-    /// A composite entry point was called for the one classical purpose
-    /// (`.connectRequest`), or the classical entry point for a composite
+    /// A composite entry point was called for a classical purpose (the
+    /// three connect links), or the classical entry point for a composite
     /// purpose — a caller bug, never a wire condition.
     case algorithmNotAllowedForPurpose
 }
@@ -140,6 +142,13 @@ public enum JWSPurpose: Sendable, Equatable {
     case connectRequest
     case connectAccept
     case connectAck
+    /// Leg 2's PQ carrier (`ConnectAcceptCarrier`, `ConnectPQCarrier.swift`):
+    /// the responder's ML-DSA-65 and X-Wing keys, composite-signed, posted
+    /// to the relay.
+    case connectAcceptCarrier
+    /// Leg 3's PQ carrier (`ConnectAckCarrier`): the initiator's ML-DSA-65
+    /// key and the X-Wing ciphertext, composite-signed, posted to the relay.
+    case connectAckCarrier
 
     /// The exact pinned protected-header BYTES for this purpose —
     /// `.sortedKeys` JSON (`alg` before `typ`), no spaces — PINNED
@@ -152,24 +161,35 @@ public enum JWSPurpose: Sendable, Equatable {
         switch self {
         case .envelope: return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-env+jws"}"#.utf8)
         case .mandate: return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-mnd+jws"}"#.utf8)
-        // The ONE classical header (see `isComposite`). Its `typ` differs
-        // from 0.6's `rdv-connect-req+jws` so a 0.6 request is told apart
-        // (`JWSError.legacyProtocol`) rather than half-parsed.
+        // The three classical headers (see `isComposite`) — the connect
+        // LINKS. Each `typ` differs from 0.6's (`rdv-connect-req+jws` etc.)
+        // so a 0.6 link is told apart (`JWSError.legacyProtocol`) rather than
+        // half-parsed.
         case .connectRequest: return Data(#"{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}"#.utf8)
-        case .connectAccept: return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-acc+jws"}"#.utf8)
-        case .connectAck: return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-ack+jws"}"#.utf8)
+        case .connectAccept: return Data(#"{"alg":"EdDSA","typ":"rdv-connect-acc-v2+jws"}"#.utf8)
+        case .connectAck: return Data(#"{"alg":"EdDSA","typ":"rdv-connect-ack-v2+jws"}"#.utf8)
+        case .connectAcceptCarrier:
+            return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-acc-pq+jws"}"#.utf8)
+        case .connectAckCarrier:
+            return Data(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-ack-pq+jws"}"#.utf8)
         }
     }
 
-    /// `false` for exactly one purpose: `.connectRequest`, the connect
-    /// link's leg 1, which is signed with Ed25519 ALONE (RFC 8037 `EdDSA`)
-    /// so the link stays near 1 KB (an ML-DSA-65 key plus signature would
-    /// add ~7 KB before base64). The leg carries a SHA-256 commitment to
-    /// the initiator's ML-DSA-65 key instead, and the key itself arrives,
-    /// composite-signed, on leg 3 (`ConnectAck`). Every other purpose is
-    /// composite. A purpose's algorithm is fixed by its pinned header, so a
-    /// classical signature can never stand in for a composite one.
-    public var isComposite: Bool { self != .connectRequest }
+    /// `false` for exactly the three connect LINKS (`.connectRequest`,
+    /// `.connectAccept`, `.connectAck`), which are signed with Ed25519 ALONE
+    /// (RFC 8037 `EdDSA`) so each link stays under 1.5 KB (an ML-DSA-65 key
+    /// plus signature would add ~7 KB before base64). Their post-quantum
+    /// material rides the two composite-signed PQ carriers
+    /// (`.connectAcceptCarrier`, `.connectAckCarrier`), each bound to its
+    /// link by SHA-256. Every other purpose is composite. A purpose's
+    /// algorithm is fixed by its pinned header, so a classical signature can
+    /// never stand in for a composite one.
+    public var isComposite: Bool {
+        switch self {
+        case .connectRequest, .connectAccept, .connectAck: return false
+        case .envelope, .mandate, .connectAcceptCarrier, .connectAckCarrier: return true
+        }
+    }
 
     /// The five exact protected headers Dayward 0.6 (wire 0.1) signed
     /// under. Recognised BEFORE the purpose check so a peer on the old
@@ -185,7 +205,7 @@ public enum JWSPurpose: Sendable, Equatable {
 }
 
 /// RFC 7515 JWS compact serialization, narrowed to the composite
-/// `DW-MLDSA65-Ed25519-v1` and, for `.connectRequest` only, RFC 8037
+/// `DW-MLDSA65-Ed25519-v1` and, for the three connect links only, RFC 8037
 /// `EdDSA`. A pure namespace — no stored state, no instances.
 public enum JWS {
     /// The bare, non-domain-separated header (`{"alg":"EdDSA"}`, no `typ`
@@ -359,10 +379,10 @@ public enum JWS {
     }
 
     /// The CLASSICAL entry point — Ed25519 alone, RFC 8037 `EdDSA` over the
-    /// RFC 7515 signing input, under a purpose's pinned header. Only
-    /// `.connectRequest` may use it (`JWSPurpose.isComposite`); every other
+    /// RFC 7515 signing input, under a purpose's pinned header. Only the
+    /// three connect links may use it (`JWSPurpose.isComposite`); every other
     /// purpose throws `.algorithmNotAllowedForPurpose`. `internal`: the only
-    /// caller is `SignedConnectRequest`.
+    /// callers are the three `SignedConnect*` link types.
     static func signClassical(
         payload: Data, with key: Curve25519.Signing.PrivateKey, purpose: JWSPurpose
     ) throws -> String {
@@ -388,7 +408,7 @@ public enum JWS {
     /// header byte-for-byte — a purpose-tagged header would never match
     /// the RFC's published bytes) can still run, via `@testable import`.
     /// The only production caller is `signClassical`, which pins the header
-    /// to `.connectRequest`'s; everything else goes through
+    /// to a connect link's; everything else goes through
     /// `sign(payload:with:purpose:)`.
     static func signRaw(
         payload: Data, with privateKey: Curve25519.Signing.PrivateKey, headerJSON: Data

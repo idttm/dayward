@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/connect_accept_carrier.schema.json",
+  "title": "ConnectAcceptCarrier",
+  "description": "0.7 (wire 0.2): the post-quantum CARRIER of connect leg 2. Mirrors ConnectAcceptCarrier in Sources/DaywardKit/Identity/ConnectPQCarrier.swift. Composite-signed under JWSPurpose.connectAcceptCarrier ({\"alg\":\"DW-MLDSA65-Ed25519-v1\",\"typ\":\"rdv-connect-acc-pq+jws\"}) by the responder, whose Ed25519 half must be the key in the accept link's signing_did. It cannot sign its own link's hash (the link carries the carrier's hash, which would be a cycle); it signs the link's fresh capability and the request_hash instead, and the link pins the carrier by SHA-256. Both are bound in the PairSecret transcript (PROTOCOL.md 8.9). The carrier travels as the UTF-8 bytes of a compact JWS whose payload is this object, posted in the clear to the relay mailbox lowercase-hex(SHA-256(\"rdv-pq-carrier-v1\" || pq_carrier_capability)) with messageId = lowercase-hex(SHA-256(carrier bytes)) BEFORE the link is shared (TRANSPORT.md 13.12). The receiver checks, in order: size <= 16384 bytes (carrierTooLarge), SHA-256 equals the link's pq_carrier_hash (carrierHashMismatch), JWS shape and pinned header, signing_did equals the link's (carrierSignerMismatch), session/capability/previous-leg hash equal the link's (carrierBindingMismatch), then the composite signature. It carries only public values (SECURITY.md 15.7).",
+  "type": "object",
+  "required": [
+    "session_id",
+    "signing_did",
+    "request_hash",
+    "pq_carrier_capability",
+    "pq_signing_public_key",
+    "kem_public_key"
+  ],
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Must equal the accept link's session_id."
+    },
+    "signing_did": {
+      "type": "string",
+      "pattern": "^did:key:z",
+      "description": "The responder's did:key; must equal the accept link's signing_did."
+    },
+    "request_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hex SHA-256 of the signed request's compact JWS; must equal the accept link's request_hash."
+    },
+    "pq_carrier_capability": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "pattern": "^[A-Za-z0-9+/]{22}==$",
+      "description": "Standard base64 of the same 16 bytes as the link leg's pq_carrier_capability. Must equal it (ConnectFlowError.carrierBindingMismatch), so a carrier cannot be replayed under another link."
+    },
+    "pq_signing_public_key": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "Standard base64 of the responder's raw 1952-byte ML-DSA-65 public key. The composite signature over this carrier verifies with it."
+    },
+    "kem_public_key": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "Standard base64 of the responder's raw 1216-byte X-Wing public key. The initiator encapsulates to it on leg 3."
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "session_id": "7d4c2a9e-3f1b-4c8a-9e2d-1a2b3c4d5e6f",
+      "signing_did": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+      "request_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "pq_carrier_capability": "wMHCw8TFxsfIycrLzM3Ozw==",
+      "pq_signing_public_key": "<2604 base64 characters: 1952 bytes>",
+      "kem_public_key": "<1624 base64 characters: 1216 bytes>"
+    }
+  ]
+}

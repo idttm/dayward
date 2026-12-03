@@ -302,6 +302,7 @@ struct JWSPurposeDomainSeparationTests {
     /// readability).
     private static let allPurposes: [JWSPurpose] = [
         .envelope, .mandate, .connectRequest, .connectAccept, .connectAck,
+        .connectAcceptCarrier, .connectAckCarrier,
     ]
 
     /// The full cross-purpose matrix: sign under `signPurpose`, verify
@@ -330,8 +331,8 @@ struct JWSPurposeDomainSeparationTests {
         }
     }
 
-    /// Composite for every purpose but `.connectRequest`, which since the
-    /// 0.7 fix round is the one classical (EdDSA) purpose.
+    /// Composite for every purpose but the three connect links, which since
+    /// 0.7 round 2 are the classical (EdDSA) purposes.
     static func sign(_ payload: Data, with key: CompositeSigningKey, purpose: JWSPurpose) throws -> String {
         purpose.isComposite
             ? try JWS.sign(payload: payload, with: key, purpose: purpose)
@@ -344,12 +345,15 @@ struct JWSPurposeDomainSeparationTests {
             : try JWS.verifyClassical(jws, with: key.ed25519, purpose: purpose)
     }
 
-    @Test("the composite API refuses the classical connect-request purpose, and the classical API every composite one")
+    @Test("the composite API refuses the three classical connect-link purposes, and the classical API every composite one")
     func compositeAndClassicalAPIsDoNotCross() throws {
         let privateKey = try CompositeFixture.signingKey(byte: 0x46)
         let payload = Data("api fixture".utf8)
-        #expect(throws: JWSError.algorithmNotAllowedForPurpose) {
-            try JWS.sign(payload: payload, with: privateKey, purpose: .connectRequest)
+        #expect(Self.allPurposes.filter { !$0.isComposite } == [.connectRequest, .connectAccept, .connectAck])
+        for purpose in Self.allPurposes where !purpose.isComposite {
+            #expect(throws: JWSError.algorithmNotAllowedForPurpose) {
+                try JWS.sign(payload: payload, with: privateKey, purpose: purpose)
+            }
         }
         for purpose in Self.allPurposes where purpose.isComposite {
             #expect(throws: JWSError.algorithmNotAllowedForPurpose) {
@@ -1820,7 +1824,7 @@ struct ConnectAcceptTests {
             sessionId: Self.fixtureSessionId,
             requestHash: Self.fixtureRequestHash,
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         #expect(accept.displayName == "Bailey")
     }
@@ -1836,7 +1840,7 @@ struct ConnectAcceptTests {
                 sessionId: Self.fixtureSessionId,
                 requestHash: Self.fixtureRequestHash,
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
             Issue.record("expected ConnectError.invalidAgreementKey(31)")
         } catch let error as ConnectError {
@@ -1857,7 +1861,7 @@ struct ConnectAcceptTests {
                 sessionId: Self.fixtureSessionId,
                 requestHash: Self.fixtureRequestHash,
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -1872,7 +1876,7 @@ struct ConnectAcceptTests {
                 sentAt: fixedSentAt(), sessionId: Self.fixtureSessionId,
                 requestHash: String(repeating: "9", count: length),
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -1885,7 +1889,7 @@ struct ConnectAcceptTests {
                 displayName: "Bailey", signingDID: Self.fixtureDID, agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(), sessionId: Self.fixtureSessionId, requestHash: uppercased,
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -1898,7 +1902,7 @@ struct ConnectAcceptTests {
                 displayName: "Bailey", signingDID: Self.fixtureDID, agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(), sessionId: Self.fixtureSessionId, requestHash: nonHex,
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -1913,7 +1917,7 @@ struct ConnectAcceptTests {
                 sentAt: fixedSentAt(), sessionId: Self.fixtureSessionId,
                 requestHash: Self.fixtureRequestHash,
                 keyConfirmation: Data(repeating: 0x4B, count: byteCount),
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
             Issue.record("expected ConnectError.invalidKeyConfirmation(\(byteCount))")
         } catch let error as ConnectError {
@@ -1935,8 +1939,8 @@ struct ConnectAcceptTests {
     func strippedKeyConfirmationFailsAtDecodeNotAtVerify() throws {
         let json = Data("""
         {"agreement_public_key":"\(Self.fixtureKeyBytes.base64EncodedString())",\
-        "display_name":"Bailey","kem_public_key":"\(PQFixture.kemPublicKey.base64EncodedString())",\
-        "pq_signing_public_key":"\(PQFixture.pqSigningPublicKey.base64EncodedString())",\
+        "display_name":"Bailey","pq_carrier_capability":"wMHCw8TFxsfIycrLzM3Ozw==",\
+        "pq_carrier_hash":"0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u8=",\
         "request_hash":"\(Self.fixtureRequestHash)",\
         "sent_at":"2026-08-02T12:34:56Z","session_id":"\(Self.fixtureSessionId)",\
         "signing_did":"\(Self.fixtureDID)"}
@@ -1962,9 +1966,9 @@ struct ConnectAcceptTests {
     func handBuiltPayloadWithKeyConfirmationDecodes() throws {
         let json = Data("""
         {"agreement_public_key":"\(Self.fixtureKeyBytes.base64EncodedString())",\
-        "display_name":"Bailey","kem_public_key":"\(PQFixture.kemPublicKey.base64EncodedString())",\
+        "display_name":"Bailey","pq_carrier_capability":"wMHCw8TFxsfIycrLzM3Ozw==",\
         "key_confirmation":"\(fixtureKeyConfirmation.base64EncodedString())",\
-        "pq_signing_public_key":"\(PQFixture.pqSigningPublicKey.base64EncodedString())",\
+        "pq_carrier_hash":"0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u8=",\
         "request_hash":"\(Self.fixtureRequestHash)",\
         "sent_at":"2026-08-02T12:34:56Z","session_id":"\(Self.fixtureSessionId)",\
         "signing_did":"\(Self.fixtureDID)"}
@@ -1990,7 +1994,7 @@ struct ConnectAckTests {
         let ack = try ConnectAck(
             sessionId: Self.fixtureSessionId, signingDID: Self.fixtureDID, acceptHash: Self.fixtureAcceptHash,
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let data = try DaywardWireCoding.encoder().encode(ack)
         let encoded = String(decoding: data, as: UTF8.self)
@@ -2000,9 +2004,9 @@ struct ConnectAckTests {
         // encodes a `Data` with no explicit `dataEncodingStrategy` — the same
         // encoding `agreement_public_key` already uses.
         let golden = "{\"accept_hash\":\"\(Self.fixtureAcceptHash)\"," +
-            "\"kem_ciphertext\":\"\(PQFixture.kemCiphertext.base64EncodedString().replacingOccurrences(of: "/", with: "\\/"))\"," +
             "\"key_confirmation\":\"S0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s=\"," +
-            "\"pq_signing_public_key\":\"\(PQFixture.pqSigningPublicKey.base64EncodedString().replacingOccurrences(of: "/", with: "\\/"))\"," +
+            "\"pq_carrier_capability\":\"wMHCw8TFxsfIycrLzM3Ozw==\"," +
+            "\"pq_carrier_hash\":\"0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u8=\"," +
             "\"session_id\":\"\(Self.fixtureSessionId)\"," +
             "\"signing_did\":\"\(Self.fixtureDID)\"}"
         #expect(encoded == golden)
@@ -2013,7 +2017,7 @@ struct ConnectAckTests {
         let ack = try ConnectAck(
             sessionId: Self.fixtureSessionId, signingDID: Self.fixtureDID, acceptHash: Self.fixtureAcceptHash,
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let data = try DaywardWireCoding.encoder().encode(ack)
         let decoded = try DaywardWireCoding.decoder().decode(ConnectAck.self, from: data)
@@ -2027,7 +2031,7 @@ struct ConnectAckTests {
                 sessionId: "session\r\nSTATUS:CANCELLED", signingDID: Self.fixtureDID,
                 acceptHash: Self.fixtureAcceptHash,
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -2038,7 +2042,7 @@ struct ConnectAckTests {
             _ = try ConnectAck(
                 sessionId: "   ", signingDID: Self.fixtureDID, acceptHash: Self.fixtureAcceptHash,
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -2049,7 +2053,7 @@ struct ConnectAckTests {
             _ = try ConnectAck(
                 sessionId: Self.fixtureSessionId, signingDID: "not-a-did", acceptHash: Self.fixtureAcceptHash,
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -2064,7 +2068,7 @@ struct ConnectAckTests {
                 sessionId: Self.fixtureSessionId, signingDID: Self.fixtureDID,
                 acceptHash: String(repeating: "7", count: length),
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -2076,7 +2080,7 @@ struct ConnectAckTests {
             _ = try ConnectAck(
                 sessionId: Self.fixtureSessionId, signingDID: Self.fixtureDID, acceptHash: uppercased,
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -2088,7 +2092,7 @@ struct ConnectAckTests {
             _ = try ConnectAck(
                 sessionId: Self.fixtureSessionId, signingDID: Self.fixtureDID, acceptHash: nonHex,
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
     }
@@ -2102,7 +2106,7 @@ struct ConnectAckTests {
                 sessionId: Self.fixtureSessionId, signingDID: Self.fixtureDID,
                 acceptHash: Self.fixtureAcceptHash,
                 keyConfirmation: Data(repeating: 0x4B, count: byteCount),
-                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
             Issue.record("expected ConnectError.invalidKeyConfirmation(\(byteCount))")
         } catch let error as ConnectError {
@@ -2335,7 +2339,7 @@ struct SignedConnectRequestTests {
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signedAccept = try SignedConnectAccept.sign(accept, with: bob.signer)
         let disguisedAsRequest = SignedConnectRequest(jws: signedAccept.jws)
@@ -2364,7 +2368,7 @@ struct SignedConnectRequestTests {
         let ack = try ConnectAck(
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signedAck = try SignedConnectAck.sign(ack, with: alice.signer)
         let disguisedAsRequest = SignedConnectRequest(jws: signedAck.jws)
@@ -2384,7 +2388,7 @@ struct SignedConnectAcceptTests {
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signed = try SignedConnectAccept.sign(accept, with: bob.signer)
         let extracted = try signed.verifyAndExtract()
@@ -2403,7 +2407,7 @@ struct SignedConnectAcceptTests {
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signed = try SignedConnectAccept.sign(accept, with: bob.signer)
         let independentDigest = SHA256.hash(data: Data(signed.jws.utf8))
@@ -2421,7 +2425,7 @@ struct SignedConnectAcceptTests {
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         #expect(throws: SignedConnectError.signerNotAdvertisedDID) {
             _ = try SignedConnectAccept.sign(accept, with: alice.signer)
@@ -2437,10 +2441,10 @@ struct SignedConnectAcceptTests {
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let payload = try DaywardWireCoding.encoder().encode(accept)
-        let forgedJWS = try JWS.sign(payload: payload, with: alice.signer, purpose: .connectAccept)
+        let forgedJWS = try JWS.signClassical(payload: payload, with: alice.signing, purpose: .connectAccept)
         let forged = SignedConnectAccept(jws: forgedJWS)
         #expect(throws: JWSError.self) {
             _ = try forged.verifyAndExtract()
@@ -2484,7 +2488,7 @@ struct SignedConnectAcceptTests {
         let ack = try ConnectAck(
             sessionId: "session-bob-1", signingDID: bob.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signedAck = try SignedConnectAck.sign(ack, with: bob.signer)
         let disguisedAsAccept = SignedConnectAccept(jws: signedAck.jws)
@@ -2506,10 +2510,10 @@ struct SignedConnectAckTests {
         let ack = try ConnectAck(
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signed = try SignedConnectAck.sign(ack, with: alice.signer)
-        let extracted = try signed.verifyAndExtract(initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment)
+        let extracted = try signed.verifyAndExtract()
         #expect(extracted == ack)
     }
 
@@ -2520,7 +2524,7 @@ struct SignedConnectAckTests {
         let ack = try ConnectAck(
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         #expect(throws: SignedConnectError.signerNotAdvertisedDID) {
             _ = try SignedConnectAck.sign(ack, with: bob.signer)
@@ -2534,13 +2538,13 @@ struct SignedConnectAckTests {
         let ack = try ConnectAck(
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let payload = try DaywardWireCoding.encoder().encode(ack)
-        let forgedJWS = try JWS.sign(payload: payload, with: bob.signer, purpose: .connectAck)
+        let forgedJWS = try JWS.signClassical(payload: payload, with: bob.signing, purpose: .connectAck)
         let forged = SignedConnectAck(jws: forgedJWS)
         #expect(throws: JWSError.self) {
-            _ = try forged.verifyAndExtract(initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment)
+            _ = try forged.verifyAndExtract()
         }
     }
 
@@ -2550,7 +2554,7 @@ struct SignedConnectAckTests {
         let ack = try ConnectAck(
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let parts = signed.jws.split(separator: ".")
@@ -2558,7 +2562,7 @@ struct SignedConnectAckTests {
         payloadBytes[0] ^= 0xFF
         let tampered = SignedConnectAck(jws: "\(parts[0]).\(Base64URL.encode(Data(payloadBytes))).\(parts[2])")
         #expect(throws: (any Error).self) {
-            _ = try tampered.verifyAndExtract(initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment)
+            _ = try tampered.verifyAndExtract()
         }
     }
 
@@ -2586,7 +2590,7 @@ struct SignedConnectAckTests {
         let signedRequest = try SignedConnectRequest.sign(request, with: alice.signer)
         let disguisedAsAck = SignedConnectAck(jws: signedRequest.jws)
         #expect(throws: (any Error).self) {
-            _ = try disguisedAsAck.verifyAndExtract(initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment)
+            _ = try disguisedAsAck.verifyAndExtract()
         }
     }
 
@@ -2598,12 +2602,12 @@ struct SignedConnectAckTests {
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signedAccept = try SignedConnectAccept.sign(accept, with: bob.signer)
         let disguisedAsAck = SignedConnectAck(jws: signedAccept.jws)
         #expect(throws: (any Error).self) {
-            _ = try disguisedAsAck.verifyAndExtract(initiatorPQSigningKeyCommitment: bob.pqSigningKeyCommitment)
+            _ = try disguisedAsAck.verifyAndExtract()
         }
     }
 }
@@ -2689,7 +2693,7 @@ struct SignedConnectJWSShapeTests {
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signed = try SignedConnectAccept.sign(accept, with: bob.signer)
         let data = try DaywardWireCoding.encoder().encode(signed)
@@ -2719,7 +2723,7 @@ struct SignedConnectJWSShapeTests {
         let ack = try ConnectAck(
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation,
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let data = try DaywardWireCoding.encoder().encode(signed)
@@ -3400,7 +3404,7 @@ struct NonCanonicalAgreementKeyTests {
                 sentAt: fixedSentAt(), sessionId: "session-kc-1",
                 requestHash: String(repeating: "9", count: 64),
                 keyConfirmation: fixtureKeyConfirmation,
-                pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )
         }
         #expect(throws: ConnectError.nonCanonicalAgreementKey) {

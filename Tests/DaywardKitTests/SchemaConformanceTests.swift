@@ -22,9 +22,9 @@
 //       NegotiationOutcome, whose discriminator is a private,
 //       non-CaseIterable enum) all agree — three independent statements
 //       of the same vocabulary, on purpose.
-// Plus a resource-count sanity check (exactly 20 *.schema.json + README)
+// Plus a resource-count sanity check (exactly 22 *.schema.json + README)
 // and a JSON-validity pass over every schema file.
-// (`containsExactlyTwentySchemasPlusReadme`; the test's NAME is part of the
+// (`containsExactlyTwentyTwoSchemasPlusReadme`; the test's NAME is part of the
 // pin, so it is renamed with the number.)
 //
 // All fixtures use fixed, hand-constructed dates/ids (no Date()/UUID()),
@@ -259,15 +259,16 @@ struct SchemaResourceTests {
         "protocol_message.schema.json", "finalize_body.schema.json",
         "signed_connect_request.schema.json", "signed_connect_accept.schema.json",
         "signed_connect_ack.schema.json",
+        "connect_accept_carrier.schema.json", "connect_ack_carrier.schema.json",
         "unpair_notice.schema.json",
         "ask.schema.json", "tell.schema.json"
     ]
 
-    @Test("Schemas bundle contains exactly the 20 pinned *.schema.json files, plus README.md")
-    func containsExactlyTwentySchemasPlusReadme() throws {
+    @Test("Schemas bundle contains exactly the 22 pinned *.schema.json files, plus README.md")
+    func containsExactlyTwentyTwoSchemasPlusReadme() throws {
         let urls = try schemaFileURLs()
         let schemaFiles = urls.filter { $0.lastPathComponent.hasSuffix(".schema.json") }
-        #expect(schemaFiles.count == 20)
+        #expect(schemaFiles.count == 22)
         #expect(Set(schemaFiles.map(\.lastPathComponent)) == Self.expectedSchemaFileNames)
         #expect(urls.contains { $0.lastPathComponent == "README.md" })
     }
@@ -517,7 +518,7 @@ struct SchemaConformanceTests {
                 leg: .accept, sessionId: "session-f1", bindingHash: requestHash,
                 initiator: alice, responder: bob
             ),
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let schema = try loadSchema("connect_accept")
         let fixtureKeys = try encodedTopLevelKeys(accept)
@@ -555,7 +556,7 @@ struct SchemaConformanceTests {
                 leg: .ack, sessionId: "session-f1", bindingHash: acceptHash,
                 initiator: alice, responder: bob
             ),
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let schema = try loadSchema("connect_ack")
         let fixtureKeys = try encodedTopLevelKeys(ack)
@@ -663,7 +664,7 @@ struct SchemaConformanceTests {
                     leg: .accept, sessionId: "session-11", bindingHash: requestHash,
                     initiator: alice, responder: bob
                 ),
-                pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+                pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
             )),
             .unpairNotice(try UnpairNotice(
                 pairId: String(repeating: "a", count: 64), sentAt: fixedSentAt(), reason: .userUnpaired
@@ -908,7 +909,7 @@ struct SchemaConformanceTests {
                 leg: .accept, sessionId: "session-21", bindingHash: requestHash,
                 initiator: alice, responder: bob
             ),
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signed = try SignedConnectAccept.sign(accept, with: bob.signer)
         let schema = try loadSchema("signed_connect_accept")
@@ -929,7 +930,7 @@ struct SchemaConformanceTests {
                 leg: .ack, sessionId: "session-21", bindingHash: acceptHash,
                 initiator: alice, responder: bob
             ),
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let schema = try loadSchema("signed_connect_ack")
@@ -953,7 +954,7 @@ struct SchemaConformanceTests {
                 leg: .ack, sessionId: "session-21", bindingHash: acceptHash,
                 initiator: alice, responder: bob
             ),
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let headerSegment = String(signed.jws.split(separator: ".")[0])
@@ -962,7 +963,7 @@ struct SchemaConformanceTests {
             return
         }
         let header = String(decoding: headerBytes, as: UTF8.self)
-        #expect(header.contains("rdv-connect-ack+jws"))
+        #expect(header.contains("rdv-connect-ack-v2+jws"))
 
         let schema = try loadSchema("signed_connect_ack")
         guard let properties = schema["properties"] as? [String: Any],
@@ -971,7 +972,44 @@ struct SchemaConformanceTests {
             Issue.record("expected signed_connect_ack to declare a jws description")
             return
         }
-        #expect(description.contains("rdv-connect-ack+jws"))
+        #expect(description.contains("rdv-connect-ack-v2+jws"))
+    }
+
+    /// 0.7 round 2: each PQ carrier schema's documented header is the one
+    /// `ConnectAcceptCarrier.sign` / `ConnectAckCarrier.sign` emit, and a
+    /// fixture carrier payload covers exactly the schema's required keys.
+    @Test("connect_accept_carrier / connect_ack_carrier: fixtures match required keys and the pinned composite header")
+    func carrierSchemasMatchTheRealPayloadAndHeader() throws {
+        let alice = try schemaFixtureIdentity(seed: 0x31)
+        let bob = try schemaFixtureIdentity(seed: 0x35)
+        let acceptCarrier = try ConnectAcceptCarrier(
+            sessionId: "session-31", signingDID: bob.did, requestHash: String(repeating: "9", count: 64),
+            pqCarrierCapability: PQFixture.carrierCapability,
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: bob.kemPublicKey
+        )
+        let encapsulated = try PairSecret.encapsulateKEM(to: bob.kemPublicKey)
+        let ackCarrier = try ConnectAckCarrier(
+            sessionId: "session-31", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
+            pqCarrierCapability: PQFixture.carrierCapability,
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: encapsulated.kemCiphertext
+        )
+        let cases: [(name: String, keys: Set<String>, bytes: Data, typ: String)] = [
+            ("connect_accept_carrier", try encodedTopLevelKeys(acceptCarrier),
+             try ConnectAcceptCarrier.sign(acceptCarrier, with: bob.signer), "rdv-connect-acc-pq+jws"),
+            ("connect_ack_carrier", try encodedTopLevelKeys(ackCarrier),
+             try ConnectAckCarrier.sign(ackCarrier, with: alice.signer), "rdv-connect-ack-pq+jws")
+        ]
+        for item in cases {
+            let schema = try loadSchema(item.name)
+            #expect(requiredKeys(schema) == item.keys, "\(item.name)")
+            #expect(item.keys.isSubset(of: propertyKeys(schema)), "\(item.name)")
+            let jws = String(decoding: item.bytes, as: UTF8.self)
+            let headerSegment = String(jws.split(separator: ".")[0])
+            let header = Base64URL.decode(headerSegment).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            #expect(header == #"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"\#(item.typ)"}"#, "\(item.name)")
+            let description = schema["description"] as? String ?? ""
+            #expect(description.contains(item.typ), "\(item.name)")
+        }
     }
 }
 

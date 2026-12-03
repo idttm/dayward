@@ -2,20 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/signed_connect_ack.schema.json",
   "title": "SignedConnectAck",
-  "description": "A ConnectAck, signed under JWSPurpose.connectAck by the SAME key it advertises (Proof of Possession). Mirrors SignedConnectAck in Sources/DaywardKit/Identity/ConnectProofOfPossession.swift. Signs under its OWN, third, distinct purpose (rdv-connect-ack+jws, never rdv-connect-req+jws or rdv-connect-acc+jws), so a SignedConnectAck can never verify as a request or an accept, or vice versa -- all six pairwise directions among the three message kinds are closed the same way.",
+  "description": "A ConnectAck, signed under JWSPurpose.connectAck by the SAME key it advertises (Proof of Possession). Mirrors SignedConnectAck in Sources/DaywardKit/Identity/ConnectProofOfPossession.swift. Signs under its OWN, third, distinct purpose (rdv-connect-ack-v2+jws, never rdv-connect-req+jws or rdv-connect-acc-v2+jws), so a SignedConnectAck can never verify as a request or an accept, or vice versa -- all six pairwise directions among the three message kinds are closed the same way.",
   "type": "object",
   "required": ["jws"],
   "properties": {
     "jws": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
-      "description": "RFC 7515 compact serialization: three dot-separated base64url (no padding) segments -- protected header, payload, signature. The protected header is pinned to {\"alg\":\"DW-MLDSA65-Ed25519-v1\",\"typ\":\"rdv-connect-ack+jws\"} (JWSPurpose.connectAck). The payload is a connect_ack object, which carries a REQUIRED key_confirmation tag INSIDE this signed payload -- never as a sibling of jws, where an attacker could strip it while the signature still verified. 0.7 (wire 0.2): the signature segment is the 3373-byte COMPOSITE signature mldsa65_sig(3309) || ed25519_sig(64), both halves over M' = LP([\"dayward-composite-v1\", ed25519_public_key, mldsa65_public_key, JWS signing input]) (PROTOCOL.md 5.1). DW-MLDSA65-Ed25519-v1 is Dayward's own construction, NOT draft-ietf-jose-pq-composite-sigs; the ML-DSA half signs with context \"dayward-composite-v1\". Both halves must verify. A 0.6 header (alg EdDSA with the old typ) is refused as JWSError.legacyProtocol; any other header, or a signature that is only one half, is rejected."
+      "description": "RFC 7515 compact serialization: three dot-separated base64url (no padding) segments -- protected header, payload, signature. The protected header is pinned to {\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-ack-v2+jws\"} (JWSPurpose.connectAck). The payload is a connect_ack object, which carries a REQUIRED key_confirmation tag INSIDE this signed payload -- never as a sibling of jws, where an attacker could strip it while the signature still verified. 0.7 (wire 0.2): connect LINK legs stay classical and small -- the signature segment is a plain 64-byte Ed25519 signature by the key named in signing_did; the post-quantum material (ML-DSA-65 key, X-Wing key or ciphertext, composite signature) rides this leg's PQ carrier (connect_ack_carrier.schema.json), which the link names by pq_carrier_capability and pins by pq_carrier_hash. The typ \"rdv-connect-ack-v2+jws\" is new in 0.7, so a 0.6 link ({\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-ack+jws\"}) is refused as JWSError.legacyProtocol; any other header is rejected. On a share link the compact JWS is the #j= fragment itself (TRANSPORT.md 14.2)."
     }
   },
   "additionalProperties": true,
   "examples": [
     {
-      "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1jb25uZWN0LWFjaytqd3MifQ.RXhhbXBsZQ.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+      "jws": "eyJhbGciOiJFZERTQSIsInR5cCI6InJkdi1jb25uZWN0LWFjay12Mitqd3MifQ.RXhhbXBsZQ.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
     }
   ]
 }

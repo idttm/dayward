@@ -77,6 +77,44 @@ enum PQFixture {
     static var pqSigningKeyCommitment: Data { identity.pqSigningKeyCommitment }
     /// Right length, arbitrary bytes: decapsulates to an unrelated secret.
     static let kemCiphertext = Data(repeating: 0x42, count: PostQuantumSizes.kemCiphertext)
+    /// A fixed 16-byte carrier capability (bytes 0xC0..0xCF).
+    static let carrierCapability = Data((0..<16).map { UInt8(0xC0 + $0) })
+    /// A fixed 32-byte carrier hash (bytes 0xD0..0xEF) — names no real carrier.
+    static let carrierHash = Data((0..<32).map { UInt8(0xD0 + $0) })
+}
+
+/// TEST-ONLY: a deterministic `RandomNumberGenerator` (SplitMix64) so a test
+/// can pin the carrier capabilities the flow draws.
+struct SplitMix64: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
+/// TEST-ONLY: an in-memory relay double — `POST`/`GET /pair/{id}/messages`
+/// reduced to a dictionary of bodies, with the relay's message-id
+/// deduplication.
+final class InMemoryRelay: @unchecked Sendable {
+    private var mailboxes: [String: [(id: String, body: String)]] = [:]
+
+    func post(mailbox: String, messageId: String, body: String) {
+        var messages = mailboxes[mailbox, default: []]
+        guard !messages.contains(where: { $0.id == messageId }) else { return }
+        messages.append((messageId, body))
+        mailboxes[mailbox] = messages
+    }
+
+    func bodies(mailbox: String) -> [Data] {
+        (mailboxes[mailbox] ?? []).map { Data($0.body.utf8) }
+    }
+
+    func clear(mailbox: String) { mailboxes[mailbox] = nil }
 }
 
 /// TEST-ONLY: a deterministic composite (ML-DSA-65 + Ed25519) signing key

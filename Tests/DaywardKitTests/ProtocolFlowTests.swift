@@ -82,115 +82,56 @@ struct ProtocolFlowTests {
         // MARK: ConnectRequest / ConnectAccept (the double gate)
 
         let handshakeSessionId = "session-flow-1"
-        let connectRequest = try ConnectRequest(
-            displayName: "Ada", signingDID: initiator.did,
-            agreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation), sentAt: sentAt,
-            sessionId: handshakeSessionId,
-            initiatorPQSigningKeyCommitment: initiator.pqSigningKeyCommitment
+        let relay = InMemoryRelay()
+        var rng = SystemRandomNumberGenerator()
+        // Leg 1 (link): the initiator's DID, X25519 key and a commitment to
+        // its ML-DSA-65 key, Ed25519-signed.
+        let signedConnectRequest = try ConnectFlow.makeRequest(
+            initiator: initiator, displayName: "Ada", sentAt: sentAt, sessionId: handshakeSessionId
         )
-        let signedConnectRequest = try SignedConnectRequest.sign(connectRequest, with: initiator.signer)
-
-        // Responder: verify leg 1 (classical PoP under the DID's Ed25519
-        // key), pin the ML-DSA-65 key COMMITMENT, and answer with its own
-        // post-quantum keys. Leg 2's tag is keyed from X25519 alone — no KEM
-        // secret exists yet. Role-keyed slots: the initiator is whoever sent
-        // leg 1, regardless of who is computing.
+        // Responder: the classical PoP of leg 1, then leg 2 — the small link
+        // plus the PQ carrier, posted to the relay BEFORE the link is shared.
         let verifiedRequest = try SignedConnectRequest(jws: signedConnectRequest.jws).verifyAndExtract()
-        let acceptTranscript = try ConnectConfirmationTranscript(
-            leg: .accept,
-            sessionId: handshakeSessionId,
-            bindingHash: signedConnectRequest.requestHash,
-            initiatorDID: initiator.did,
-            initiatorAgreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation),
-            responderDID: responder.did,
-            responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation)
+        #expect(verifiedRequest.sessionId == handshakeSessionId)
+        let outgoingAccept = try ConnectFlow.makeAccept(
+            answering: signedConnectRequest, responder: responder, displayName: "Bex", sentAt: sentAt, using: &rng
         )
-        let responderConfirmation = try ConnectKeyConfirmation.tag(
-            for: acceptTranscript, myAgreementPrivateKey: responder.agreement,
-            peerAgreementPublicKey: verifiedRequest.agreementPublicKey
+        relay.post(
+            mailbox: outgoingAccept.carrierMailboxAddress, messageId: outgoingAccept.carrierMessageId,
+            body: outgoingAccept.carrierBody
         )
-        let connectAccept = try ConnectAccept(
-            displayName: "Bex", signingDID: responder.did,
-            agreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation), sentAt: sentAt,
-            sessionId: handshakeSessionId, requestHash: signedConnectRequest.requestHash,
-            keyConfirmation: responderConfirmation,
-            pqSigningPublicKey: responder.pqSigningPublicKey, kemPublicKey: responder.kemPublicKey
+        // Initiator: the accept link names its carrier's mailbox; fetch, then
+        // verify everything and make leg 3 (encapsulating to the responder's
+        // X-Wing key from the carrier).
+        let receivedAccept = SignedConnectAccept(jws: outgoingAccept.link.jws)
+        let acceptMailbox = try receivedAccept.verifyAndExtract().pqCarrierMailboxAddress
+        let outgoingAck = try ConnectFlow.makeAck(
+            sentRequest: signedConnectRequest, receivedAccept: receivedAccept,
+            acceptCarrierCandidates: relay.bodies(mailbox: acceptMailbox), initiator: initiator, using: &rng
         )
-        let signedConnectAccept = try SignedConnectAccept.sign(connectAccept, with: responder.signer)
+        relay.post(
+            mailbox: outgoingAck.carrierMailboxAddress, messageId: outgoingAck.carrierMessageId,
+            body: outgoingAck.carrierBody
+        )
+        // Responder: fetch leg 3's carrier, check the ML-DSA key against the
+        // leg-1 commitment, decapsulate, check the PairSecret-keyed tag.
+        let receivedAck = SignedConnectAck(jws: outgoingAck.link.jws)
+        let ackMailbox = try receivedAck.verifyAndExtract().pqCarrierMailboxAddress
+        let responderSide = try ConnectFlow.completeAsResponder(
+            receivedRequest: signedConnectRequest, sentAccept: outgoingAccept.link, receivedAck: receivedAck,
+            ackCarrierCandidates: relay.bodies(mailbox: ackMailbox), responder: responder
+        )
+        let initiatorSide = outgoingAck.established
+        #expect(initiatorSide.pairSecret == responderSide.pairSecret)
+        #expect(initiatorSide.mailboxAddress == responderSide.mailboxAddress)
+        let pairSecret = initiatorSide.pairSecret
 
-        // Initiator: verify leg 2 (composite, under the key it advertises),
-        // check the X25519 tag, then ENCAPSULATE to the responder's X-Wing
-        // key and derive the pair secret before signing leg 3.
-        let verifiedAccept = try SignedConnectAccept(jws: signedConnectAccept.jws).verifyAndExtract()
-        #expect(try ConnectKeyConfirmation.verify(
-            verifiedAccept.keyConfirmation, for: acceptTranscript, myAgreementPrivateKey: initiator.agreement,
-            peerAgreementPublicKey: verifiedAccept.agreementPublicKey
-        ))
-        let initiatorParties = try PairSecretParties(
-            initiatorDID: initiator.did,
-            initiatorAgreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation),
-            initiatorPQSigningPublicKey: initiator.pqSigningPublicKey,
-            responderDID: verifiedAccept.signingDID,
-            responderAgreementPublicKey: verifiedAccept.agreementPublicKey,
-            responderPQSigningPublicKey: verifiedAccept.pqSigningPublicKey,
-            responderKEMPublicKey: verifiedAccept.kemPublicKey
-        )
-        let (initiatorSecret, kemCiphertext) = try PairSecret.encapsulate(
-            for: initiatorParties, myAgreementKey: initiator.agreement
-        )
-        let ackTranscript = try ConnectConfirmationTranscript(
-            leg: .ack, sessionId: handshakeSessionId, bindingHash: signedConnectAccept.acceptHash,
-            initiatorDID: initiator.did,
-            initiatorAgreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation),
-            responderDID: responder.did,
-            responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation)
-        )
-        let connectAck = try ConnectAck(
-            sessionId: handshakeSessionId, signingDID: initiator.did, acceptHash: signedConnectAccept.acceptHash,
-            keyConfirmation: try ConnectKeyConfirmation.tag(for: ackTranscript, pairSecret: initiatorSecret),
-            pqSigningPublicKey: initiator.pqSigningPublicKey, kemCiphertext: kemCiphertext
-        )
-        let signedConnectAck = try SignedConnectAck.sign(connectAck, with: initiator.signer)
-
-        // Responder: the ack's ML-DSA key must match the pinned commitment,
-        // its composite signature must verify, then DECAPSULATE, derive the
-        // same secret, and only then check the tag.
-        let verifiedAck = try SignedConnectAck(jws: signedConnectAck.jws).verifyAndExtract(
-            initiatorPQSigningKeyCommitment: verifiedRequest.initiatorPQSigningKeyCommitment
-        )
-        let responderParties = try PairSecretParties(
-            initiatorDID: verifiedRequest.signingDID,
-            initiatorAgreementPublicKey: verifiedRequest.agreementPublicKey,
-            initiatorPQSigningPublicKey: verifiedAck.pqSigningPublicKey,
-            responderDID: responder.did,
-            responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation),
-            responderPQSigningPublicKey: responder.pqSigningPublicKey,
-            responderKEMPublicKey: responder.kemPublicKey
-        )
-        #expect(responderParties == initiatorParties)
-        let responderSecret = try PairSecret.decapsulate(
-            verifiedAck.kemCiphertext, for: responderParties, myIdentity: responder
-        )
-        #expect(initiatorSecret == responderSecret)
-        #expect(try ConnectKeyConfirmation.verify(
-            verifiedAck.keyConfirmation, for: ackTranscript, pairSecret: responderSecret
-        ))
-        let pairSecret = initiatorSecret
-
-        // Each side derives the OTHER's PairPublicIdentity from what the
+        // Each side holds the OTHER's PairPublicIdentity from what the
         // connect handshake carried — DID, agreement key and the PINNED
-        // ML-DSA-65 key — exactly what a receiving application does with
-        // these messages before ever calling Envelope.seal/open for this pair.
-        let responderPublicFromHandshake = try PairPublicIdentity(
-            did: verifiedAccept.signingDID,
-            agreementPublicKey: verifiedAccept.agreementPublicKey,
-            pqSigningPublicKey: verifiedAccept.pqSigningPublicKey
-        )
-        let initiatorPublicFromHandshake = try PairPublicIdentity(
-            did: verifiedRequest.signingDID,
-            agreementPublicKey: verifiedRequest.agreementPublicKey,
-            pqSigningPublicKey: verifiedAck.pqSigningPublicKey
-        )
+        // ML-DSA-65 key — exactly what a receiving application persists
+        // before ever calling Envelope.seal/open for this pair.
+        let responderPublicFromHandshake = initiatorSide.peer
+        let initiatorPublicFromHandshake = responderSide.peer
         #expect(responderPublicFromHandshake == responder.publicIdentity)
         #expect(initiatorPublicFromHandshake == initiator.publicIdentity)
 

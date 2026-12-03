@@ -30,9 +30,12 @@
 // in the link or QR, which must stay small, and the key that arrives later
 // must match that commitment.
 //
-// One deliberate exception to "every signature is composite": the connect
-// link's leg 1 (`SignedConnectRequest`) is Ed25519 only, so the link stays
-// near 1 KB. Spec/SECURITY.md §15.7 states what that costs.
+// One deliberate exception to "every signature is composite": the three
+// connect LINKS (`SignedConnectRequest`/`Accept`/`Ack`) are Ed25519 only, so
+// each link stays under 1.5 KB. The post-quantum material of legs 2 and 3
+// (ML-DSA-65 keys, the X-Wing key and ciphertext) rides a composite-signed
+// PQ CARRIER posted to the relay and bound to its link by hash
+// (`ConnectPQCarrier.swift`). Spec/SECURITY.md §15.7 states what that costs.
 
 import Foundation
 #if canImport(CryptoKit)
@@ -327,12 +330,13 @@ public struct PairSecret: Sendable {
 
     // MARK: Pairing
 
-    /// The ENCAPSULATING side of pairing — the INITIATOR in both flows:
-    /// three-leg, on a verified `ConnectAccept`, before it signs its
-    /// `ConnectAck`; one-scan, the shower, before it seals its
-    /// `OneScanConfirm`. Encapsulates to `parties.responderKEMPublicKey` and
-    /// derives the pair secret. Send the returned `kemCiphertext` in the
-    /// composite-signed reply.
+    /// The ENCAPSULATING side of ONE-SCAN pairing — the shower, before it
+    /// seals its `OneScanConfirm`. Encapsulates to
+    /// `parties.responderKEMPublicKey` and derives the pair secret over the
+    /// ten-field transcript. Send the returned `kemCiphertext` in the
+    /// composite-signed reply. (The connect-link flow does not call this: it
+    /// binds its PQ carriers into a fourteen-field transcript — use
+    /// `ConnectFlow.makeAck`.)
     ///
     /// RANDOMNESS: X-Wing encapsulation draws fresh entropy (a sanctioned
     /// ambient-entropy use — see `PairIdentity.init()`'s list).
@@ -340,27 +344,50 @@ public struct PairSecret: Sendable {
         for parties: PairSecretParties, myAgreementKey: Curve25519.KeyAgreement.PrivateKey
     ) throws -> (pairSecret: PairSecret, kemCiphertext: Data) {
         let z = try parties.x25519SharedSecret(myAgreementKey: myAgreementKey)
+        let (ciphertext, ss) = try encapsulateKEM(to: parties.responderKEMPublicKey)
+        let secret = try derive(
+            x25519SharedSecret: z, xwingSharedSecret: ss, pairId: parties.pairId,
+            transcript: parties.transcript(kemCiphertext: ciphertext)
+        )
+        return (secret, ciphertext)
+    }
+
+    /// The X-Wing encapsulation alone, to `responderKEMPublicKey`. Split out
+    /// of `encapsulate` because the connect flow must sign the ciphertext
+    /// into its leg-3 carrier, and hash that carrier into the transcript,
+    /// BEFORE it can derive the secret (`ConnectFlow.makeAck`).
+    static func encapsulateKEM(to responderKEMPublicKey: Data) throws -> (kemCiphertext: Data, sharedSecret: SymmetricKey) {
         let kemKey: XWingMLKEM768X25519.PublicKey
         do {
-            kemKey = try XWingMLKEM768X25519.PublicKey(rawRepresentation: parties.responderKEMPublicKey)
+            kemKey = try XWingMLKEM768X25519.PublicKey(rawRepresentation: responderKEMPublicKey)
         } catch {
-            throw PairSecretError.invalidKEMPublicKey(parties.responderKEMPublicKey.count)
+            throw PairSecretError.invalidKEMPublicKey(responderKEMPublicKey.count)
         }
         let result = try kemKey.encapsulate()
         let ciphertext = result.encapsulated
         guard ciphertext.count == PostQuantumSizes.kemCiphertext else {
             throw PairSecretError.invalidKEMCiphertext(ciphertext.count)
         }
-        let secret = try derive(
-            x25519SharedSecret: z, xwingSharedSecret: result.sharedSecret, pairId: parties.pairId,
-            transcript: parties.transcript(kemCiphertext: ciphertext)
-        )
-        return (secret, ciphertext)
+        return (ciphertext, result.sharedSecret)
     }
 
-    /// The DECAPSULATING side of pairing — the RESPONDER in both flows:
-    /// three-leg, on a verified `ConnectAck`; one-scan, the scanner, on a
-    /// verified `OneScanConfirm`. `myIdentity`'s X-Wing key must be the one
+    /// The connect flow's derivation (both sides): X25519 with the peer, the
+    /// given X-Wing secret, and the FOURTEEN-field connect transcript
+    /// (`PairSecretParties.transcript(kemCiphertext:connectCarriers:)`).
+    static func deriveConnect(
+        parties: PairSecretParties, myAgreementKey: Curve25519.KeyAgreement.PrivateKey,
+        xwingSharedSecret: SymmetricKey, kemCiphertext: Data, carriers: ConnectCarrierBinding
+    ) throws -> PairSecret {
+        let z = try parties.x25519SharedSecret(myAgreementKey: myAgreementKey)
+        return try derive(
+            x25519SharedSecret: z, xwingSharedSecret: xwingSharedSecret, pairId: parties.pairId,
+            transcript: parties.transcript(kemCiphertext: kemCiphertext, connectCarriers: carriers)
+        )
+    }
+
+    /// The DECAPSULATING side of ONE-SCAN pairing — the scanner, on a
+    /// verified `OneScanConfirm` (the connect-link flow uses
+    /// `ConnectFlow.completeAsResponder`). `myIdentity`'s X-Wing key must be the one
     /// `parties.responderKEMPublicKey` names.
     ///
     /// A garbled ciphertext of the right length does not throw here (ML-KEM
@@ -372,20 +399,32 @@ public struct PairSecret: Sendable {
         guard kemCiphertext.count == PostQuantumSizes.kemCiphertext else {
             throw PairSecretError.invalidKEMCiphertext(kemCiphertext.count)
         }
-        guard myIdentity.kem.publicKey.rawRepresentation == parties.responderKEMPublicKey else {
-            throw PairSecretError.kemKeyMismatch
-        }
+        let ss = try decapsulateKEM(kemCiphertext, for: parties, myIdentity: myIdentity)
         let z = try parties.x25519SharedSecret(myAgreementKey: myIdentity.agreement)
-        let ss: SymmetricKey
-        do {
-            ss = try myIdentity.kem.decapsulate(kemCiphertext)
-        } catch {
-            throw PairSecretError.decapsulationFailed
-        }
         return try derive(
             x25519SharedSecret: z, xwingSharedSecret: ss, pairId: parties.pairId,
             transcript: parties.transcript(kemCiphertext: kemCiphertext)
         )
+    }
+}
+
+extension PairSecret {
+    /// The X-Wing decapsulation alone (length and key checks included) —
+    /// the half of `decapsulate` the connect flow reuses.
+    static func decapsulateKEM(
+        _ kemCiphertext: Data, for parties: PairSecretParties, myIdentity: PairIdentity
+    ) throws -> SymmetricKey {
+        guard kemCiphertext.count == PostQuantumSizes.kemCiphertext else {
+            throw PairSecretError.invalidKEMCiphertext(kemCiphertext.count)
+        }
+        guard myIdentity.kem.publicKey.rawRepresentation == parties.responderKEMPublicKey else {
+            throw PairSecretError.kemKeyMismatch
+        }
+        do {
+            return try myIdentity.kem.decapsulate(kemCiphertext)
+        } catch {
+            throw PairSecretError.decapsulationFailed
+        }
     }
 }
 
@@ -417,7 +456,7 @@ extension PairSecret: CustomStringConvertible, CustomDebugStringConvertible, Cus
 /// transcripts.
 ///
 /// `responderKEMPublicKey` is the responder's X-Wing public key — in both
-/// flows the responder advertises it (three-leg: `ConnectAccept.kemPublicKey`;
+/// flows the responder advertises it (three-leg: `ConnectAcceptCarrier.kemPublicKey`;
 /// one-scan: `OneScanDeposit.responderKEMPublicKey`) and the initiator
 /// encapsulates to it.
 public struct PairSecretParties: Sendable, Equatable {
@@ -465,7 +504,8 @@ public struct PairSecretParties: Sendable, Equatable {
 
     static let transcriptLabel = "dayward/pair-secret-transcript/v2"
 
-    /// `LP([label, initiatorDID, initiatorAgreementPK, initiatorPQSigningPK,
+    /// The ONE-SCAN flow's transcript: `LP([label, initiatorDID,
+    /// initiatorAgreementPK, initiatorPQSigningPK,
     /// initiatorPQSigningKeyCommitment, responderDID, responderAgreementPK,
     /// responderPQSigningPK, responderKEMPK, kemCiphertext])` — ten fields,
     /// the same `UInt32`-big-endian length prefix
@@ -483,6 +523,39 @@ public struct PairSecretParties: Sendable, Equatable {
             responderPQSigningPublicKey,
             responderKEMPublicKey,
             kemCiphertext
+        ])
+    }
+
+    static let connectTranscriptLabel = "dayward/pair-secret-transcript/connect/v2"
+
+    /// The CONNECT-LINK flow's transcript (wire 0.2): `LP([label,
+    /// initiatorDID, initiatorAgreementPK, initiatorPQSigningPK,
+    /// initiatorPQSigningKeyCommitment, responderDID, responderAgreementPK,
+    /// responderPQSigningPK, responderKEMPK, kemCiphertext,
+    /// acceptCarrierCapability, acceptCarrierHash, ackCarrierCapability,
+    /// ackCarrierHash])` — fourteen fields, with its OWN label
+    /// (`dayward/pair-secret-transcript/connect/v2`), so a connect transcript
+    /// can never equal a one-scan one. The last four bind the two PQ
+    /// carriers (`ConnectPQCarrier.swift`): the PairSecret, and with it the
+    /// leg-3 key-confirmation tag, exist only for the exact carriers both
+    /// sides used. Pinned by `Spec/vectors/pair_secret.json`
+    /// (`connect_flow_*` cases).
+    public func transcript(kemCiphertext: Data, connectCarriers: ConnectCarrierBinding) -> Data {
+        ConnectKeyConfirmation.lengthPrefixed([
+            Data(PairSecretParties.connectTranscriptLabel.utf8),
+            Data(initiatorDID.utf8),
+            initiatorAgreementPublicKey,
+            initiatorPQSigningPublicKey,
+            initiatorPQSigningKeyCommitment,
+            Data(responderDID.utf8),
+            responderAgreementPublicKey,
+            responderPQSigningPublicKey,
+            responderKEMPublicKey,
+            kemCiphertext,
+            connectCarriers.acceptCarrierCapability,
+            connectCarriers.acceptCarrierHash,
+            connectCarriers.ackCarrierCapability,
+            connectCarriers.ackCarrierHash
         ])
     }
 

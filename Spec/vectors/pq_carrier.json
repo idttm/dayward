@@ -1,0 +1,131 @@
+{
+  "vector_set": "pq_carrier",
+  "spec_version": "0.2",
+  "generated_from": "DaywardKit 0.0.1 @ 7930d46",
+  "description": "A port proves it derives the connect PQ carrier's relay mailbox from the link's 16-byte pq_carrier_capability and selects the carrier by the link's pq_carrier_hash (TRANSPORT.md 13.12). SHA-256 only; fully deterministic.",
+  "mailbox_label_utf8": "rdv-pq-carrier-v1",
+  "mailbox_rule": "lowercase-hex(SHA-256(UTF-8(\"rdv-pq-carrier-v1\") || capability)); capability exactly 16 bytes",
+  "hash_rule": "SHA-256 of the exact carrier bytes (the UTF-8 compact JWS as posted); 32 bytes",
+  "max_carrier_bytes": 16384,
+  "selection_rule": "empty list -> carrier_missing; skip every body over max_carrier_bytes unhashed; return the first body whose SHA-256 equals the expected hash; none hashed -> carrier_too_large; else carrier_hash_mismatch",
+  "relay_message_id_rule": "the carrier is posted with messageId = lowercase-hex(SHA-256(carrier)), so a re-post is idempotent",
+  "cases": [
+    {
+      "name": "accept_mailbox_capability_00_to_0f",
+      "note": "mid = lowercase-hex(SHA-256(\"rdv-pq-carrier-v1\" || capability)), plain concatenation (both operands fixed-length). 64 lowercase hex characters, the relay's pairId shape.",
+      "expected": "accept",
+      "capability_hex": "000102030405060708090a0b0c0d0e0f",
+      "mailbox": "40c76ac05d5a936822009a1f832381dd674643d2340b3a12559b97dfd37b2b30"
+    },
+    {
+      "name": "accept_mailbox_capability_c0_to_cf",
+      "note": "A second capability, so a port cannot pass on one lucky value.",
+      "expected": "accept",
+      "capability_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "mailbox": "73317f090b2a55750e2559e568f84cfe65df677bfc0cca625dd3c1be8144260f"
+    },
+    {
+      "name": "reject_capability_15_bytes",
+      "note": "The capability is exactly 16 bytes.",
+      "expected": "reject",
+      "capability_hex": "ababababababababababababababab",
+      "reason": "invalid_pq_carrier_capability"
+    },
+    {
+      "name": "reject_capability_17_bytes",
+      "note": "The capability is exactly 16 bytes.",
+      "expected": "reject",
+      "capability_hex": "ababababababababababababababababab",
+      "reason": "invalid_pq_carrier_capability"
+    },
+    {
+      "name": "accept_carrier_hash_matches",
+      "note": "The one body hashes to the link's pq_carrier_hash: SHA-256 over the EXACT bytes posted (the UTF-8 compact JWS), never a re-serialization.",
+      "expected": "accept",
+      "candidates": [
+        {
+          "hex": "65794a68624763694f694a455679314e54455254515459314c55566b4d6a55314d546b74646a45694c434a30655841694f694a795a48597459323975626d566a6443316859324d7463484572616e647a496e302e63335268626d51746157342e63326c6e626d463064584a6c"
+        }
+      ],
+      "expected_hash_hex": "33762467d0a5e24a5e5aaae2dcbba2cb1cb65aecfb13fe45856c29f06c8fe76c",
+      "selected_index": 0
+    },
+    {
+      "name": "accept_carrier_after_appended_junk",
+      "note": "A body appended to the mailbox before the carrier is skipped: the receiver never assumes the first message is the carrier.",
+      "expected": "accept",
+      "candidates": [
+        {
+          "hex": "616e796f6e6520686f6c64696e6720746865206c696e6b2063616e20617070656e6420746f207468652063617272696572206d61696c626f78"
+        },
+        {
+          "hex": "65794a68624763694f694a455679314e54455254515459314c55566b4d6a55314d546b74646a45694c434a30655841694f694a795a48597459323975626d566a6443316859324d7463484572616e647a496e302e63335268626d51746157342e63326c6e626d463064584a6c"
+        }
+      ],
+      "expected_hash_hex": "33762467d0a5e24a5e5aaae2dcbba2cb1cb65aecfb13fe45856c29f06c8fe76c",
+      "selected_index": 1
+    },
+    {
+      "name": "accept_carrier_after_oversize_body",
+      "note": "An oversize body (16385 bytes, one past max_carrier_bytes) is skipped without hashing; the real carrier after it is still found.",
+      "expected": "accept",
+      "candidates": [
+        {
+          "repeat_unit_utf8": "A",
+          "repeat_count": 16385
+        },
+        {
+          "hex": "65794a68624763694f694a455679314e54455254515459314c55566b4d6a55314d546b74646a45694c434a30655841694f694a795a48597459323975626d566a6443316859324d7463484572616e647a496e302e63335268626d51746157342e63326c6e626d463064584a6c"
+        }
+      ],
+      "expected_hash_hex": "33762467d0a5e24a5e5aaae2dcbba2cb1cb65aecfb13fe45856c29f06c8fe76c",
+      "selected_index": 1
+    },
+    {
+      "name": "reject_carrier_missing",
+      "note": "The carrier mailbox is empty (never posted, or expired after the relay's 30-day retention): a specific error, so the app can say \"ask for a new link\".",
+      "expected": "reject",
+      "candidates": [],
+      "expected_hash_hex": "33762467d0a5e24a5e5aaae2dcbba2cb1cb65aecfb13fe45856c29f06c8fe76c",
+      "reason": "carrier_missing"
+    },
+    {
+      "name": "reject_carrier_hash_mismatch",
+      "note": "One bit flipped in the last byte: the body does not hash to pq_carrier_hash. Refused BEFORE anything in it is decoded or verified.",
+      "expected": "reject",
+      "candidates": [
+        {
+          "hex": "65794a68624763694f694a455679314e54455254515459314c55566b4d6a55314d546b74646a45694c434a30655841694f694a795a48597459323975626d566a6443316859324d7463484572616e647a496e302e63335268626d51746157342e63326c6e626d463064584a6d"
+        }
+      ],
+      "expected_hash_hex": "33762467d0a5e24a5e5aaae2dcbba2cb1cb65aecfb13fe45856c29f06c8fe76c",
+      "reason": "carrier_hash_mismatch"
+    },
+    {
+      "name": "reject_carrier_too_large",
+      "note": "Every body is over max_carrier_bytes (16384): refused unhashed.",
+      "expected": "reject",
+      "candidates": [
+        {
+          "repeat_unit_utf8": "A",
+          "repeat_count": 16385
+        }
+      ],
+      "expected_hash_hex": "33762467d0a5e24a5e5aaae2dcbba2cb1cb65aecfb13fe45856c29f06c8fe76c",
+      "reason": "carrier_too_large"
+    },
+    {
+      "name": "reject_carrier_at_cap_but_wrong",
+      "note": "Exactly 16384 bytes: the size cap is INCLUSIVE, so this body is hashed — and fails the hash binding.",
+      "expected": "reject",
+      "candidates": [
+        {
+          "repeat_unit_utf8": "A",
+          "repeat_count": 16384
+        }
+      ],
+      "expected_hash_hex": "33762467d0a5e24a5e5aaae2dcbba2cb1cb65aecfb13fe45856c29f06c8fe76c",
+      "reason": "carrier_hash_mismatch"
+    }
+  ]
+}

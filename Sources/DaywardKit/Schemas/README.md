@@ -34,6 +34,8 @@ matches the Swift `CaseIterable` wire strings it documents.
 | `signed_connect_request.schema.json` | `SignedConnectRequest` | `Identity/ConnectProofOfPossession.swift` |
 | `signed_connect_accept.schema.json` | `SignedConnectAccept` | `Identity/ConnectProofOfPossession.swift` |
 | `signed_connect_ack.schema.json` | `SignedConnectAck` | `Identity/ConnectProofOfPossession.swift` |
+| `connect_accept_carrier.schema.json` | `ConnectAcceptCarrier` (leg-2 PQ carrier payload) | `Identity/ConnectPQCarrier.swift` |
+| `connect_ack_carrier.schema.json` | `ConnectAckCarrier` (leg-3 PQ carrier payload) | `Identity/ConnectPQCarrier.swift` |
 | `unpair_notice.schema.json` | `UnpairNotice` (+ `UnpairReason`) | `Lifecycle/UnpairNotice.swift` |
 | `ask.schema.json` | `Ask` | `Lifecycle/ThreadMessage.swift` |
 | `tell.schema.json` | `Tell` | `Lifecycle/ThreadMessage.swift` |

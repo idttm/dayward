@@ -844,7 +844,7 @@ struct ConformanceVectorsTests {
             : try JWS.verifyClassical(compact, with: key.ed25519, purpose: purpose)
     }
 
-    @Test("jws.json — verify-only, five pinned purpose headers")
+    @Test("jws.json — verify-only, seven pinned purpose headers")
     func jwsVectors() throws {
         let bytes = try ensureVectorFile(set: "jws", deterministic: false) {
             try Self.makeJWSVectors()
@@ -893,6 +893,8 @@ struct ConformanceVectorsTests {
         case "connect_request": return .connectRequest
         case "connect_accept": return .connectAccept
         case "connect_ack": return .connectAck
+        case "connect_accept_carrier": return .connectAcceptCarrier
+        case "connect_ack_carrier": return .connectAckCarrier
         default: return nil
         }
     }
@@ -904,6 +906,8 @@ struct ConformanceVectorsTests {
         case .connectRequest: return "connect_request"
         case .connectAccept: return "connect_accept"
         case .connectAck: return "connect_ack"
+        case .connectAcceptCarrier: return "connect_accept_carrier"
+        case .connectAckCarrier: return "connect_ack_carrier"
         }
     }
 
@@ -968,14 +972,16 @@ struct ConformanceVectorsTests {
             (.mandate, Data(#"{"payload":"mandate"}"#.utf8)),
             (.connectRequest, Data(#"{"payload":"connect-request"}"#.utf8)),
             (.connectAccept, Data(#"{"payload":"connect-accept"}"#.utf8)),
-            (.connectAck, Data(#"{"payload":"connect-ack"}"#.utf8))
+            (.connectAck, Data(#"{"payload":"connect-ack"}"#.utf8)),
+            (.connectAcceptCarrier, Data(#"{"payload":"connect-accept-carrier"}"#.utf8)),
+            (.connectAckCarrier, Data(#"{"payload":"connect-ack-carrier"}"#.utf8))
         ]
         for (purpose, payload) in payloads {
             try accept(
                 "accept_\(purposeName(purpose))",
                 purpose.isComposite
                     ? "The pinned protected header for this purpose. SI = ASCII(base64url(header) ‖ '.' ‖ base64url(payload)) per RFC 7515 §5.1; L = \"dayward-composite-v1\"; M' = LP([L, ed25519_pk, mldsa65_pk, SI]); signature = ML-DSA-65.Sign(M', ctx = L) ‖ Ed25519(M'), 3309 + 64 bytes. Both halves must verify. alg DW-MLDSA65-Ed25519-v1 is Dayward's own construction, not the IETF draft's."
-                    : "The ONE classical purpose: the connect link's leg 1. Plain RFC 8037 EdDSA — a 64-byte Ed25519 signature over SI, verified with the Ed25519 key alone (pq_public_key_b64 is unused). Its typ rdv-connect-req-v2+jws differs from 0.6's rdv-connect-req+jws.",
+                    : "A classical purpose: one of the three connect LINK legs (connect_request, connect_accept, connect_ack), which stay small; their post-quantum material rides the composite-signed PQ carriers (connect_accept_carrier, connect_ack_carrier). Plain RFC 8037 EdDSA — a 64-byte Ed25519 signature over SI, verified with the Ed25519 key alone (pq_public_key_b64 is unused). Its -v2 typ differs from the 0.6 literal for the same leg, which is legacy_protocol.",
                 purpose: purpose,
                 payload: payload
             )
@@ -993,6 +999,28 @@ struct ConformanceVectorsTests {
             "reject_connect_request_header_verified_as_connect_accept",
             "Leg 1 replayed as leg 2. Only the header tells the roles apart at this layer.",
             purpose: .connectAccept, compact: requestJWS, keyB64: aliceKeyB64, reason: "invalid_header"
+        )
+        let acceptLinkJWS = try JWS.signClassical(payload: Data(#"{"payload":"connect-accept"}"#.utf8), with: alice.signing, purpose: .connectAccept)
+        reject(
+            "reject_connect_accept_link_verified_as_accept_carrier",
+            "0.7 round 2: a classical accept LINK token presented as the leg's PQ carrier. The carrier purpose pins the composite header rdv-connect-acc-pq+jws, so an Ed25519-only token can never stand in for the carrier.",
+            purpose: .connectAcceptCarrier, compact: acceptLinkJWS, keyB64: aliceKeyB64, reason: "invalid_header"
+        )
+        let ackCarrierJWS = try JWS.sign(payload: Data(#"{"payload":"connect-ack-carrier"}"#.utf8), with: alice.signer, purpose: .connectAckCarrier)
+        reject(
+            "reject_ack_carrier_verified_as_accept_carrier",
+            "A valid leg-3 carrier presented as a leg-2 carrier: the two carrier purposes have distinct typ values (rdv-connect-ack-pq+jws vs rdv-connect-acc-pq+jws).",
+            purpose: .connectAcceptCarrier, compact: ackCarrierJWS, keyB64: aliceKeyB64, reason: "invalid_header"
+        )
+        let legacyAcceptJWS = try JWS.signRaw(
+            payload: Data(#"{"payload":"connect-accept"}"#.utf8),
+            with: alice.signing,
+            headerJSON: Data(#"{"alg":"EdDSA","typ":"rdv-connect-acc+jws"}"#.utf8)
+        )
+        reject(
+            "reject_legacy_connect_accept_header",
+            "A 0.6 connect link's leg 2: the same EdDSA the 0.7 accept link uses, but 0.6's typ rdv-connect-acc+jws instead of rdv-connect-acc-v2+jws: legacy_protocol.",
+            purpose: .connectAccept, compact: legacyAcceptJWS, keyB64: aliceKeyB64, reason: "legacy_protocol"
         )
         let legacyJWS = try JWS.signRaw(
             payload: Data(#"{"payload":"envelope"}"#.utf8),
@@ -1192,7 +1220,7 @@ struct ConformanceVectorsTests {
 
         return vectorFile(
             set: "jws",
-            description: "VERIFY-ONLY (CryptoKit's Ed25519 and ML-DSA-65 signing are both hedged, so no vector here can be reproduced byte-for-byte). Every purpose but connect_request is the composite DW-MLDSA65-Ed25519-v1 (Dayward's own construction, not the IETF draft's); connect_request is plain EdDSA. A port proves it accepts each of the five pinned purpose headers, compares the header as bytes, reports a 0.6 header as legacy_protocol before anything else, refuses a wrong-purpose token before it verifies anything, passes the ML-DSA context, and requires both signature halves.",
+            description: "VERIFY-ONLY (CryptoKit's Ed25519 and ML-DSA-65 signing are both hedged, so no vector here can be reproduced byte-for-byte). envelope, mandate and the two connect PQ carriers are the composite DW-MLDSA65-Ed25519-v1 (Dayward's own construction, not the IETF draft's); the three connect LINK legs (connect_request, connect_accept, connect_ack) are plain EdDSA. A port proves it accepts each of the seven pinned purpose headers, compares the header as bytes, reports a 0.6 header as legacy_protocol before anything else, refuses a wrong-purpose token before it verifies anything, passes the ML-DSA context, and requires both signature halves.",
             cases: cases
         )
     }
@@ -1303,6 +1331,8 @@ struct ConformanceVectorsTests {
             case .invalidKEMPublicKey: return "invalid_kem_public_key"
             case .invalidKEMCiphertext: return "invalid_kem_ciphertext"
             case .invalidPQSigningKeyCommitment: return "invalid_pq_signing_key_commitment"
+            case .invalidPQCarrierCapability: return "invalid_pq_carrier_capability"
+            case .invalidPQCarrierHash: return "invalid_pq_carrier_hash"
             }
         }
         if let negotiation = error as? NegotiationError {
@@ -1601,8 +1631,9 @@ struct ConformanceVectorsTests {
             responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
         )
         // 0.7 fix round: leg 2's tag is X25519-keyed (rdv-kc-v1), so it is
-        // deterministic from the fixed agreement keys; kem_public_key is
-        // fixed filler of the right length.
+        // deterministic from the fixed agreement keys. Round 2: the PQ keys
+        // left the link; pq_carrier_capability / pq_carrier_hash are fixed
+        // filler of the right lengths.
         let wireTag = try ConnectKeyConfirmation.tag(
             for: transcriptForWire,
             myAgreementPrivateKey: bob.agreement,
@@ -1616,12 +1647,12 @@ struct ConformanceVectorsTests {
             sessionId: Fx.sessionId,
             requestHash: String(repeating: "ab", count: 32),
             keyConfirmation: wireTag,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: bob.kemPublicKey
+            pqCarrierCapability: PQFixture.carrierCapability, pqCarrierHash: PQFixture.carrierHash
         )
         let acceptJSON = String(decoding: try DaywardWireCoding.encoder().encode(accept2), as: UTF8.self)
         try accept(
             "accept_connect_accept",
-            "Leg 2's signed payload. Note key_confirmation is a base64 Data field, not a hex string — it cannot be transposed with the adjacent 64-hex request_hash.",
+            "Leg 2's signed payload (0.7 round 2: no PQ keys; pq_carrier_capability and pq_carrier_hash name and pin the leg's PQ carrier). Note key_confirmation is a base64 Data field, not a hex string — it cannot be transposed with the adjacent 64-hex request_hash.",
             type: "connect_accept",
             input: acceptJSON
         )
@@ -3312,6 +3343,7 @@ struct ConformanceVectorsTests {
             try Self.makeLinkVectors()
         }
 
+        var connectRequest: ConnectRequest?
         for testCase in try loadCases(bytes) {
             guard testCase.accepts else {
                 // The reject semantics belong to a parser this package
@@ -3323,19 +3355,60 @@ struct ConformanceVectorsTests {
                 )
                 continue
             }
-            // What IS ours: the fragment payload must be base64url of the
-            // canonical wire bytes, and those bytes must re-canonicalize
-            // to themselves.
             let url = try testCase.string("url")
             let fragment = try #require(url.split(separator: "#", maxSplits: 1).last.map(String.init))
-            #expect(fragment.hasPrefix("p="), "fragment must start with p=: \(testCase.name)")
-            let payload = try #require(b64uDecode(String(fragment.dropFirst(2))), "payload is not unpadded base64url: \(testCase.name)")
-            #expect(payload == (try testCase.data("payload_json_b64")), "payload mismatch: \(testCase.name)")
-
             let payloadType = try testCase.string("payload_type")
-            let canonical = try Self.recanonicalizeLinkPayload(type: payloadType, json: payload)
-            #expect(canonical == payload, "link payload is not canonical wire JSON: \(testCase.name)")
+            if payloadType == "dayward_protocol_message" {
+                // /i/: the fragment payload must be base64url of the
+                // canonical wire bytes, and those bytes must re-canonicalize
+                // to themselves.
+                #expect(fragment.hasPrefix("p="), "fragment must start with p=: \(testCase.name)")
+                let payload = try #require(b64uDecode(String(fragment.dropFirst(2))), "payload is not unpadded base64url: \(testCase.name)")
+                #expect(payload == (try testCase.data("payload_json_b64")), "payload mismatch: \(testCase.name)")
+                let canonical = try Self.recanonicalizeLinkPayload(type: payloadType, json: payload)
+                #expect(canonical == payload, "link payload is not canonical wire JSON: \(testCase.name)")
+                continue
+            }
+            // /connect*: the fragment is `j=` + the compact JWS verbatim,
+            // every link fits 1.5 KB, and legs 2/3 carry a carrier whose
+            // hash, mailbox and composite signature all check.
+            let jws = try testCase.string("payload_jws")
+            #expect(fragment == "j=" + jws, "connect fragment must be j=<compact JWS>: \(testCase.name)")
+            #expect(url.utf8.count <= 1536, "connect link over 1.5 KB: \(testCase.name)")
+            #expect(url.utf8.count == (try testCase.int("url_utf8_bytes")), "url_utf8_bytes: \(testCase.name)")
+            switch payloadType {
+            case "signed_connect_request":
+                connectRequest = try SignedConnectRequest(jws: jws).verifyAndExtract()
+            case "signed_connect_accept":
+                let accept = try SignedConnectAccept(jws: jws).verifyAndExtract()
+                let carrier = try Self.checkCarrier(testCase, capability: accept.pqCarrierCapability, hash: accept.pqCarrierHash)
+                _ = try ConnectAcceptCarrier.verify(carrier, for: accept)
+            case "signed_connect_ack":
+                let ack = try SignedConnectAck(jws: jws).verifyAndExtract()
+                let carrier = try Self.checkCarrier(testCase, capability: ack.pqCarrierCapability, hash: ack.pqCarrierHash)
+                let request = try #require(connectRequest, "leg-1 case must precede leg 3")
+                _ = try ConnectAckCarrier.verify(
+                    carrier, for: ack, initiatorPQSigningKeyCommitment: request.initiatorPQSigningKeyCommitment
+                )
+            default:
+                Issue.record("unknown connect payload type \(payloadType)")
+            }
         }
+    }
+
+    /// A connect case's carrier: its bytes hash to the link's
+    /// pq_carrier_hash (and to the recorded hex / relay messageId), and its
+    /// mailbox is derived from the link's capability.
+    private static func checkCarrier(_ testCase: VectorCase, capability: Data, hash: Data) throws -> Data {
+        let carrier = try #require(b64uDecode(try testCase.string("carrier_b64u")))
+        #expect(carrier.count == (try testCase.int("carrier_bytes")))
+        #expect(carrier.count <= ConnectPQCarrier.maxCarrierBytes)
+        #expect(ConnectPQCarrier.hash(of: carrier) == hash, "carrier hash: \(testCase.name)")
+        let hashHex = ConnectPQCarrier.hash(of: carrier).map { String(format: "%02x", $0) }.joined()
+        #expect(hashHex == (try testCase.string("carrier_hash_hex")))
+        #expect(hashHex == (try testCase.string("carrier_message_id")))
+        #expect(try ConnectPQCarrier.mailboxAddress(capability: capability) == (try testCase.string("carrier_mailbox")))
+        return carrier
     }
 
     private static func recanonicalizeLinkPayload(type: String, json: Data) throws -> Data {
@@ -3404,6 +3477,33 @@ struct ConformanceVectorsTests {
             cases.append(.obj(members))
         }
 
+        // A connect-leg accept case: the fragment is `j=` + the compact
+        // JWS; legs 2 and 3 also carry their PQ carrier, its mailbox and
+        // its relay messageId.
+        func emitConnect(
+            _ name: String, _ note: String, url: String, jws: String, payloadType: String,
+            carrier: Data? = nil, carrierMailbox: String? = nil, carrierMessageId: String? = nil
+        ) {
+            var members: [(String, JV)] = [
+                ("name", .str(name)),
+                ("note", .str(note)),
+                ("expected", .str("accept")),
+                ("url", .str(url)),
+                ("url_utf8_bytes", .int(url.utf8.count)),
+                ("payload_jws", .str(jws)),
+                ("payload_type", .str(payloadType))
+            ]
+            if let carrier, let carrierMailbox, let carrierMessageId {
+                members.append(("carrier_b64u", .str(b64u(carrier))))
+                members.append(("carrier_bytes", .int(carrier.count)))
+                members.append(("carrier_hash_hex", .str(carrierMessageId)))
+                members.append(("carrier_mailbox", .str(carrierMailbox)))
+                members.append(("carrier_message_id", .str(carrierMessageId)))
+            }
+            members.append(("signature_reproducibility", .str("verify_only")))
+            cases.append(.obj(members))
+        }
+
         // --- /i/ invite link -------------------------------------------
         let proposal = try Proposal(
             proposalId: "p-1",
@@ -3430,95 +3530,58 @@ struct ConformanceVectorsTests {
         )
 
         // --- /connect* links -------------------------------------------
-        let request = try ConnectRequest(
-            displayName: "Alice",
-            signingDID: alice.did,
-            agreementPublicKey: alice.agreement.publicKey.rawRepresentation,
-            sentAt: Fx.sentAt,
-            sessionId: Fx.sessionId,
-            initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
+        // 0.7 round 2: connect links carry the COMPACT JWS itself in the
+        // fragment (`#j=<compact JWS>`), not base64url of {"jws":...} —
+        // the JSON wrap and the second base64 layer cost ~35% and pushed
+        // the accept link past 1.5 KB. The PQ material rides a PQ CARRIER
+        // posted to the relay before the link is shared; legs 2 and 3 name
+        // it by pq_carrier_capability and pin it by pq_carrier_hash.
+        var generator = SplitMix64(seed: 0x6C69_6E6B_7665_6374)
+        let signedRequest = try ConnectFlow.makeRequest(
+            initiator: alice, displayName: "Alice", sentAt: Fx.sentAt, sessionId: Fx.sessionId
         )
-        let signedRequest = try SignedConnectRequest.sign(request, with: alice.signer)
-        let signedRequestJSON = try DaywardWireCoding.encoder().encode(signedRequest)
-        // The connect link must stay near 1 KB (it is pasted into chats and
-        // rendered as a QR); 1.5 KB is the hard ceiling.
-        let leg1URL = "https://\(linkHost)/connect/\(Fx.sessionId)#p=\(b64u(signedRequestJSON))"
-        #expect(leg1URL.utf8.count <= 1536, "connect link is \(leg1URL.utf8.count) bytes")
-        emit(
+        let leg1URL = "https://\(linkHost)/connect/\(Fx.sessionId)#j=\(signedRequest.jws)"
+        // Every connect link is pasted into chats and rendered as a QR:
+        // 1.5 KB is the hard ceiling for all three legs.
+        #expect(leg1URL.utf8.count <= 1536, "leg-1 link is \(leg1URL.utf8.count) bytes")
+        emitConnect(
             "accept_connect_link_leg1",
-            "Leg 1. The path segment is the session id and MUST be a UUID; the fragment carries the canonical JSON of the SignedConnectRequest, i.e. {\"jws\":\"<compact JWS>\"}. The session id also appears INSIDE the signed payload — a receiver must compare the two and refuse a mismatch, or an accept can be replayed under a different session's path. It carries the DID, the X25519 key, the session id and initiator_pq_signing_key_commitment (SHA-256 of alice's ML-DSA-65 public key) — never the PQ keys themselves, which keeps the link near 1 KB. Leg 1 is signed CLASSICALLY: alg EdDSA, typ rdv-connect-req-v2+jws (plain RFC 8037, no composite message). VERIFY-ONLY: CryptoKit's Ed25519 signer is hedged, so a port can decode the fragment, canonicalize the payload, and verify the JWS against alice's did:key, but not rebuild this exact `url`.",
-            expected: "accept",
-            url: "https://\(linkHost)/connect/\(Fx.sessionId)#p=\(b64u(signedRequestJSON))",
-            payload: signedRequestJSON, payloadType: "signed_connect_request",
-            signatureReproducibility: "verify_only"
+            "Leg 1. https://<host>/connect/<session UUID>#j=<compact JWS>. The fragment after the literal 'j=' is the SignedConnectRequest's compact JWS, verbatim (it is already URL-safe: three base64url segments and two dots). The session id also appears INSIDE the signed payload — a receiver must compare the two and refuse a mismatch. It carries the DID, the X25519 key, the session id and initiator_pq_signing_key_commitment (SHA-256 of alice's ML-DSA-65 public key) — never the PQ keys themselves. Signed CLASSICALLY: alg EdDSA, typ rdv-connect-req-v2+jws. VERIFY-ONLY: CryptoKit's Ed25519 signer is hedged.",
+            url: leg1URL, jws: signedRequest.jws, payloadType: "signed_connect_request"
         )
 
-        let confirmTranscript = try ConnectConfirmationTranscript(
-            leg: .accept, sessionId: Fx.sessionId, bindingHash: signedRequest.requestHash,
-            initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
-            responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
+        let outgoingAccept = try ConnectFlow.makeAccept(
+            answering: signedRequest, responder: bob, displayName: "Bob", sentAt: Fx.sentAt, using: &generator
         )
-        // Leg 2's tag is X25519-keyed (rdv-kc-v1): bob has no PairSecret yet,
-        // because the initiator encapsulates to bob's X-Wing key only after
-        // reading this accept.
-        let acceptTag = try ConnectKeyConfirmation.tag(
-            for: confirmTranscript,
-            myAgreementPrivateKey: bob.agreement,
-            peerAgreementPublicKey: alice.agreement.publicKey.rawRepresentation
-        )
-        let accept = try ConnectAccept(
-            displayName: "Bob",
-            signingDID: bob.did,
-            agreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-            sentAt: Fx.sentAt,
-            sessionId: Fx.sessionId,
-            requestHash: signedRequest.requestHash,
-            keyConfirmation: acceptTag,
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: bob.kemPublicKey
-        )
-        let signedAccept = try SignedConnectAccept.sign(accept, with: bob.signer)
-        let signedAcceptJSON = try DaywardWireCoding.encoder().encode(signedAccept)
-        emit(
+        let leg2URL = "https://\(linkHost)/connect-accept/\(Fx.sessionId)#j=\(outgoingAccept.link.jws)"
+        #expect(leg2URL.utf8.count <= 1536, "leg-2 link is \(leg2URL.utf8.count) bytes")
+        emitConnect(
             "accept_connect_accept_link_leg2",
-            "Leg 2 travels on its own path prefix, /connect-accept/. request_hash inside the payload is the SHA-256 of the exact leg-1 compact JWS string as transmitted — never recomputed from a re-serialized request. It carries bob's ML-DSA-65 and X-Wing public keys, and its key_confirmation is X25519-keyed (rdv-kc-v1). VERIFY-ONLY: the fragment embeds a hedged composite JWS (JWSPurpose.connectAccept, alg DW-MLDSA65-Ed25519-v1) a port cannot reproduce byte-for-byte.",
-            expected: "accept",
-            url: "https://\(linkHost)/connect-accept/\(Fx.sessionId)#p=\(b64u(signedAcceptJSON))",
-            payload: signedAcceptJSON, payloadType: "signed_connect_accept",
-            signatureReproducibility: "verify_only"
+            "Leg 2, /connect-accept/, Ed25519-signed (alg EdDSA, typ rdv-connect-acc-v2+jws). request_hash is the SHA-256 of the exact leg-1 compact JWS string as transmitted. key_confirmation is X25519-keyed (rdv-kc-v1). pq_carrier_capability names the carrier mailbox (carrier_mailbox = hex SHA-256(\"rdv-pq-carrier-v1\" || capability)); pq_carrier_hash pins the exact carrier bytes. The carrier (carrier_b64u, base64url of the UTF-8 compact JWS) is composite-signed under rdv-connect-acc-pq+jws and carries bob's ML-DSA-65 and X-Wing public keys; it was posted with relay messageId carrier_message_id (= hex of the hash) BEFORE the link was shared. VERIFY-ONLY: hedged Ed25519 and ML-DSA signatures.",
+            url: leg2URL, jws: outgoingAccept.link.jws, payloadType: "signed_connect_accept",
+            carrier: outgoingAccept.carrier, carrierMailbox: outgoingAccept.carrierMailboxAddress,
+            carrierMessageId: outgoingAccept.carrierMessageId
         )
 
-        // The real key schedule: alice (the initiator) encapsulates to the
-        // X-Wing key bob advertised in leg 2 (randomized: verify-only).
-        let linkParties = try PairSecretParties(
-            initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
-            initiatorPQSigningPublicKey: alice.pqSigningPublicKey,
-            responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-            responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
-        )
-        let (alicePairSecret, linkCiphertext) = try PairSecret.encapsulate(for: linkParties, myAgreementKey: alice.agreement)
-        let ackTranscript = try ConnectConfirmationTranscript(
-            leg: .ack, sessionId: Fx.sessionId, bindingHash: signedAccept.acceptHash,
-            initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
-            responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
-        )
-        let ackTag = try ConnectKeyConfirmation.tag(for: ackTranscript, pairSecret: alicePairSecret)
-        let ack = try ConnectAck(
-            sessionId: Fx.sessionId, signingDID: alice.did,
-            acceptHash: signedAccept.acceptHash, keyConfirmation: ackTag,
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: linkCiphertext
+        let outgoingAck = try ConnectFlow.makeAck(
+            sentRequest: signedRequest, receivedAccept: outgoingAccept.link,
+            acceptCarrierCandidates: [outgoingAccept.carrier], initiator: alice, using: &generator
         )
         // The responder's side agrees (sanity, not a vector field).
-        let bobPairSecret = try PairSecret.decapsulate(linkCiphertext, for: linkParties, myIdentity: bob)
-        #expect(bobPairSecret == alicePairSecret)
-        let signedAck = try SignedConnectAck.sign(ack, with: alice.signer)
-        let signedAckJSON = try DaywardWireCoding.encoder().encode(signedAck)
-        emit(
+        let bobEstablished = try ConnectFlow.completeAsResponder(
+            receivedRequest: signedRequest, sentAccept: outgoingAccept.link,
+            receivedAck: outgoingAck.link, ackCarrierCandidates: [outgoingAck.carrier], responder: bob
+        )
+        #expect(bobEstablished.pairSecret == outgoingAck.established.pairSecret)
+        let signedAccept = outgoingAccept.link
+        let leg3URL = "https://\(linkHost)/connect-ack/\(Fx.sessionId)#j=\(outgoingAck.link.jws)"
+        #expect(leg3URL.utf8.count <= 1536, "leg-3 link is \(leg3URL.utf8.count) bytes")
+        emitConnect(
             "accept_connect_ack_link_leg3",
-            "Leg 3, /connect-ack/. Three legs, three path prefixes, three distinct JWS purposes — nothing here is interchangeable with anything else. It carries alice's ML-DSA-65 public key (the receiver checks it against leg 1's initiator_pq_signing_key_commitment BEFORE verifying) and the X-Wing ciphertext; its key_confirmation is PairSecret-keyed (rdv-kc-v2). VERIFY-ONLY: the fragment embeds a hedged composite JWS (JWSPurpose.connectAck) and a randomized X-Wing ciphertext a port cannot reproduce byte-for-byte.",
-            expected: "accept",
-            url: "https://\(linkHost)/connect-ack/\(Fx.sessionId)#p=\(b64u(signedAckJSON))",
-            payload: signedAckJSON, payloadType: "signed_connect_ack",
-            signatureReproducibility: "verify_only"
+            "Leg 3, /connect-ack/, Ed25519-signed (alg EdDSA, typ rdv-connect-ack-v2+jws). Three legs, three path prefixes, three distinct JWS purposes. Its key_confirmation is PairSecret-keyed (rdv-kc-v2) over a transcript that binds both carriers' capabilities and hashes. Its carrier (rdv-connect-ack-pq+jws) carries alice's ML-DSA-65 public key — checked against leg 1's initiator_pq_signing_key_commitment BEFORE the signature — and the X-Wing ciphertext. VERIFY-ONLY: hedged signatures and a randomized X-Wing ciphertext.",
+            url: leg3URL, jws: outgoingAck.link.jws, payloadType: "signed_connect_ack",
+            carrier: outgoingAck.carrier, carrierMailbox: outgoingAck.carrierMailboxAddress,
+            carrierMessageId: outgoingAck.carrierMessageId
         )
 
         // --- rejects ----------------------------------------------------
@@ -3575,19 +3638,25 @@ struct ConformanceVectorsTests {
             "reject_connect_session_id_not_a_uuid",
             "The connect path segment must parse as a UUID. Note that the /connect* parser collapses EVERY shape failure into one error, unlike /i/'s parser which distinguishes them — a port should not expect the two to report alike.",
             expected: "reject", reason: "invalid_link", rejectedAt: "link_parse",
-            url: "https://\(linkHost)/connect/not-a-uuid#p=\(b64u(signedRequestJSON))"
+            url: "https://\(linkHost)/connect/not-a-uuid#j=\(signedRequest.jws)"
         )
         emit(
             "reject_connect_accept_on_connect_path",
-            "A leg-2 payload delivered under the leg-1 path prefix — and THE LINK PARSER ACCEPTS IT. SignedConnectRequest and SignedConnectAccept have the identical JSON shape {\"jws\":\"…\"}, so the payload decodes cleanly as the wrong type; only the pinned JWS purpose header catches it, one layer later. The lesson for a port is that the path prefix is NOT a security boundary and must never be treated as one: nothing may be trusted until the purpose header has been checked. RENAMED 2026-08-09: this case's `reason` used to read `wrong_jws_purpose`. At this layer a bad signature, a wrong JWS purpose AND a PoP signer mismatch are ONE reason, `proof_of_possession_failed`: a caller's only correct response to any of them is to reject the link. The other reason strings of the link layer (invalid_link, payload_too_large, malformed_payload, session_mismatch, missing_context_id, invalid_context_id, missing_fragment, invalid_fragment_payload, wrong_scheme, wrong_host, unsupported_path) are unchanged. `wrong_jws_purpose` also collided with jws.json's `invalid_header` for what is, at the JWS-verification layer, the identical underlying refusal (JWSError.invalidHeader — see jws.json's reject_connect_request_header_verified_as_connect_accept, the same purpose-swap scenario tested one layer down). `rejected_at: jws_purpose_check` is UNCHANGED and still accurate: it names the GATE that fails (the purpose-header comparison), not the value the caller-facing API surfaces for it — those are different axes, and only the latter was wrong.",
+            "A leg-2 payload delivered under the leg-1 path prefix — and THE LINK PARSER ACCEPTS IT. Every connect fragment is a bare compact JWS (#j=), so the payload parses cleanly as the wrong type; only the pinned JWS purpose header catches it, one layer later. The lesson for a port is that the path prefix is NOT a security boundary and must never be treated as one: nothing may be trusted until the purpose header has been checked. RENAMED 2026-08-09: this case's `reason` used to read `wrong_jws_purpose`. At this layer a bad signature, a wrong JWS purpose AND a PoP signer mismatch are ONE reason, `proof_of_possession_failed`: a caller's only correct response to any of them is to reject the link. The other reason strings of the link layer (invalid_link, payload_too_large, malformed_payload, session_mismatch, missing_context_id, invalid_context_id, missing_fragment, invalid_fragment_payload, wrong_scheme, wrong_host, unsupported_path) are unchanged. `wrong_jws_purpose` also collided with jws.json's `invalid_header` for what is, at the JWS-verification layer, the identical underlying refusal (JWSError.invalidHeader — see jws.json's reject_connect_request_header_verified_as_connect_accept, the same purpose-swap scenario tested one layer down). `rejected_at: jws_purpose_check` is UNCHANGED and still accurate: it names the GATE that fails (the purpose-header comparison), not the value the caller-facing API surfaces for it — those are different axes, and only the latter was wrong.",
             expected: "reject", reason: "proof_of_possession_failed", rejectedAt: "jws_purpose_check",
-            url: "https://\(linkHost)/connect/\(Fx.sessionId)#p=\(b64u(signedAcceptJSON))"
+            url: "https://\(linkHost)/connect/\(Fx.sessionId)#j=\(signedAccept.jws)"
         )
         emit(
             "reject_connect_link_leg1_session_id_mismatch",
-            "A genuinely signed leg-1 payload — byte-identical signedRequestJSON to accept_connect_link_leg1, still a valid JWSPurpose.connectRequest signature from alice — placed under a DIFFERENT, but still UUID-shaped, path session id. This case passes every earlier gate: https scheme, right host, right /connect/ prefix, a genuinely valid UUID path segment, a payload that decodes cleanly as SignedConnectRequest, and a JWS whose purpose header is correct. ONLY the path-vs-signed-payload session id comparison refuses it — PROTOCOL.md §8.4 (transcript binding) requires comparing the UNSIGNED path segment against the SIGNED session_id inside the payload and rejecting any mismatch. The SIGNED session_id must agree with the UNSIGNED path it arrived under, or the message is refused with session_mismatch. A port that trusts the path segment alone, without this comparison, accepts this case: a validly-signed message minted for one handshake session could be relabelled under a different session's path and still verify.",
+            "A genuinely signed leg-1 payload — byte-identical compact JWS to accept_connect_link_leg1, still a valid JWSPurpose.connectRequest signature from alice — placed under a DIFFERENT, but still UUID-shaped, path session id. This case passes every earlier gate: https scheme, right host, right /connect/ prefix, a genuinely valid UUID path segment, a payload that decodes cleanly as SignedConnectRequest, and a JWS whose purpose header is correct. ONLY the path-vs-signed-payload session id comparison refuses it — PROTOCOL.md §8.4 (transcript binding) requires comparing the UNSIGNED path segment against the SIGNED session_id inside the payload and rejecting any mismatch. The SIGNED session_id must agree with the UNSIGNED path it arrived under, or the message is refused with session_mismatch. A port that trusts the path segment alone, without this comparison, accepts this case: a validly-signed message minted for one handshake session could be relabelled under a different session's path and still verify.",
             expected: "reject", reason: "session_mismatch", rejectedAt: "session_id_binding_check",
-            url: "https://\(linkHost)/connect/\(Fx.otherSessionId)#p=\(b64u(signedRequestJSON))"
+            url: "https://\(linkHost)/connect/\(Fx.otherSessionId)#j=\(signedRequest.jws)"
+        )
+        emit(
+            "reject_connect_link_with_p_fragment",
+            "0.7 round 2: a /connect* link whose fragment uses the 0.6 grammar '#p=<base64url of {\"jws\":...}>' instead of '#j=<compact JWS>'. Connect links accept only 'j='; '/i/' keeps 'p='. Refused at the grammar, before any decode.",
+            expected: "reject", reason: "invalid_link", rejectedAt: "link_parse",
+            url: "https://\(linkHost)/connect/\(Fx.sessionId)#p=\(b64u(try DaywardWireCoding.encoder().encode(signedRequest)))"
         )
         emit(
             "reject_fragment_one_byte_over_cap",
@@ -3613,7 +3682,7 @@ struct ConformanceVectorsTests {
 
         return vectorFile(
             set: "links",
-            description: "A port proves it builds and parses the carried-link shapes: https-only, one fixed host, three connect path prefixes plus /i/, the payload in the FRAGMENT as unpadded base64url of canonical wire JSON, and a byte-counted size cap enforced before any decode.",
+            description: "A port proves it builds and parses the carried-link shapes: https-only, one fixed host, three connect path prefixes plus /i/, the payload in the FRAGMENT (/i/: p= + unpadded base64url of canonical wire JSON; /connect*: j= + the compact JWS verbatim), every connect link at most 1536 UTF-8 bytes, the PQ carrier of legs 2 and 3 with its mailbox and hash, and a byte-counted size cap enforced before any decode.",
             extra: [
                 ("host", .str(linkHost)),
                 ("invite_path_prefix", .str(invitePathPrefix)),
@@ -3623,6 +3692,10 @@ struct ConformanceVectorsTests {
                     ("leg3_ack", .str("/connect-ack/"))
                 ])),
                 ("fragment_prefix", .str("p=")),
+                ("connect_fragment_prefix", .str("j=")),
+                ("max_connect_link_utf8_bytes", .int(1536)),
+                ("pq_carrier_mailbox_label", .str("rdv-pq-carrier-v1")),
+                ("max_pq_carrier_bytes", .int(ConnectPQCarrier.maxCarrierBytes)),
                 ("max_fragment_utf8_bytes", .int(maxFragmentCharacters)),
                 ("max_decoded_payload_bytes", .int(maxDecodedPayloadBytes)),
                 // reject_fragment_at_cap_but_not_a_message sits exactly on this
@@ -3665,7 +3738,8 @@ struct ConformanceVectorsTests {
                         .str("a client application, not part of this package")
                     ])),
                     ("executed_by_generator", .arr([
-                        .str("the fragment payload bytes (canonical DaywardKit wire JSON)"),
+                        .str("the fragment payload bytes (canonical DaywardKit wire JSON; for /connect* the compact JWS)"),
+                        .str("the PQ carriers, their hashes and their mailbox addresses (ConnectFlow)"),
                         .str("unpadded base64url encoding of that payload")
                     ])),
                     ("not_executed_by_generator", .arr([
@@ -4802,7 +4876,14 @@ extension ConformanceVectorsTests {
         "responder_pq_signing_public_key", "responder_kem_public_key", "kem_ciphertext"
     ]
 
-    @Test("pair_secret.json — hybrid PairSecret from Z, ss and the ten-field transcript")
+    /// 0.7 round 2: the connect flow's fourteen-field transcript — the ten
+    /// above (with its own label) plus the two PQ carriers' capabilities
+    /// and hashes.
+    private static let connectTranscriptFieldNames = pairSecretTranscriptFieldNames + [
+        "accept_carrier_capability", "accept_carrier_hash", "ack_carrier_capability", "ack_carrier_hash"
+    ]
+
+    @Test("pair_secret.json — hybrid PairSecret from Z, ss and the ten-field (one-scan) or fourteen-field (connect) transcript")
     func pairSecretVectors() throws {
         let bytes = try ensureVectorFile(set: "pair_secret", deterministic: true) {
             try Self.makePairSecretVectors()
@@ -4815,7 +4896,12 @@ extension ConformanceVectorsTests {
             if testCase.accepts {
                 // The transcript is LP over the published fields, in order.
                 let fields = try #require(testCase.raw["transcript_fields"] as? [[String: Any]])
-                #expect(fields.compactMap { $0["name"] as? String } == Self.pairSecretTranscriptFieldNames, "\(testCase.name)")
+                let isConnect = fields.count == Self.connectTranscriptFieldNames.count
+                #expect(
+                    fields.compactMap { $0["name"] as? String }
+                        == (isConnect ? Self.connectTranscriptFieldNames : Self.pairSecretTranscriptFieldNames),
+                    "\(testCase.name)"
+                )
                 let fieldBytes = try fields.map { hexToData(try #require($0["hex"] as? String)) }
                 #expect(lengthPrefixedLocal(fieldBytes) == transcript, "transcript is not LP(fields): \(testCase.name)")
                 // ...and the package builds the same bytes from the parties.
@@ -4828,7 +4914,16 @@ extension ConformanceVectorsTests {
                     responderPQSigningPublicKey: fieldBytes[7],
                     responderKEMPublicKey: fieldBytes[8]
                 )
-                #expect(parties.transcript(kemCiphertext: fieldBytes[9]) == transcript, "\(testCase.name)")
+                if isConnect {
+                    #expect(fieldBytes[0] == Data(PairSecretParties.connectTranscriptLabel.utf8), "\(testCase.name)")
+                    let carriers = try ConnectCarrierBinding(
+                        acceptCarrierCapability: fieldBytes[10], acceptCarrierHash: fieldBytes[11],
+                        ackCarrierCapability: fieldBytes[12], ackCarrierHash: fieldBytes[13]
+                    )
+                    #expect(parties.transcript(kemCiphertext: fieldBytes[9], connectCarriers: carriers) == transcript, "\(testCase.name)")
+                } else {
+                    #expect(parties.transcript(kemCiphertext: fieldBytes[9]) == transcript, "\(testCase.name)")
+                }
                 #expect(parties.pairId == pairId, "\(testCase.name)")
                 #expect(fieldBytes[4] == Data(SHA256.hash(data: fieldBytes[3])), "commitment is not SHA-256(pk): \(testCase.name)")
                 let digest = Data(SHA256.hash(data: transcript))
@@ -4881,7 +4976,10 @@ extension ConformanceVectorsTests {
         }
         ct = ct.prefix(PostQuantumSizes.kemCiphertext)
 
-        func emit(_ name: String, _ note: String, initiator: PairIdentity, responder: PairIdentity) throws {
+        func emit(
+            _ name: String, _ note: String, initiator: PairIdentity, responder: PairIdentity,
+            carriers: ConnectCarrierBinding? = nil
+        ) throws {
             let parties = try PairSecretParties(
                 initiatorDID: initiator.did, initiatorAgreementPublicKey: initiator.agreement.publicKey.rawRepresentation,
                 initiatorPQSigningPublicKey: initiator.pqSigningPublicKey,
@@ -4890,14 +4988,23 @@ extension ConformanceVectorsTests {
             )
             let z = try initiator.agreement.sharedSecretFromKeyAgreement(with: responder.agreement.publicKey)
                 .withUnsafeBytes { Data($0) }
-            let fields: [Data] = [
-                Data("dayward/pair-secret-transcript/v2".utf8),
+            var fields: [Data] = [
+                Data((carriers == nil ? "dayward/pair-secret-transcript/v2" : PairSecretParties.connectTranscriptLabel).utf8),
                 Data(initiator.did.utf8), initiator.agreement.publicKey.rawRepresentation,
                 initiator.pqSigningPublicKey, initiator.pqSigningKeyCommitment,
                 Data(responder.did.utf8), responder.agreement.publicKey.rawRepresentation,
                 responder.pqSigningPublicKey, responder.kemPublicKey, ct
             ]
-            let transcript = parties.transcript(kemCiphertext: ct)
+            if let carriers {
+                fields += [
+                    carriers.acceptCarrierCapability, carriers.acceptCarrierHash,
+                    carriers.ackCarrierCapability, carriers.ackCarrierHash
+                ]
+            }
+            let transcript = carriers.map { parties.transcript(kemCiphertext: ct, connectCarriers: $0) }
+                ?? parties.transcript(kemCiphertext: ct)
+            #expect(transcript == lengthPrefixedLocal(fields), "\(name): transcript is not LP(fields)")
+            let fieldNames = carriers == nil ? Self.pairSecretTranscriptFieldNames : Self.connectTranscriptFieldNames
             let digest = Data(SHA256.hash(data: transcript))
             let info = lengthPrefixedLocal([Data("dayward/pair-secret/v2".utf8), Data(parties.pairId.utf8), digest])
             let secret = try PairSecret.derive(x25519SharedSecret: z, xwingSharedSecret: ss, pairId: parties.pairId, transcript: transcript)
@@ -4906,7 +5013,7 @@ extension ConformanceVectorsTests {
                 ("z_hex", .str(hexString(Array(z)))),
                 ("ss_hex", .str(hexString(Array(ss)))),
                 ("pair_id", .str(parties.pairId)),
-                ("transcript_fields", .arr(zip(Self.pairSecretTranscriptFieldNames, fields).map {
+                ("transcript_fields", .arr(zip(fieldNames, fields).map {
                     .obj([("name", .str($0.0)), ("hex", .str(hexString(Array($0.1))))])
                 })),
                 ("transcript_hex", .str(hexString(Array(transcript)))),
@@ -4925,6 +5032,34 @@ extension ConformanceVectorsTests {
             "accept_roles_swapped",
             "The same two identities with the roles swapped. Z is symmetric, but the transcript is role-keyed (and responder_kem_public_key is now alice's), so the PairSecret differs.",
             initiator: bob, responder: alice
+        )
+        // The connect flow (PROTOCOL.md 8.9, 0.7 round 2): the same key
+        // schedule over a fourteen-field transcript with its own label; the
+        // last four fields bind the two PQ carriers. Fixed stand-ins.
+        func standIn(_ label: String, _ count: Int) -> Data {
+            Data(SHA256.hash(data: Data(label.utf8))).prefix(count)
+        }
+        let connectCarriers = try ConnectCarrierBinding(
+            acceptCarrierCapability: standIn("dayward-vector-accept-carrier-capability", 16),
+            acceptCarrierHash: standIn("dayward-vector-accept-carrier", 32),
+            ackCarrierCapability: standIn("dayward-vector-ack-carrier-capability", 16),
+            ackCarrierHash: standIn("dayward-vector-ack-carrier", 32)
+        )
+        try emit(
+            "connect_flow_alice_initiator_bob_responder",
+            "The connect flow: label \"dayward/pair-secret-transcript/connect/v2\" and fourteen transcript_fields — the ten of the one-scan transcript, then accept_carrier_capability (16), accept_carrier_hash (32), ack_carrier_capability (16) and ack_carrier_hash (32): the pq_carrier_capability and pq_carrier_hash of legs 2 and 3 (fixed stand-ins here). The key schedule is unchanged. A connect transcript can never equal a one-scan one (different label and field count), and the PairSecret exists only for the exact carriers both sides used.",
+            initiator: alice, responder: bob, carriers: connectCarriers
+        )
+        let swappedCarriers = try ConnectCarrierBinding(
+            acceptCarrierCapability: connectCarriers.ackCarrierCapability,
+            acceptCarrierHash: connectCarriers.ackCarrierHash,
+            ackCarrierCapability: connectCarriers.acceptCarrierCapability,
+            ackCarrierHash: connectCarriers.acceptCarrierHash
+        )
+        try emit(
+            "connect_flow_carriers_swapped",
+            "The same parties and inputs as connect_flow_alice_initiator_bob_responder with the two carriers' capability/hash pairs exchanged: a different transcript, so a different PairSecret. The carrier slots are role-keyed.",
+            initiator: alice, responder: bob, carriers: swappedCarriers
         )
 
         let parties = try PairSecretParties(
@@ -4957,10 +5092,177 @@ extension ConformanceVectorsTests {
         )
         return vectorFile(
             set: "pair_secret",
-            description: "A port proves it derives the hybrid PairSecret (PROTOCOL.md 8.9) from the X25519 output Z, the X-Wing shared secret ss and the ten-field role-keyed transcript, byte-for-byte. Every input is given in hex, so this set needs no X25519 or X-Wing implementation, only SHA-256 and HKDF-SHA256.",
+            description: "A port proves it derives the hybrid PairSecret (PROTOCOL.md 8.9) from the X25519 output Z, the X-Wing shared secret ss and the role-keyed transcript (ten fields for one-scan, fourteen for the connect flow, whose last four bind the PQ carriers), byte-for-byte. Every input is given in hex, so this set needs no X25519 or X-Wing implementation, only SHA-256 and HKDF-SHA256.",
             extra: [
                 ("length_prefix_rule", .str("every field: UInt32 big-endian byte length, then the bytes")),
                 ("ikm_rule", .str("Z ‖ ss, 64 bytes; Z and ss must each be 32 bytes and Z must not be all zero"))
+            ],
+            cases: cases
+        )
+    }
+
+    // ---- pq_carrier.json --------------------------------------------
+    //
+    // 0.7 round 2: the connect PQ carrier's mailbox derivation and the
+    // hash binding between a link and its carrier (`ConnectPQCarrier`).
+    // FULLY DETERMINISTIC: SHA-256 only. The carrier bytes here are fixed
+    // stand-ins — what is pinned is the selection rule, not the carrier's
+    // content (links.json carries real, signed carriers).
+
+    @Test("pq_carrier.json — carrier mailbox derivation and link-to-carrier hash binding")
+    func pqCarrierVectors() throws {
+        let bytes = try ensureVectorFile(set: "pq_carrier", deterministic: true) {
+            try Self.makePQCarrierVectors()
+        }
+        for testCase in try loadCases(bytes) {
+            if let capabilityHex = testCase.optionalString("capability_hex") {
+                let capability = hexToData(capabilityHex)
+                if testCase.accepts {
+                    #expect(try ConnectPQCarrier.mailboxAddress(capability: capability) == (try testCase.string("mailbox")), "\(testCase.name)")
+                } else {
+                    #expect(throws: ConnectError.self) { _ = try ConnectPQCarrier.mailboxAddress(capability: capability) }
+                }
+                continue
+            }
+            let candidates = try Self.carrierCandidates(testCase)
+            let expectedHash = hexToData(try testCase.string("expected_hash_hex"))
+            if testCase.accepts {
+                let picked = try ConnectPQCarrier.select(from: candidates, expectedHash: expectedHash)
+                #expect(picked == candidates[try testCase.int("selected_index")], "\(testCase.name)")
+            } else {
+                do {
+                    _ = try ConnectPQCarrier.select(from: candidates, expectedHash: expectedHash)
+                    Issue.record("\(testCase.name) should have been refused")
+                } catch {
+                    #expect(Self.carrierReason(error) == testCase.reason, "\(testCase.name): \(error)")
+                }
+            }
+        }
+    }
+
+    private static func carrierCandidates(_ testCase: VectorCase) throws -> [Data] {
+        let raw = try #require(testCase.raw["candidates"] as? [[String: Any]])
+        return try raw.map { item in
+            if let hex = item["hex"] as? String { return hexToData(hex) }
+            let unit = try #require(item["repeat_unit_utf8"] as? String)
+            let count = try #require(item["repeat_count"] as? Int)
+            return Data(String(repeating: unit, count: count).utf8)
+        }
+    }
+
+    private static func carrierReason(_ error: Error) -> String {
+        switch error as? ConnectFlowError {
+        case .carrierMissing?: return "carrier_missing"
+        case .carrierTooLarge?: return "carrier_too_large"
+        case .carrierHashMismatch?: return "carrier_hash_mismatch"
+        default: return "unexpected: \(error)"
+        }
+    }
+
+    private static func makePQCarrierVectors() throws -> Data {
+        var cases: [JV] = []
+        func mailboxCase(_ name: String, _ note: String, capability: Data) {
+            var members: [(String, JV)] = [
+                ("name", .str(name)), ("note", .str(note)),
+                ("expected", .str(capability.count == ConnectPQCarrier.capabilityByteCount ? "accept" : "reject")),
+                ("capability_hex", .str(hexString(Array(capability))))
+            ]
+            if let mailbox = try? ConnectPQCarrier.mailboxAddress(capability: capability) {
+                members.append(("mailbox", .str(mailbox)))
+            } else {
+                members.append(("reason", .str("invalid_pq_carrier_capability")))
+            }
+            cases.append(.obj(members))
+        }
+        mailboxCase(
+            "accept_mailbox_capability_00_to_0f",
+            "mid = lowercase-hex(SHA-256(\"rdv-pq-carrier-v1\" || capability)), plain concatenation (both operands fixed-length). 64 lowercase hex characters, the relay's pairId shape.",
+            capability: Data(0x00...0x0F)
+        )
+        mailboxCase(
+            "accept_mailbox_capability_c0_to_cf",
+            "A second capability, so a port cannot pass on one lucky value.",
+            capability: Data(0xC0...0xCF)
+        )
+        let oneScanLookalike = Data(0x00...0x0F)
+        var oneScanPreimage = Data("rdv-mbox-v1".utf8)
+        oneScanPreimage.append(oneScanLookalike)
+        #expect(
+            try ConnectPQCarrier.mailboxAddress(capability: oneScanLookalike)
+                != Data(SHA256.hash(data: oneScanPreimage)).map { String(format: "%02x", $0) }.joined(),
+            "carrier and one-scan mailboxes must differ for the same 16 bytes"
+        )
+        mailboxCase("reject_capability_15_bytes", "The capability is exactly 16 bytes.", capability: Data(repeating: 0xAB, count: 15))
+        mailboxCase("reject_capability_17_bytes", "The capability is exactly 16 bytes.", capability: Data(repeating: 0xAB, count: 17))
+
+        // Hash binding: the receiver selects, from every body the carrier
+        // mailbox returned, the one whose SHA-256 is the link's
+        // pq_carrier_hash. Oversize bodies are skipped UNHASHED.
+        let carrier = Data("eyJhbGciOiJEVy1NTERTQTY1LUVkMjU1MTktdjEiLCJ0eXAiOiJyZHYtY29ubmVjdC1hY2MtcHErandzIn0.c3RhbmQtaW4.c2lnbmF0dXJl".utf8)
+        let carrierHash = ConnectPQCarrier.hash(of: carrier)
+        var tampered = carrier
+        tampered[tampered.count - 1] ^= 0x01
+        let junk = Data("anyone holding the link can append to the carrier mailbox".utf8)
+        func selectCase(
+            _ name: String, _ note: String, candidates: [JV], selected: Int? = nil, reason: String? = nil
+        ) {
+            var members: [(String, JV)] = [
+                ("name", .str(name)), ("note", .str(note)),
+                ("expected", .str(reason == nil ? "accept" : "reject")),
+                ("candidates", .arr(candidates)),
+                ("expected_hash_hex", .str(hexString(Array(carrierHash))))
+            ]
+            if let selected { members.append(("selected_index", .int(selected))) }
+            if let reason { members.append(("reason", .str(reason))) }
+            cases.append(.obj(members))
+        }
+        func hexItem(_ data: Data) -> JV { .obj([("hex", .str(hexString(Array(data))))]) }
+        func repeatItem(_ count: Int) -> JV { .obj([("repeat_unit_utf8", .str("A")), ("repeat_count", .int(count))]) }
+        selectCase(
+            "accept_carrier_hash_matches",
+            "The one body hashes to the link's pq_carrier_hash: SHA-256 over the EXACT bytes posted (the UTF-8 compact JWS), never a re-serialization.",
+            candidates: [hexItem(carrier)], selected: 0
+        )
+        selectCase(
+            "accept_carrier_after_appended_junk",
+            "A body appended to the mailbox before the carrier is skipped: the receiver never assumes the first message is the carrier.",
+            candidates: [hexItem(junk), hexItem(carrier)], selected: 1
+        )
+        selectCase(
+            "accept_carrier_after_oversize_body",
+            "An oversize body (16385 bytes, one past max_carrier_bytes) is skipped without hashing; the real carrier after it is still found.",
+            candidates: [repeatItem(ConnectPQCarrier.maxCarrierBytes + 1), hexItem(carrier)], selected: 1
+        )
+        selectCase(
+            "reject_carrier_missing",
+            "The carrier mailbox is empty (never posted, or expired after the relay's 30-day retention): a specific error, so the app can say \"ask for a new link\".",
+            candidates: [], reason: "carrier_missing"
+        )
+        selectCase(
+            "reject_carrier_hash_mismatch",
+            "One bit flipped in the last byte: the body does not hash to pq_carrier_hash. Refused BEFORE anything in it is decoded or verified.",
+            candidates: [hexItem(tampered)], reason: "carrier_hash_mismatch"
+        )
+        selectCase(
+            "reject_carrier_too_large",
+            "Every body is over max_carrier_bytes (16384): refused unhashed.",
+            candidates: [repeatItem(ConnectPQCarrier.maxCarrierBytes + 1)], reason: "carrier_too_large"
+        )
+        selectCase(
+            "reject_carrier_at_cap_but_wrong",
+            "Exactly 16384 bytes: the size cap is INCLUSIVE, so this body is hashed — and fails the hash binding.",
+            candidates: [repeatItem(ConnectPQCarrier.maxCarrierBytes)], reason: "carrier_hash_mismatch"
+        )
+        return vectorFile(
+            set: "pq_carrier",
+            description: "A port proves it derives the connect PQ carrier's relay mailbox from the link's 16-byte pq_carrier_capability and selects the carrier by the link's pq_carrier_hash (TRANSPORT.md 13.12). SHA-256 only; fully deterministic.",
+            extra: [
+                ("mailbox_label_utf8", .str("rdv-pq-carrier-v1")),
+                ("mailbox_rule", .str("lowercase-hex(SHA-256(UTF-8(\"rdv-pq-carrier-v1\") || capability)); capability exactly 16 bytes")),
+                ("hash_rule", .str("SHA-256 of the exact carrier bytes (the UTF-8 compact JWS as posted); 32 bytes")),
+                ("max_carrier_bytes", .int(ConnectPQCarrier.maxCarrierBytes)),
+                ("selection_rule", .str("empty list -> carrier_missing; skip every body over max_carrier_bytes unhashed; return the first body whose SHA-256 equals the expected hash; none hashed -> carrier_too_large; else carrier_hash_mismatch")),
+                ("relay_message_id_rule", .str("the carrier is posted with messageId = lowercase-hex(SHA-256(carrier)), so a re-post is idempotent"))
             ],
             cases: cases
         )
