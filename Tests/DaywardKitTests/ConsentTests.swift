@@ -711,9 +711,16 @@ struct MandateAuthorizerTests {
     private static let issuerDID = "did:key:z6MkovJ72De5cDPYw4vLs6FpFRfdh18Lkyx46PKH9j7QekKz"
     private static let subjectDID = "did:key:z6MksqMR3hRk6hLGgt1MX3qAAgxWDrTpBVbed5xKbkshXCBA"
 
-    private func issuerSigningKey() throws -> Curve25519.Signing.PrivateKey {
-        try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x91, count: 32))
+    private func issuerIdentity() throws -> PairIdentity {
+        try PairIdentity(
+            signing: Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x91, count: 32)),
+            agreement: Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: 0x92, count: 32))
+        )
     }
+
+    private func issuerSigningKey() throws -> CompositeSigningKey { try issuerIdentity().signer }
+
+    private func issuerPQKey() throws -> Data { try issuerIdentity().pqSigningPublicKey }
 
     /// A minimal valid, SIGNED mandate: `grant.pairId` defaults to
     /// "pair-1" (matching `minimalGrant()`'s convention elsewhere in this
@@ -735,7 +742,7 @@ struct MandateAuthorizerTests {
     func authorizeSucceeds() throws {
         let (mandate, jws) = try mandateFixture()
         let authorized = try MandateAuthorizer.authorize(
-            jws: jws, expectedIssuerDID: Self.issuerDID, expectedSubjectDID: Self.subjectDID,
+            jws: jws, expectedIssuerDID: Self.issuerDID, issuerPQSigningPublicKey: try issuerPQKey(), expectedSubjectDID: Self.subjectDID,
             pairId: "pair-1", now: issuedAtFixture(), crl: MandateRevocationList()
         )
         #expect(authorized == mandate)
@@ -746,7 +753,7 @@ struct MandateAuthorizerTests {
         let (_, jws) = try mandateFixture()
         #expect(throws: MandateSignerError.didMismatch) {
             _ = try MandateAuthorizer.authorize(
-                jws: jws, expectedIssuerDID: "not-a-did", expectedSubjectDID: Self.subjectDID,
+                jws: jws, expectedIssuerDID: "not-a-did", issuerPQSigningPublicKey: try issuerPQKey(), expectedSubjectDID: Self.subjectDID,
                 pairId: "pair-1", now: issuedAtFixture(), crl: MandateRevocationList()
             )
         }
@@ -761,7 +768,7 @@ struct MandateAuthorizerTests {
         // function's own subject/pairId/CRL checks ever run.
         #expect(throws: JWSError.self) {
             _ = try MandateAuthorizer.authorize(
-                jws: jws, expectedIssuerDID: Self.subjectDID, expectedSubjectDID: Self.subjectDID,
+                jws: jws, expectedIssuerDID: Self.subjectDID, issuerPQSigningPublicKey: try issuerPQKey(), expectedSubjectDID: Self.subjectDID,
                 pairId: "pair-1", now: issuedAtFixture(), crl: MandateRevocationList()
             )
         }
@@ -773,7 +780,7 @@ struct MandateAuthorizerTests {
         #expect(throws: MandateAuthorizationError.subjectMismatch(expected: Self.issuerDID, got: Self.subjectDID)) {
             _ = try MandateAuthorizer.authorize(
                 // Deliberately wrong: passing issuerDID as the expected subject.
-                jws: jws, expectedIssuerDID: Self.issuerDID, expectedSubjectDID: Self.issuerDID,
+                jws: jws, expectedIssuerDID: Self.issuerDID, issuerPQSigningPublicKey: try issuerPQKey(), expectedSubjectDID: Self.issuerDID,
                 pairId: "pair-1", now: issuedAtFixture(), crl: MandateRevocationList()
             )
         }
@@ -784,7 +791,7 @@ struct MandateAuthorizerTests {
         let (_, jws) = try mandateFixture(pairId: "pair-1")
         #expect(throws: MandateAuthorizationError.pairIdMismatch(expected: "<redacted>", got: "<redacted>")) {
             _ = try MandateAuthorizer.authorize(
-                jws: jws, expectedIssuerDID: Self.issuerDID, expectedSubjectDID: Self.subjectDID,
+                jws: jws, expectedIssuerDID: Self.issuerDID, issuerPQSigningPublicKey: try issuerPQKey(), expectedSubjectDID: Self.subjectDID,
                 pairId: "pair-2", now: issuedAtFixture(), crl: MandateRevocationList()
             )
         }
@@ -798,7 +805,7 @@ struct MandateAuthorizerTests {
 
         do {
             _ = try MandateAuthorizer.authorize(
-                jws: jws, expectedIssuerDID: Self.issuerDID, expectedSubjectDID: Self.subjectDID,
+                jws: jws, expectedIssuerDID: Self.issuerDID, issuerPQSigningPublicKey: try issuerPQKey(), expectedSubjectDID: Self.subjectDID,
                 pairId: expected, now: issuedAtFixture(), crl: MandateRevocationList()
             )
             Issue.record("authorization unexpectedly succeeded")
@@ -820,7 +827,7 @@ struct MandateAuthorizerTests {
         let crl = MandateRevocationList(revokedIds: [mandate.revocationId])
         #expect(throws: MandateAuthorizationError.revoked) {
             _ = try MandateAuthorizer.authorize(
-                jws: jws, expectedIssuerDID: Self.issuerDID, expectedSubjectDID: Self.subjectDID,
+                jws: jws, expectedIssuerDID: Self.issuerDID, issuerPQSigningPublicKey: try issuerPQKey(), expectedSubjectDID: Self.subjectDID,
                 pairId: "pair-1", now: issuedAtFixture(), crl: crl
             )
         }
@@ -832,7 +839,7 @@ struct MandateAuthorizerTests {
         let after = issuedAtFixture().addingTimeInterval(3601)
         #expect(throws: MandateAuthorizationError.expired) {
             _ = try MandateAuthorizer.authorize(
-                jws: jws, expectedIssuerDID: Self.issuerDID, expectedSubjectDID: Self.subjectDID,
+                jws: jws, expectedIssuerDID: Self.issuerDID, issuerPQSigningPublicKey: try issuerPQKey(), expectedSubjectDID: Self.subjectDID,
                 pairId: "pair-1", now: after, crl: MandateRevocationList()
             )
         }
@@ -846,7 +853,7 @@ struct MandateAuthorizerTests {
         let expiresAt = issuedAtFixture().addingTimeInterval(3600)
         let (mandate, jws) = try mandateFixture(expiresAt: expiresAt)
         let authorized = try MandateAuthorizer.authorize(
-            jws: jws, expectedIssuerDID: Self.issuerDID, expectedSubjectDID: Self.subjectDID,
+            jws: jws, expectedIssuerDID: Self.issuerDID, issuerPQSigningPublicKey: try issuerPQKey(), expectedSubjectDID: Self.subjectDID,
             pairId: "pair-1", now: expiresAt, crl: MandateRevocationList()
         )
         #expect(authorized == mandate)

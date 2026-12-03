@@ -1,6 +1,6 @@
 {
   "vector_set": "relay_http",
-  "spec_version": "0.1",
+  "spec_version": "0.2",
   "generated_from": "DaywardKit 0.0.1 @ 7930d46",
   "description": "A port proves it speaks the mailbox binding: camelCase DTOs, the maximum-seq-in-page cursor rule, the error-code-over-status mapping with its 429 fail-safe, and the client-side preflight that matches the server's own limits rather than being more lenient than them. `cases` holds only executable, checkable content; see `documented_endpoints` for the transcribed, non-executable HTTP surface.",
   "value_repeat_rule": "A preflight case carries either `value` (a literal) or `value_repeat: {unit, count}`, whose input is `unit` repeated `count` times. Used only for the size-boundary cases, whose literals would be tens of kilobytes. The case remains self-contained — no other case is referenced.",

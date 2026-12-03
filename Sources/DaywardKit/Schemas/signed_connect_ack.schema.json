@@ -9,7 +9,7 @@
     "jws": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
-      "description": "RFC 7515 compact serialization: three dot-separated base64url (no padding) segments -- protected header, payload, signature. The protected header is pinned to {\"alg\":\"EdDSA\",\"typ\":\"rdv-connect-ack+jws\"} (JWSPurpose.connectAck). The payload is a connect_ack object, which carries a REQUIRED key_confirmation tag INSIDE this signed payload -- never as a sibling of jws, where an attacker could strip it while the signature still verified."
+      "description": "RFC 7515 compact serialization: three dot-separated base64url (no padding) segments -- protected header, payload, signature. The protected header is pinned to {\"alg\":\"ML-DSA-65-Ed25519\",\"typ\":\"rdv-connect-ack+jws\"} (JWSPurpose.connectAck). The payload is a connect_ack object, which carries a REQUIRED key_confirmation tag INSIDE this signed payload -- never as a sibling of jws, where an attacker could strip it while the signature still verified. 0.7 (wire 0.2): the signature segment is the 3373-byte COMPOSITE signature mldsa65_sig(3309) || ed25519_sig(64), both halves over M' = LP([\"dayward-composite-v1\", ed25519_public_key, mldsa65_public_key, JWS signing input]) (PROTOCOL.md 5.1; alg name after draft-ietf-jose-pq-composite-sigs). Both halves must verify; a token whose header says alg EdDSA, or whose signature is only one half, is rejected."
     }
   },
   "additionalProperties": true,

@@ -1,6 +1,6 @@
 {
   "vector_set": "timestamps",
-  "spec_version": "0.1",
+  "spec_version": "0.2",
   "generated_from": "DaywardKit 0.0.1 @ 7930d46",
   "description": "A port proves it implements exactly the PROTOCOL.md §6.1 rule 7 receive grammar: YYYY-MM-DDTHH:MM:SS(.f{1,9})?(Z|[+-]HH:MM), ASCII digits only, fully anchored, uppercase T and Z, year 0001-9999, a day that exists in its month, hour 00-23, minute 00-59, second 00-59, offset hours 00-23 and minutes 00-59, the resulting instant within 0001-01-01T00:00:00Z..9999-12-31T23:59:59Z, and the fraction floored. Each accept case gives the whole-second Unix time it decodes to.",
   "cases": [

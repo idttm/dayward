@@ -8,7 +8,7 @@
   "properties": {
     "protocol_version": {
       "type": "string",
-      "description": "The Dayward wire-protocol version this message was produced under, e.g. \"0.1\". Bumped only when the wire format itself changes, not the package version."
+      "description": "The Dayward wire-protocol version this message was produced under, e.g. \"0.2\". Bumped only when the wire format itself changes, not the package version."
     },
     "context_id": {
       "type": "string",
@@ -31,7 +31,7 @@
   "additionalProperties": true,
   "examples": [
     {
-      "protocol_version": "0.1",
+      "protocol_version": "0.2",
       "context_id": "ctx-2026-08-02-001",
       "message_id": "msg-0002",
       "causation_id": "msg-0001",

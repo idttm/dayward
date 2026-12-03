@@ -25,7 +25,7 @@ private func identity(_ byte: UInt8) throws -> PairIdentity {
     var seed = Data(repeating: 0, count: 32)
     seed[0] = byte
     seed[31] = byte
-    return PairIdentity(
+    return try PairIdentity(
         signing: try Curve25519.Signing.PrivateKey(rawRepresentation: seed),
         agreement: try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: seed)
     )
@@ -86,7 +86,7 @@ struct NonUTF8JSONTests {
             _ = try OneScanQRCode.decode(OneScanQRCode.scheme + Base64URL.encode(data))
         }
         let alice = try identity(0xA1)
-        let jws = try JWS.sign(payload: data, with: alice.signing, purpose: .connectRequest)
+        let jws = try JWS.sign(payload: data, with: alice.signer, purpose: .connectRequest)
         #expect(throws: SignedConnectError.malformedPayload) {
             _ = try SignedConnectRequest(jws: jws).verifyAndExtract()
         }
@@ -193,7 +193,7 @@ struct StrictJSONTests {
             _ = try OneScanQRCode.decode(OneScanQRCode.scheme + Base64URL.encode(data))
         }
         let alice = try identity(0xA1)
-        let jws = try JWS.sign(payload: data, with: alice.signing, purpose: .connectRequest)
+        let jws = try JWS.sign(payload: data, with: alice.signer, purpose: .connectRequest)
         #expect(throws: SignedConnectError.malformedPayload) {
             _ = try SignedConnectRequest(jws: jws).verifyAndExtract()
         }
@@ -235,7 +235,7 @@ struct StrictJSONTests {
         let json = Data("""
         {"body":{"proposal_id":"p","round":\(token),"slots":[{"end":"2026-08-02T13:00:00Z",\
         "start":"2026-08-02T12:00:00Z"}],"title":"t"},"body_type":"counter",\
-        "header":{"context_id":"c","message_id":"m","protocol_version":"0.1","sent_at":"2026-08-02T12:34:56Z"},\
+        "header":{"context_id":"c","message_id":"m","protocol_version":"0.2","sent_at":"2026-08-02T12:34:56Z"},\
         "intent":"meet.invite.v1"}
         """.utf8)
         do {
@@ -306,15 +306,15 @@ struct ProtocolVersionTests {
         Data(#"{"body":{"text":"hi"},"body_type":"ask","header":{"context_id":"c","message_id":"m","protocol_version":"\#(version)","sent_at":"2026-08-02T12:34:56Z"},"intent":"thread.message.v1"}"#.utf8)
     }
 
-    @Test("0.1 decodes; anything else is refused before the intent is read")
+    @Test("0.2 decodes; anything else — including a 0.6 peer's 0.1 — is refused before the intent is read")
     func version() throws {
-        _ = try DaywardWireCoding.decode(DaywardProtocolMessage.self, from: Self.message(version: "0.1"))
-        for other in ["0.2", "", "0.1 ", "1"] {
+        _ = try DaywardWireCoding.decode(DaywardProtocolMessage.self, from: Self.message(version: "0.2"))
+        for other in ["0.1", "0.3", "", "0.2 ", "1"] {
             #expect(throws: ProtocolVersionError.unsupportedProtocolVersion) {
                 _ = try DaywardWireCoding.decode(DaywardProtocolMessage.self, from: Self.message(version: other))
             }
         }
-        let unknownIntent = Data(#"{"body":{},"body_type":"future","header":{"context_id":"c","message_id":"m","protocol_version":"0.2","sent_at":"2026-08-02T12:34:56Z"},"intent":"future.v9"}"#.utf8)
+        let unknownIntent = Data(#"{"body":{},"body_type":"future","header":{"context_id":"c","message_id":"m","protocol_version":"0.1","sent_at":"2026-08-02T12:34:56Z"},"intent":"future.v9"}"#.utf8)
         #expect(throws: ProtocolVersionError.unsupportedProtocolVersion) {
             _ = try DaywardWireCoding.decode(DaywardProtocolMessage.self, from: unknownIntent)
         }
@@ -336,19 +336,18 @@ struct OpenMessageRecipientTests {
         let alice = try identity(0xA1), bob = try identity(0xB2), mallory = try identity(0xC3)
         let pairId = PairID.derive(alice.did, bob.did)
         let message = DaywardProtocolMessage(
-            header: DaywardMessageHeader(protocolVersion: "0.1", contextId: "c", messageId: "m", sentAt: sentAt),
+            header: DaywardMessageHeader(protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "c", messageId: "m", sentAt: sentAt),
             intent: .threadMessage, body: .ask(try Ask(text: "hi"))
         )
-        let sealed = try Envelope.seal(message: message, from: alice, to: bob.publicIdentity, pairId: pairId)
+        let pairSecret = try PairFixture.pairSecret(initiator: alice, responder: bob)
+        let sealed = try Envelope.seal(message: message, from: alice, to: bob.publicIdentity, pairSecret: pairSecret, pairId: pairId)
         let opened = try Envelope.openMessage(
-            sealed, with: bob.agreement, senderAgreementKey: alice.agreement.publicKey, pairId: pairId,
-            expectedRecipientDID: bob.did
+            sealed, pairSecret: pairSecret, pairId: pairId, expectedRecipientDID: bob.did
         )
         #expect(opened == message)
         #expect(throws: EnvelopeError.recipientMismatch) {
             _ = try Envelope.openMessage(
-                sealed, with: bob.agreement, senderAgreementKey: alice.agreement.publicKey, pairId: pairId,
-                expectedRecipientDID: mallory.did
+                sealed, pairSecret: pairSecret, pairId: pairId, expectedRecipientDID: mallory.did
             )
         }
     }
@@ -378,9 +377,9 @@ struct ByteExactIdentifierTests {
     @Test("Envelope.open refuses the other spelling of pair_id")
     func envelopePairId() throws {
         let alice = try identity(0xA1), bob = try identity(0xB2)
-        let sealed = try Envelope.seal(plaintext: Data("x".utf8), from: alice, to: bob.publicIdentity, pairId: nfc)
+        let sealed = try Envelope.sealBootstrap(plaintext: Data("x".utf8), from: alice, to: bob.publicIdentity, pairId: nfc)
         #expect(throws: EnvelopeError.pairIdMismatch) {
-            _ = try Envelope.open(
+            _ = try Envelope.openBootstrap(
                 sealed, with: bob.agreement, senderAgreementKey: alice.agreement.publicKey, pairId: nfd
             )
         }
@@ -412,10 +411,10 @@ struct ByteExactIdentifierTests {
         #expect(MandateRevocationList(revokedIds: [nfc]).isValid(mandate, now: sentAt) == .revoked)
         #expect(MandateRevocationList(revokedIds: Set([nfc])).isValid(mandate, now: sentAt) == .revoked)
 
-        let jws = try MandateSigner.sign(mandate, with: issuer.signing)
+        let jws = try MandateSigner.sign(mandate, with: issuer.signer)
         func authorize(pairId: String) throws -> Mandate {
             try MandateAuthorizer.authorize(
-                jws: jws, expectedIssuerDID: issuer.did, expectedSubjectDID: subject.did,
+                jws: jws, expectedIssuerDID: issuer.did, issuerPQSigningPublicKey: issuer.pqSigningPublicKey, expectedSubjectDID: subject.did,
                 pairId: pairId, now: sentAt, crl: MandateRevocationList()
             )
         }
@@ -661,7 +660,8 @@ struct FirstContactOuterKeyTests {
         let deposit = try OneScanDeposit(
             responderDisplayName: "Bob", sessionId: "s", qrPayloadHash: String(repeating: "a", count: 64),
             responderDID: bob.did, responderAgreementPublicKey: bobKey,
-            keyConfirmation: Data(repeating: 1, count: ConnectKeyConfirmation.tagByteCount)
+            keyConfirmation: Data(repeating: 1, count: ConnectKeyConfirmation.tagByteCount),
+            responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
         )
         let honest = try OneScanFirstContactMessage.seal(
             plaintext: try DaywardWireCoding.encoder().encode(deposit),
@@ -674,7 +674,9 @@ struct FirstContactOuterKeyTests {
         let twin = Data(Self.inverse([UInt8](bobKey)))
         #expect(Self.multiply([UInt8](twin), [UInt8](bobKey)) == [1] + [UInt8](repeating: 0, count: 31))
         #expect(twin != bobKey)
-        let tampered = try OneScanFirstContactMessage(senderAgreementPublicKey: twin, envelope: honest.envelope)
+        let tampered = try OneScanFirstContactMessage(
+            senderAgreementPublicKey: twin, senderPQSigningPublicKey: honest.senderPQSigningPublicKey, envelope: honest.envelope
+        )
         #expect(tampered.depositBindingHash() == honest.depositBindingHash())
 
         // The premise: a different key opens the same ciphertext.
@@ -695,7 +697,8 @@ struct FirstContactOuterKeyTests {
         let deposit = try OneScanDeposit(
             responderDisplayName: "Carol", sessionId: "s", qrPayloadHash: String(repeating: "a", count: 64),
             responderDID: carol.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-            keyConfirmation: Data(repeating: 1, count: ConnectKeyConfirmation.tagByteCount)
+            keyConfirmation: Data(repeating: 1, count: ConnectKeyConfirmation.tagByteCount),
+            responderPQSigningPublicKey: carol.pqSigningPublicKey, responderKEMPublicKey: carol.kemPublicKey
         )
         let message = try OneScanFirstContactMessage.seal(
             plaintext: try DaywardWireCoding.encoder().encode(deposit),

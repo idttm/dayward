@@ -104,6 +104,14 @@ private func schemaFixtureKeyConfirmation(
         initiatorDID: initiator.did, initiatorAgreementPublicKey: initiatorKey,
         responderDID: responder.did, responderAgreementPublicKey: responderKey
     )
+    // 0.7: `.accept`, `.ack` and `.oneScanClaim` are keyed from the pair's
+    // `PairSecret`; the fixture secret comes from a real pairing between
+    // the two identities.
+    if leg.usesPairSecret {
+        return try ConnectKeyConfirmation.tag(
+            for: transcript, pairSecret: try PairFixture.pairSecret(initiator: initiator, responder: responder)
+        )
+    }
     switch leg {
     case .accept, .oneScanDeposit:
         // Both legs are the RESPONDER proving possession to the
@@ -299,7 +307,7 @@ struct SchemaConformanceTests {
     @Test("message_header: fixture covers every required key and no undeclared top-level field")
     func messageHeaderFixtureConforms() throws {
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-2",
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-2",
             causationId: "msg-1", sentAt: fixedSentAt()
         )
         let schema = try loadSchema("message_header")
@@ -311,7 +319,7 @@ struct SchemaConformanceTests {
     @Test("message_header: causation_id-omitted fixture still covers every required key")
     func messageHeaderFixtureWithoutCausationConforms() throws {
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
         )
         let schema = try loadSchema("message_header")
         let fixtureKeys = try encodedTopLevelKeys(header)
@@ -456,7 +464,7 @@ struct SchemaConformanceTests {
     func sealedEnvelopeFixtureConforms() throws {
         let alice = try schemaFixtureIdentity(seed: 0xE1)
         let bob = try schemaFixtureIdentity(seed: 0xE5)
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("hello dayward".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-1"
         )
         let schema = try loadSchema("sealed_envelope")
@@ -471,10 +479,10 @@ struct SchemaConformanceTests {
     func signedEnvelopeFixtureConforms() throws {
         let alice = try schemaFixtureIdentity(seed: 0xE1)
         let bob = try schemaFixtureIdentity(seed: 0xE5)
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("hello dayward".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-1"
         )
-        let signed = try SignedEnvelope.sign(sealed, with: alice.signing)
+        let signed = try SignedEnvelope.sign(sealed, with: alice.signer)
         let schema = try loadSchema("signed_envelope")
         let fixtureKeys = try encodedTopLevelKeys(signed)
         #expect(requiredKeys(schema) == fixtureKeys)
@@ -487,7 +495,8 @@ struct SchemaConformanceTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-f1"
+            sessionId: "session-f1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
         let schema = try loadSchema("connect_request")
         let fixtureKeys = try encodedTopLevelKeys(request)
@@ -507,7 +516,8 @@ struct SchemaConformanceTests {
             keyConfirmation: try schemaFixtureKeyConfirmation(
                 leg: .accept, sessionId: "session-f1", bindingHash: requestHash,
                 initiator: alice, responder: bob
-            )
+            ),
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
         let schema = try loadSchema("connect_accept")
         let fixtureKeys = try encodedTopLevelKeys(accept)
@@ -607,7 +617,7 @@ struct SchemaConformanceTests {
         let slot = try TimeSlot(start: fixedSentAt(), end: laterFixedDate())
         let proposal = try Proposal(proposalId: "proposal-1", slots: [slot], title: "Coffee")
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
         )
         let message = DaywardProtocolMessage(header: header, intent: .meetInvite, body: .proposal(proposal))
         let schema = try loadSchema("protocol_message")
@@ -628,7 +638,7 @@ struct SchemaConformanceTests {
 
         let slot = try TimeSlot(start: fixedSentAt(), end: laterFixedDate())
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
         )
         let alice = try schemaFixtureIdentity(seed: 0x11)
         let bob = try schemaFixtureIdentity(seed: 0x15)
@@ -641,7 +651,8 @@ struct SchemaConformanceTests {
             .connectRequest(try ConnectRequest(
                 displayName: "Alice", signingDID: alice.did,
                 agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-                sessionId: "session-11"
+                sessionId: "session-11",
+                pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
             )),
             .connectAccept(try ConnectAccept(
                 displayName: "Bob", signingDID: bob.did,
@@ -650,7 +661,8 @@ struct SchemaConformanceTests {
                 keyConfirmation: try schemaFixtureKeyConfirmation(
                     leg: .accept, sessionId: "session-11", bindingHash: requestHash,
                     initiator: alice, responder: bob
-                )
+                ),
+                pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
             )),
             .unpairNotice(try UnpairNotice(
                 pairId: String(repeating: "a", count: 64), sentAt: fixedSentAt(), reason: .userUnpaired
@@ -710,7 +722,7 @@ struct SchemaConformanceTests {
         // rather than asserted.
         let slot = try TimeSlot(start: fixedSentAt(), end: laterFixedDate())
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
         )
         var encodedWireValues = Set<String>()
         for intent in allIntents {
@@ -732,7 +744,7 @@ struct SchemaConformanceTests {
     @Test("protocol_message: decoding an unrecognized body_type throws MessageBodyError.unknownBodyType")
     func protocolMessageUnknownBodyTypeThrows() throws {
         let json = Data("""
-        {"header":{"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.1",\
+        {"header":{"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.2",\
         "sent_at":"2026-08-02T12:34:56Z"},"intent":"meet.invite.v1","body_type":"bogus","body":{}}
         """.utf8)
         do {
@@ -749,7 +761,7 @@ struct SchemaConformanceTests {
     func protocolMessageRoundTrips() throws {
         let slot = try TimeSlot(start: fixedSentAt(), end: laterFixedDate())
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
         )
         let bodies: [MessageBody] = [
             .proposal(try Proposal(proposalId: "p-1", slots: [slot], title: "Coffee")),
@@ -872,9 +884,10 @@ struct SchemaConformanceTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-21"
+            sessionId: "session-21",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
-        let signed = try SignedConnectRequest.sign(request, with: alice.signing)
+        let signed = try SignedConnectRequest.sign(request, with: alice.signer)
         let schema = try loadSchema("signed_connect_request")
         let fixtureKeys = try encodedTopLevelKeys(signed)
         #expect(requiredKeys(schema) == fixtureKeys)
@@ -893,9 +906,10 @@ struct SchemaConformanceTests {
             keyConfirmation: try schemaFixtureKeyConfirmation(
                 leg: .accept, sessionId: "session-21", bindingHash: requestHash,
                 initiator: alice, responder: bob
-            )
+            ),
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
-        let signed = try SignedConnectAccept.sign(accept, with: bob.signing)
+        let signed = try SignedConnectAccept.sign(accept, with: bob.signer)
         let schema = try loadSchema("signed_connect_accept")
         let fixtureKeys = try encodedTopLevelKeys(signed)
         #expect(requiredKeys(schema) == fixtureKeys)
@@ -915,7 +929,7 @@ struct SchemaConformanceTests {
                 initiator: alice, responder: bob
             )
         )
-        let signed = try SignedConnectAck.sign(ack, with: alice.signing)
+        let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let schema = try loadSchema("signed_connect_ack")
         let fixtureKeys = try encodedTopLevelKeys(signed)
         #expect(requiredKeys(schema) == fixtureKeys)
@@ -938,7 +952,7 @@ struct SchemaConformanceTests {
                 initiator: alice, responder: bob
             )
         )
-        let signed = try SignedConnectAck.sign(ack, with: alice.signing)
+        let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let headerSegment = String(signed.jws.split(separator: ".")[0])
         guard let headerBytes = Base64URL.decode(headerSegment) else {
             Issue.record("expected the protected header segment to base64url-decode")

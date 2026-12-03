@@ -1,8 +1,8 @@
 {
   "vector_set": "key_confirmation",
-  "spec_version": "0.1",
+  "spec_version": "0.2",
   "generated_from": "DaywardKit 0.0.1 @ 7930d46",
-  "description": "A port proves it builds the rdv-kc-v1 transcript byte-for-byte and derives the same confirmation key, so that both devices agree on a tag neither an eavesdropper nor a relaying attacker can produce. The role-slot cases are the ones that matter: get them wrong and the handshake still 'works' while the attack it exists to stop is wide open.",
+  "description": "A port proves it builds the connect-handshake key-confirmation transcript byte-for-byte and derives the same PairSecret-keyed confirmation key (dayward/kc/v2), so both devices agree on a tag that proves both hold the same hybrid X25519 + X-Wing pair secret. The pair secret is given; its derivation is PROTOCOL.md 8.9. Since wire 0.2 the .accept and .ack legs no longer key from raw X25519.",
   "length_prefix_rule": "every field: UInt32 big-endian byte length, then the bytes. No separator, ever, including inside the HKDF info.",
   "transcript_field_order": [
     "label",
@@ -13,11 +13,12 @@
     "responder_did",
     "responder_agreement_public_key"
   ],
+  "confirmation_key_rule": "HKDF-SHA256(IKM: pair_secret (32 bytes), salt: \"dayward-v2\", info: LP([\"dayward/kc/v2\", session_id]), L: 32)",
   "tag_algorithm": "HMAC-SHA256, 32-byte output, compared in constant time",
   "cases": [
     {
-      "name": "accept_leg2_tag_from_responder",
-      "note": "T_B = HMAC-SHA256(K_conf, LP([\"rdv-kc-accept-v1\", session_id, request_hash, initiator_did, initiator_key, responder_did, responder_key])). K_conf = HKDF-SHA256(IKM: X25519(mine, peer), salt: \"rendezvous-connect-confirm-v1\", info: LP([\"rdv-kc-v1\", session_id]), L: 32). Every length prefix is UInt32 BIG-ENDIAN and there is no separator byte anywhere. Paired with accept_leg2_tag_checked_by_initiator: the SAME tag computed from BOTH private keys is what actually proves the transcript's slots are keyed by role, not by who is sending — see that case's note for why this half alone cannot show it.",
+      "name": "accept_leg2_tag",
+      "note": "T_B = HMAC-SHA256(K_conf, LP([\"rdv-kc-accept-v1\", session_id, request_hash, initiator_did, initiator_key, responder_did, responder_key])). K_conf = HKDF-SHA256(IKM: pair_secret, salt: \"dayward-v2\", info: LP([\"dayward/kc/v2\", session_id]), L: 32). Both sides hold the same PairSecret after the KEM step, so the responder computes and the initiator checks the same value; a port that derives the PairSecret wrongly (or from a swapped KEM ciphertext) cannot produce or accept it.",
       "expected": "accept",
       "leg": "accept",
       "label_utf8": "rdv-kc-accept-v1",
@@ -27,37 +28,16 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
       "transcript_b64": "AAAAEHJkdi1rYy1hY2NlcHQtdjEAAAAkNmYxZDViMmMtMGEzNC00ZjdlLTljMTEtOGIyZDNlNGY1YTYwAAAAQGFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIAAAA4ZGlkOmtleTp6Nk1rdkZYeTRYOVhidDZmZ294RVRtNnNpSmJoWWpETmtyYUd5UmVpcWlGdXY0RzcAAAAgPJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wMAAAA4ZGlkOmtleTp6Nk1rdFg1elRHaXN0eDJ2M2pOM1U5VXZmZTZudlNUTmpGOHRHWXpCaHBBOG9IQk4AAAAg6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "hkdf_salt_utf8": "rendezvous-connect-confirm-v1",
-      "hkdf_info_b64": "AAAACXJkdi1rYy12MQAAACQ2ZjFkNWIyYy0wYTM0LTRmN2UtOWMxMS04YjJkM2U0ZjVhNjA",
-      "confirmation_key_b64": "nY7sKPgh875fsAxgvQ0fP4RmYOrsS2rfBLlLyxG90XE",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo"
+      "hkdf_salt_utf8": "dayward-v2",
+      "hkdf_info_b64": "AAAADWRheXdhcmQva2MvdjIAAAAkNmYxZDViMmMtMGEzNC00ZjdlLTljMTEtOGIyZDNlNGY1YTYw",
+      "confirmation_key_b64": "daHF__mheWo6d6PT5pAUG6KYb35v5WrEMzcQXgn4ZYE",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8"
     },
     {
-      "name": "accept_leg2_tag_checked_by_initiator",
-      "note": "THE SAME TAG, recomputed from the other side: initiator's private key, responder's public key. THIS PAIR — not reject_initiator_and_responder_slots_swapped below — is what actually catches a sender-keyed port. On leg 2, Bob is both the RESPONDER and the SENDER, so a port that keys the transcript by 'who is sending this leg' builds the identical transcript Bob builds honestly (see accept_leg2_tag_from_responder) — the bug is invisible from Bob's side. It only shows on Alice's side, here: Alice did not send leg 2, so a sender-keyed port has no 'the sender' slot to put her in and must fall back to SOME other reasoning to recompute this tag — if that reasoning is anything other than 'I am the initiator, my peer is the responder', it produces a transcript that does not match Bob's, and this accept case fails. A role-keyed port passes both halves of the pair with the untouched, identical tag, because it never asked who sent anything.",
-      "expected": "accept",
-      "leg": "accept",
-      "label_utf8": "rdv-kc-accept-v1",
-      "session_id": "6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60",
-      "binding_hash": "abababababababababababababababababababababababababababababababab",
-      "initiator_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
-      "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
-      "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "ogAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKI",
-      "peer_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "transcript_b64": "AAAAEHJkdi1rYy1hY2NlcHQtdjEAAAAkNmYxZDViMmMtMGEzNC00ZjdlLTljMTEtOGIyZDNlNGY1YTYwAAAAQGFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIAAAA4ZGlkOmtleTp6Nk1rdkZYeTRYOVhidDZmZ294RVRtNnNpSmJoWWpETmtyYUd5UmVpcWlGdXY0RzcAAAAgPJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wMAAAA4ZGlkOmtleTp6Nk1rdFg1elRHaXN0eDJ2M2pOM1U5VXZmZTZudlNUTmpGOHRHWXpCaHBBOG9IQk4AAAAg6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "hkdf_salt_utf8": "rendezvous-connect-confirm-v1",
-      "hkdf_info_b64": "AAAACXJkdi1rYy12MQAAACQ2ZjFkNWIyYy0wYTM0LTRmN2UtOWMxMS04YjJkM2U0ZjVhNjA",
-      "confirmation_key_b64": "nY7sKPgh875fsAxgvQ0fP4RmYOrsS2rfBLlLyxG90XE",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo"
-    },
-    {
-      "name": "accept_leg3_tag_from_initiator",
-      "note": "T_A binds accept_hash, NOT request_hash — the leg-2 JWS already covers request_hash and the leg-2 tag, so a digest of it transitively covers the whole prior transcript. Same running-transcript idea as TLS Finished.",
+      "name": "accept_leg3_tag",
+      "note": "T_A binds accept_hash, NOT request_hash — the leg-2 JWS already covers request_hash and the leg-2 tag, so a digest of it transitively covers the whole prior transcript. Same K_conf as leg 2 (same session, same PairSecret); the label alone separates the legs.",
       "expected": "accept",
       "leg": "ack",
       "label_utf8": "rdv-kc-ack-v1",
@@ -67,17 +47,32 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "ogAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKI",
-      "peer_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
       "transcript_b64": "AAAADXJkdi1rYy1hY2stdjEAAAAkNmYxZDViMmMtMGEzNC00ZjdlLTljMTEtOGIyZDNlNGY1YTYwAAAAQGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2QAAAA4ZGlkOmtleTp6Nk1rdkZYeTRYOVhidDZmZ294RVRtNnNpSmJoWWpETmtyYUd5UmVpcWlGdXY0RzcAAAAgPJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wMAAAA4ZGlkOmtleTp6Nk1rdFg1elRHaXN0eDJ2M2pOM1U5VXZmZTZudlNUTmpGOHRHWXpCaHBBOG9IQk4AAAAg6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "hkdf_salt_utf8": "rendezvous-connect-confirm-v1",
-      "hkdf_info_b64": "AAAACXJkdi1rYy12MQAAACQ2ZjFkNWIyYy0wYTM0LTRmN2UtOWMxMS04YjJkM2U0ZjVhNjA",
-      "confirmation_key_b64": "nY7sKPgh875fsAxgvQ0fP4RmYOrsS2rfBLlLyxG90XE",
-      "tag_b64": "CnSpNcYdhBRDq2kz_c-GkZRpvOpKC-t2qxHemwvI7k0"
+      "hkdf_salt_utf8": "dayward-v2",
+      "hkdf_info_b64": "AAAADWRheXdhcmQva2MvdjIAAAAkNmYxZDViMmMtMGEzNC00ZjdlLTljMTEtOGIyZDNlNGY1YTYw",
+      "confirmation_key_b64": "daHF__mheWo6d6PT5pAUG6KYb35v5WrEMzcQXgn4ZYE",
+      "tag_b64": "1CZsavnyZVYtcPtfCW46ow0izSCxDedblLsbDii6P3c"
+    },
+    {
+      "name": "reject_different_pair_secret",
+      "note": "The honest transcript and tag, checked under a different PairSecret — what a swapped or garbled X-Wing ciphertext produces (ML-KEM decapsulation never fails outright: implicit rejection yields an unrelated secret). The tag is the only thing that catches it.",
+      "expected": "reject",
+      "leg": "accept",
+      "label_utf8": "rdv-kc-accept-v1",
+      "session_id": "6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60",
+      "binding_hash": "abababababababababababababababababababababababababababababababab",
+      "initiator_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
+      "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
+      "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
+      "pair_secret_b64": "5LUehXEFUw_5xgbqdSnXmH1fw1Gu6j7E2hGKEVt6bd8",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
+      "reason": "tag_mismatch"
     },
     {
       "name": "reject_initiator_and_responder_slots_swapped",
-      "note": "Both role slots swapped at once: the responder's DID and key sit where the initiator's belong, and vice versa. A plain transcript-integrity check — the tag no longer matches once the role fields move — NOT a test of sender-vs-role keying: for leg 2, Bob (who is building this transcript) is both the responder AND the sender, so a sender-keyed port would swap the SAME two fields for the SAME reason and reject this exact input too. See accept_leg2_tag_from_responder / accept_leg2_tag_checked_by_initiator for the pair that actually forces a port to distinguish 'who sent this' from 'who initiated'.",
+      "note": "Both role slots swapped at once: the responder's DID and key sit where the initiator's belong, and vice versa. The transcript is role-keyed, so the tag no longer matches.",
       "expected": "reject",
       "leg": "accept",
       "label_utf8": "rdv-kc-accept-v1",
@@ -87,9 +82,8 @@
       "initiator_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
       "responder_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
       "responder_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
       "reason": "tag_mismatch"
     },
     {
@@ -104,9 +98,8 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6Mkj7EbzZQqoCnU8vHRDdsuEBPcPudd21mJAyjw2Ej7KrfS",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "ogAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKI",
-      "peer_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
       "reason": "tag_mismatch"
     },
     {
@@ -121,9 +114,8 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "ogAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKI",
-      "peer_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
       "reason": "tag_mismatch"
     },
     {
@@ -138,14 +130,13 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
       "reason": "tag_mismatch"
     },
     {
       "name": "reject_different_session_id",
-      "note": "session_id feeds HKDF's info, so a different handshake derives a different K_conf. This is what stops a confirmation key outliving its handshake while the static ECDH secret behind it lives for the whole relationship.",
+      "note": "session_id feeds HKDF's info, so a different handshake derives a different K_conf even under the same PairSecret.",
       "expected": "reject",
       "leg": "accept",
       "label_utf8": "rdv-kc-accept-v1",
@@ -155,14 +146,13 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
       "reason": "tag_mismatch"
     },
     {
       "name": "reject_non_canonical_agreement_key_in_slot",
-      "note": "The responder slot carries a key with bit 255 set. X25519 masks that bit away, so this 32-byte string produces a shared secret IDENTICAL to the honest key's — a tag over it would prove possession of an equivalence class rather than of the exact advertised bytes, which is the whole property this construction claims.",
+      "note": "The responder slot carries a key with bit 255 set. X25519 masks that bit away, so this 32-byte string produces a shared secret IDENTICAL to the honest key's; the transcript refuses to be built over it.",
       "expected": "reject",
       "leg": "accept",
       "label_utf8": "rdv-kc-accept-v1",
@@ -172,9 +162,8 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN9Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
       "reason": "non_canonical_agreement_key"
     },
     {
@@ -189,14 +178,13 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
       "reason": "invalid_request_hash"
     },
     {
       "name": "reject_empty_session_id",
-      "note": "session_id must be non-empty after trimming, control-character free and at most 256 scalars. No UUID shape is imposed at this layer. The 256-scalar cap itself is pinned by the pair below — accept_session_id_at_256_scalar_cap / reject_session_id_257_scalars — not by this case, which is purely the empty-string gate.",
+      "note": "session_id must be non-empty after trimming, control-character free and at most 256 scalars. No UUID shape is imposed at this layer. The 256-scalar cap itself is pinned by the pair below.",
       "expected": "reject",
       "leg": "accept",
       "label_utf8": "rdv-kc-accept-v1",
@@ -206,9 +194,8 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
       "reason": "invalid_session_id"
     },
     {
@@ -223,13 +210,12 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
       "transcript_b64": "AAAAEHJkdi1rYy1hY2NlcHQtdjEAAAEAc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3NzcwAAAEBhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiAAAAOGRpZDprZXk6ejZNa3ZGWHk0WDlYYnQ2ZmdveEVUbTZzaUpiaFlqRE5rcmFHeVJlaXFpRnV2NEc3AAAAIDya5qyV3QF0KzUQ0Bn6hjDmPFmdOkzceGriYXMRcPcDAAAAOGRpZDprZXk6ejZNa3RYNXpUR2lzdHgydjNqTjNVOVV2ZmU2bnZTVE5qRjh0R1l6QmhwQThvSEJOAAAAIOj5oCqLGIQv55YIF2SyZv45pvX4cAjW-roSJKCx6DdW",
-      "hkdf_salt_utf8": "rendezvous-connect-confirm-v1",
-      "hkdf_info_b64": "AAAACXJkdi1rYy12MQAAAQBzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nz",
-      "confirmation_key_b64": "ns0EtI1y1UstGrLSgEl-Kad9GDjGZA28gaiXSybJ1TU",
-      "tag_b64": "Ye6lp97lQRR_9XIwzdHc5U-tz0p2HpQ0Az-CIoafbuc"
+      "hkdf_salt_utf8": "dayward-v2",
+      "hkdf_info_b64": "AAAADWRheXdhcmQva2MvdjIAAAEAc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzcw",
+      "confirmation_key_b64": "-VsHm_TBg_qB_tdefwq1jccUU6JcI6aAvvMOr2i0zwo",
+      "tag_b64": "frBteJ57rEe0KhzWSjQnV-9Lqw7wBboTnzOIMVQ2fCY"
     },
     {
       "name": "reject_session_id_257_scalars",
@@ -243,14 +229,13 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Avw",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
       "reason": "invalid_session_id"
     },
     {
-      "name": "reject_low_order_peer_key",
-      "note": "The peer key is the all-zero u-coordinate. The ECDH fails (or would yield an all-zero secret), and the implementation folds both into one indistinguishable failure. A port that computes a tag anyway hands an attacker a confirmation under a secret they also know.",
+      "name": "reject_pair_secret_wrong_length",
+      "note": "A 31-byte pair secret is not a PairSecret; refused before any HKDF work.",
       "expected": "reject",
       "leg": "accept",
       "label_utf8": "rdv-kc-accept-v1",
@@ -260,27 +245,9 @@
       "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
       "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
       "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
-      "reason": "degenerate_agreement_key"
-    },
-    {
-      "name": "reject_peer_key_wrong_length",
-      "note": "31 bytes is not an X25519 public key.",
-      "expected": "reject",
-      "leg": "accept",
-      "label_utf8": "rdv-kc-accept-v1",
-      "session_id": "6f1d5b2c-0a34-4f7e-9c11-8b2d3e4f5a60",
-      "binding_hash": "abababababababababababababababababababababababababababababababab",
-      "initiator_did": "did:key:z6MkvFXy4X9Xbt6fgoxETm6siJbhYjDNkraGyReiqiFuv4G7",
-      "initiator_agreement_public_key_b64": "PJrmrJXdAXQrNRDQGfqGMOY8WZ06TNx4auJhcxFw9wM",
-      "responder_did": "did:key:z6MktX5zTGistx2v3jN3U9Uvfe6nvSTNjF8tGYzBhpA8oHBN",
-      "responder_agreement_public_key_b64": "6PmgKosYhC_nlggXZLJm_jmm9fhwCNb6uhIkoLHoN1Y",
-      "my_agreement_private_key_b64": "sgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALI",
-      "peer_agreement_public_key_b64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw",
-      "tag_b64": "mbyw8VaC527qjqCi_T0v9U0C4iYverue-gCRM45UgKo",
-      "reason": "malformed_agreement_key"
+      "pair_secret_b64": "x0jbebHXnz3dDh4dzdETnXYSLi_8N2Tl4PyhLWE2Ag",
+      "tag_b64": "AFGUXphR8VhLca0SazDh3-sKr-SALH60CTlIFsvINa8",
+      "reason": "invalid_pair_secret_length"
     }
   ]
 }

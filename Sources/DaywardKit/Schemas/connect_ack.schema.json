@@ -26,7 +26,7 @@
       "type": "string",
       "contentEncoding": "base64",
       "pattern": "^[A-Za-z0-9+/]{43}=$",
-      "description": "rdv-kc-v1: standard base64 of the initiator's 32-byte HMAC-SHA256 key-confirmation tag, proving it holds the X25519 private half of the agreement_public_key it advertised back on LEG 1 -- the field that makes leg 1 carrying no tag safe, since B never becomes usable until this one verifies. Keyed by HKDF-SHA256(X25519(a_priv, b_pub), salt 'rendezvous-connect-confirm-v1', info LP(['rdv-kc-v1', session_id])), computed over the length-prefixed transcript LP(['rdv-kc-ack-v1', session_id, accept_hash, initiatorDID, initiatorAgreementPublicKey, responderDID, responderAgreementPublicKey]) -- transcript slots keyed by ROLE, never by sender/receiver. Binds accept_hash ONLY, not request_hash: accept_hash digests the leg-2 JWS, whose payload already contains request_hash and the leg-2 tag, so it transitively covers the entire prior transcript (TLS Finished's running-transcript structure). REQUIRED, never optional: an optional field with a fallback is a downgrade oracle, so a payload without this key is rejected at decode, before any signature check. See Identity/ConnectKeyConfirmation.swift."
+      "description": "dayward/kc/v2: standard base64 of the initiator's 32-byte HMAC-SHA256 key-confirmation tag over the rdv-kc-ack-v1 transcript, keyed from the PairSecret exactly as ConnectAccept.key_confirmation (PROTOCOL.md 8.9). It closes key confirmation in the other direction: the initiator decapsulated the same X-Wing secret and holds the X25519 private half it advertised on leg 1."
     }
   },
   "additionalProperties": true,

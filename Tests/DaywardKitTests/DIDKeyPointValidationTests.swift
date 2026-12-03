@@ -434,6 +434,8 @@ struct DIDKeyPointValidationTests {
             "agreement_public_key": Data(repeating: 0x2A, count: 32).base64EncodedString(),
             "sent_at": "2026-08-08T12:00:00Z",
             "session_id": "f8-forged-session",
+            "pq_signing_public_key": PQFixture.pqSigningPublicKey.base64EncodedString(),
+            "kem_public_key": PQFixture.kemPublicKey.base64EncodedString(),
         ]
         let payload = try JSONSerialization.data(withJSONObject: payloadObject, options: [.sortedKeys])
 
@@ -463,11 +465,11 @@ struct DIDKeyPointValidationTests {
     /// it could still poison an attribution record even while every
     /// signature check refused it.
     @Test("A forged small-order did:key cannot be used to derive a checked pairId")
-    func forgedSmallOrderDIDCannotDeriveACheckedPairID() {
+    func forgedSmallOrderDIDCannotDeriveACheckedPairID() throws {
         let forgedDID = Self.forgedDID(
             forEncodedPoint: Self.bytes(fromHex: "0100000000000000000000000000000000000000000000000000000000000000")
         )
-        let honestDID = PairIdentity().did
+        let honestDID = try PairIdentity().did
 
         #expect(throws: PairIDError.invalidDID) {
             try PairID.deriveChecked(forgedDID, honestDID)

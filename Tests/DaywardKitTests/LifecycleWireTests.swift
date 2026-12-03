@@ -37,7 +37,7 @@ struct DaywardMessageHeaderTests {
     @Test("encodes to the exact pinned golden JSON, causation_id present")
     func encodesGoldenFixtureWithCausation() throws {
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1",
+            protocolVersion: DaywardProtocolMessage.protocolVersion,
             contextId: "ctx-2026-08-02-001",
             messageId: "msg-0002",
             causationId: "msg-0001",
@@ -46,7 +46,7 @@ struct DaywardMessageHeaderTests {
         let data = try DaywardWireCoding.encoder().encode(header)
         let encoded = String(decoding: data, as: UTF8.self)
         let golden = "{\"causation_id\":\"msg-0001\",\"context_id\":\"ctx-2026-08-02-001\"," +
-            "\"message_id\":\"msg-0002\",\"protocol_version\":\"0.1\"," +
+            "\"message_id\":\"msg-0002\",\"protocol_version\":\"0.2\"," +
             "\"sent_at\":\"2026-08-02T12:34:56Z\"}"
         #expect(encoded == golden)
     }
@@ -54,7 +54,7 @@ struct DaywardMessageHeaderTests {
     @Test("decoding the golden fixture round-trips to an equal header")
     func decodesGoldenFixtureBackToEquality() throws {
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1",
+            protocolVersion: DaywardProtocolMessage.protocolVersion,
             contextId: "ctx-2026-08-02-001",
             messageId: "msg-0002",
             causationId: "msg-0001",
@@ -70,7 +70,7 @@ struct DaywardMessageHeaderTests {
     @Test("causation_id key is omitted (not encoded as null) when nil")
     func omitsCausationIdKeyWhenNil() throws {
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1",
+            protocolVersion: DaywardProtocolMessage.protocolVersion,
             contextId: "ctx-2026-08-02-001",
             messageId: "msg-0001",
             sentAt: fixedSentAt()
@@ -80,7 +80,7 @@ struct DaywardMessageHeaderTests {
         #expect(!encoded.contains("causation_id"))
         #expect(!encoded.contains("null"))
         let golden = "{\"context_id\":\"ctx-2026-08-02-001\",\"message_id\":\"msg-0001\"," +
-            "\"protocol_version\":\"0.1\",\"sent_at\":\"2026-08-02T12:34:56Z\"}"
+            "\"protocol_version\":\"0.2\",\"sent_at\":\"2026-08-02T12:34:56Z\"}"
         #expect(encoded == golden)
 
         let decoded = try DaywardWireCoding.decoder().decode(DaywardMessageHeader.self, from: data)
@@ -91,7 +91,7 @@ struct DaywardMessageHeaderTests {
     func explicitNullCausationIdDecodesToNil() throws {
         let json = Data("""
         {"causation_id":null,"context_id":"ctx-2026-08-02-001","message_id":"msg-0001",\
-        "protocol_version":"0.1","sent_at":"2026-08-02T12:34:56Z"}
+        "protocol_version":"0.2","sent_at":"2026-08-02T12:34:56Z"}
         """.utf8)
         let decoded = try DaywardWireCoding.decoder().decode(DaywardMessageHeader.self, from: json)
         #expect(decoded.causationId == nil)
@@ -104,7 +104,7 @@ struct DaywardMessageHeaderTests {
         let wholeSecond = fixedSentAt()
         let withFraction = wholeSecond.addingTimeInterval(0.999)
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1",
+            protocolVersion: DaywardProtocolMessage.protocolVersion,
             contextId: "ctx-1",
             messageId: "msg-1",
             sentAt: withFraction
@@ -117,10 +117,10 @@ struct DaywardMessageHeaderTests {
     func fractionalSecondsDoNotAffectEquatable() {
         let base = fixedSentAt()
         let a = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1", sentAt: base
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1", sentAt: base
         )
         let b = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1",
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1",
             sentAt: base.addingTimeInterval(0.5)
         )
         #expect(a == b)
@@ -130,10 +130,10 @@ struct DaywardMessageHeaderTests {
     func canonicalizedSentAtReencodesIdentically() throws {
         let base = fixedSentAt()
         let a = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1", sentAt: base
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1", sentAt: base
         )
         let b = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1",
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1",
             sentAt: base.addingTimeInterval(0.999)
         )
         let encoder = DaywardWireCoding.encoder()
@@ -150,7 +150,7 @@ struct DaywardMessageHeaderTests {
         // construction path, so the in-memory result is exactly `whole`,
         // not merely close to it.
         let json = Data("""
-        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.1",\
+        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.2",\
         "sent_at":"2026-08-02T12:34:56.789Z"}
         """.utf8)
         let decoded = try DaywardWireCoding.decoder().decode(DaywardMessageHeader.self, from: json)
@@ -164,7 +164,7 @@ struct DaywardMessageHeaderTests {
     @Test("decode floors a peer's fractional sent_at to the whole second, and re-encoding is byte-stable")
     func decodeFloorsFractionalSentAtAndReencodesStably() throws {
         let json = Data("""
-        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.1",\
+        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.2",\
         "sent_at":"2026-08-02T12:34:56.999Z"}
         """.utf8)
         let decoded = try DaywardWireCoding.decoder().decode(DaywardMessageHeader.self, from: json)
@@ -176,7 +176,7 @@ struct DaywardMessageHeaderTests {
         // with the same whole-second instant would produce — a peer's
         // fractional seconds cannot leak into what this library re-emits.
         let directlyConstructed = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: "ctx-1", messageId: "msg-1", sentAt: fixedSentAt()
         )
         let encoder = DaywardWireCoding.encoder()
         #expect(try encoder.encode(decoded) == encoder.encode(directlyConstructed))
@@ -186,7 +186,7 @@ struct DaywardMessageHeaderTests {
     func decodeAcceptsNumericOffset() throws {
         // 14:34:56+02:00 is the same instant as 12:34:56Z.
         let json = Data("""
-        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.1",\
+        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.2",\
         "sent_at":"2026-08-02T14:34:56+02:00"}
         """.utf8)
         let decoded = try DaywardWireCoding.decoder().decode(DaywardMessageHeader.self, from: json)
@@ -196,7 +196,7 @@ struct DaywardMessageHeaderTests {
     @Test("decode rejects a timezone-less date string")
     func decodeRejectsTimezoneLessString() {
         let json = Data("""
-        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.1",\
+        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.2",\
         "sent_at":"2026-08-02T12:34:56"}
         """.utf8)
         #expect(throws: (any Error).self) {
@@ -215,7 +215,7 @@ struct DaywardMessageHeaderTests {
 struct DaywardTimestampDecodingTests {
     private func decodeSentAt(_ text: String) throws -> Date {
         let json = Data("""
-        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.1",\
+        {"context_id":"ctx-1","message_id":"msg-1","protocol_version":"0.2",\
         "sent_at":"\(text)"}
         """.utf8)
         return try DaywardWireCoding.decoder()
@@ -531,7 +531,7 @@ struct MessageDedupeKeyTests {
     @Test("init(pairId:header:) derives the same key as the direct init")
     func headerConvenienceInitMatchesDirectInit() {
         let header = DaywardMessageHeader(
-            protocolVersion: "0.1",
+            protocolVersion: DaywardProtocolMessage.protocolVersion,
             contextId: "ctx-1",
             messageId: "msg-1",
             sentAt: fixedSentAt()

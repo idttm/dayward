@@ -85,17 +85,32 @@ struct ProtocolFlowTests {
         let connectRequest = try ConnectRequest(
             displayName: "Ada", signingDID: initiator.did,
             agreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation), sentAt: sentAt,
-            sessionId: handshakeSessionId
+            sessionId: handshakeSessionId,
+            pqSigningPublicKey: initiator.pqSigningPublicKey, kemPublicKey: initiator.kemPublicKey
         )
-        let signedConnectRequest = try SignedConnectRequest.sign(connectRequest, with: initiator.signing)
+        let signedConnectRequest = try SignedConnectRequest.sign(connectRequest, with: initiator.signer)
 
-        // `rdv-kc-v1`: the responder's leg-2 key-confirmation tag. Built here
-        // the way a real responder builds it — role-keyed slots (the initiator
-        // is whoever sent leg 1, regardless of who is computing), the
-        // responder's OWN private agreement key, and the initiator's advertised
-        // public key as the peer half. A flow test that filled the slots by
-        // sender/receiver would still pass in isolation and would be wrong;
-        // this is the shape to copy.
+        // Responder: verify leg 1 (PoP under the composite key the request
+        // itself advertises), then ENCAPSULATE to the initiator's X-Wing key
+        // and derive the pair secret — before signing leg 2.
+        let verifiedRequest = try SignedConnectRequest(jws: signedConnectRequest.jws).verifyAndExtract()
+        let parties = try PairSecretParties(
+            initiatorDID: verifiedRequest.signingDID,
+            initiatorAgreementPublicKey: verifiedRequest.agreementPublicKey,
+            initiatorPQSigningPublicKey: verifiedRequest.pqSigningPublicKey,
+            responderDID: responder.did,
+            responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation),
+            responderPQSigningPublicKey: responder.pqSigningPublicKey,
+            kemPublicKey: verifiedRequest.kemPublicKey
+        )
+        let (responderSecret, kemCiphertext) = try PairSecret.encapsulate(
+            for: parties, myAgreementKey: responder.agreement
+        )
+
+        // The responder's leg-2 key-confirmation tag. Role-keyed slots (the
+        // initiator is whoever sent leg 1, regardless of who is computing);
+        // since 0.7 the `.accept` leg is keyed from the PairSecret, so a
+        // verified tag also proves both sides hold the same KEM secret.
         let confirmationTranscript = try ConnectConfirmationTranscript(
             leg: .accept,
             sessionId: handshakeSessionId,
@@ -106,39 +121,44 @@ struct ProtocolFlowTests {
             responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation)
         )
         let responderConfirmation = try ConnectKeyConfirmation.tag(
-            for: confirmationTranscript,
-            myAgreementPrivateKey: responder.agreement,
-            peerAgreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation)
+            for: confirmationTranscript, pairSecret: responderSecret
         )
-        // And the initiator, holding only the OTHER private half, reaches
-        // the same conclusion — the whole point of key confirmation.
-        let initiatorAccepts = try ConnectKeyConfirmation.verify(
-            responderConfirmation,
-            for: confirmationTranscript,
-            myAgreementPrivateKey: initiator.agreement,
-            peerAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation)
-        )
-        #expect(initiatorAccepts)
 
         let connectAccept = try ConnectAccept(
             displayName: "Bex", signingDID: responder.did,
             agreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation), sentAt: sentAt,
             sessionId: handshakeSessionId, requestHash: signedConnectRequest.requestHash,
-            keyConfirmation: responderConfirmation
+            keyConfirmation: responderConfirmation,
+            pqSigningPublicKey: responder.pqSigningPublicKey, kemCiphertext: kemCiphertext
         )
+        let signedConnectAccept = try SignedConnectAccept.sign(connectAccept, with: responder.signer)
+
+        // Initiator: verify leg 2, DECAPSULATE, derive the same pair secret,
+        // and only then check the tag — holding only the OTHER private
+        // halves, it reaches the same conclusion.
+        let verifiedAccept = try SignedConnectAccept(jws: signedConnectAccept.jws).verifyAndExtract()
+        let initiatorSecret = try PairSecret.decapsulate(
+            verifiedAccept.kemCiphertext, for: parties, myIdentity: initiator
+        )
+        #expect(initiatorSecret == responderSecret)
+        #expect(try ConnectKeyConfirmation.verify(
+            verifiedAccept.keyConfirmation, for: confirmationTranscript, pairSecret: initiatorSecret
+        ))
+        let pairSecret = initiatorSecret
 
         // Each side derives the OTHER's PairPublicIdentity from what the
-        // connect handshake carried — exactly what a receiving
-        // application does with these messages before ever calling
-        // Envelope.seal/open for this pair. Public-API-only: DIDKey.decode
-        // + Curve25519.KeyAgreement.PublicKey(rawRepresentation:).
-        let responderPublicFromHandshake = PairPublicIdentity(
-            signing: try DIDKey.decode(connectAccept.signingDID),
-            agreement: try Curve25519.KeyAgreement.PublicKey(rawRepresentation: connectAccept.agreementPublicKey)
+        // connect handshake carried — DID, agreement key and the PINNED
+        // ML-DSA-65 key — exactly what a receiving application does with
+        // these messages before ever calling Envelope.seal/open for this pair.
+        let responderPublicFromHandshake = try PairPublicIdentity(
+            did: verifiedAccept.signingDID,
+            agreementPublicKey: verifiedAccept.agreementPublicKey,
+            pqSigningPublicKey: verifiedAccept.pqSigningPublicKey
         )
-        let initiatorPublicFromHandshake = PairPublicIdentity(
-            signing: try DIDKey.decode(connectRequest.signingDID),
-            agreement: try Curve25519.KeyAgreement.PublicKey(rawRepresentation: connectRequest.agreementPublicKey)
+        let initiatorPublicFromHandshake = try PairPublicIdentity(
+            did: verifiedRequest.signingDID,
+            agreementPublicKey: verifiedRequest.agreementPublicKey,
+            pqSigningPublicKey: verifiedRequest.pqSigningPublicKey
         )
         #expect(responderPublicFromHandshake == responder.publicIdentity)
         #expect(initiatorPublicFromHandshake == initiator.publicIdentity)
@@ -154,7 +174,7 @@ struct ProtocolFlowTests {
         )
         let contextId = "ctx-flow-1"
         let proposalHeader = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: contextId, messageId: "msg-1", sentAt: sentAt
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: contextId, messageId: "msg-1", sentAt: sentAt
         )
         let proposalMessage = DaywardProtocolMessage(
             header: proposalHeader, intent: .meetInvite, body: .proposal(proposal)
@@ -163,17 +183,16 @@ struct ProtocolFlowTests {
         // MARK: Seal, sign (initiator → responder)
 
         let sealedProposal = try Envelope.seal(
-            message: proposalMessage, from: initiator, to: responderPublicFromHandshake, pairId: pairId
+            message: proposalMessage, from: initiator, to: responderPublicFromHandshake, pairSecret: pairSecret, pairId: pairId
         )
-        let signedProposal = try SignedEnvelope.sign(sealedProposal, with: initiator.signing)
+        let signedProposal = try SignedEnvelope.sign(sealedProposal, with: initiator.signer)
 
         // MARK: Verify, open (responder side)
 
-        let initiatorSigningPublicKey = try DIDKey.decode(connectRequest.signingDID)
+        let initiatorSigningPublicKey = initiatorPublicFromHandshake.verifier
         let verifiedSealedProposal = try signedProposal.verifyAndExtract(with: initiatorSigningPublicKey)
         let openedProposalMessage = try Envelope.openMessage(
-            verifiedSealedProposal, with: responder.agreement,
-            senderAgreementKey: initiatorPublicFromHandshake.agreement, pairId: pairId
+            verifiedSealedProposal, pairSecret: pairSecret, pairId: pairId
         )
         #expect(openedProposalMessage == proposalMessage)
 
@@ -222,19 +241,18 @@ struct ProtocolFlowTests {
         let finalizeNonce = try FinalizeNonce(bytes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
         let finalizeBody = try FinalizeBody(proposalId: counter.proposalId, slot: counterSlot, nonce: finalizeNonce)
         let finalizeHeader = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: contextId, messageId: "msg-1b", causationId: "msg-1", sentAt: sentAt
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: contextId, messageId: "msg-1b", causationId: "msg-1", sentAt: sentAt
         )
         let finalizeMessage = DaywardProtocolMessage(
             header: finalizeHeader, intent: .meetInvite, body: .finalize(finalizeBody)
         )
         let sealedFinalize = try Envelope.seal(
-            message: finalizeMessage, from: initiator, to: responderPublicFromHandshake, pairId: pairId
+            message: finalizeMessage, from: initiator, to: responderPublicFromHandshake, pairSecret: pairSecret, pairId: pairId
         )
-        let signedFinalize = try SignedEnvelope.sign(sealedFinalize, with: initiator.signing)
+        let signedFinalize = try SignedEnvelope.sign(sealedFinalize, with: initiator.signer)
         let verifiedSealedFinalize = try signedFinalize.verifyAndExtract(with: initiatorSigningPublicKey)
         let openedFinalizeMessage = try Envelope.openMessage(
-            verifiedSealedFinalize, with: responder.agreement,
-            senderAgreementKey: initiatorPublicFromHandshake.agreement, pairId: pairId
+            verifiedSealedFinalize, pairSecret: pairSecret, pairId: pairId
         )
         #expect(openedFinalizeMessage == finalizeMessage)
 
@@ -258,21 +276,20 @@ struct ProtocolFlowTests {
         // (responder → initiator)
 
         let outcomeHeader = DaywardMessageHeader(
-            protocolVersion: "0.1", contextId: contextId, messageId: "msg-2", causationId: "msg-1", sentAt: sentAt
+            protocolVersion: DaywardProtocolMessage.protocolVersion, contextId: contextId, messageId: "msg-2", causationId: "msg-1", sentAt: sentAt
         )
         let outcomeMessage = DaywardProtocolMessage(
             header: outcomeHeader, intent: .meetInvite, body: .outcome(outcome)
         )
         let sealedOutcome = try Envelope.seal(
-            message: outcomeMessage, from: responder, to: initiatorPublicFromHandshake, pairId: pairId
+            message: outcomeMessage, from: responder, to: initiatorPublicFromHandshake, pairSecret: pairSecret, pairId: pairId
         )
-        let signedOutcome = try SignedEnvelope.sign(sealedOutcome, with: responder.signing)
+        let signedOutcome = try SignedEnvelope.sign(sealedOutcome, with: responder.signer)
 
-        let responderSigningPublicKey = try DIDKey.decode(connectAccept.signingDID)
+        let responderSigningPublicKey = responderPublicFromHandshake.verifier
         let verifiedSealedOutcome = try signedOutcome.verifyAndExtract(with: responderSigningPublicKey)
         let openedOutcomeMessage = try Envelope.openMessage(
-            verifiedSealedOutcome, with: initiator.agreement,
-            senderAgreementKey: responderPublicFromHandshake.agreement, pairId: pairId
+            verifiedSealedOutcome, pairSecret: pairSecret, pairId: pairId
         )
         #expect(openedOutcomeMessage == outcomeMessage)
 

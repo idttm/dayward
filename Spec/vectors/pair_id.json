@@ -1,6 +1,6 @@
 {
   "vector_set": "pair_id",
-  "spec_version": "0.1",
+  "spec_version": "0.2",
   "generated_from": "DaywardKit 0.0.1 @ 7930d46",
   "description": "A port proves its pairId derivation is byte-identical to DaywardKit's, including the sorted-DID rule that makes both devices agree without negotiating. The pairId is bound into the envelope key, scopes message deduplication, and is an input to the mailbox-address derivation; it is never itself a mailbox address.",
   "cases": [

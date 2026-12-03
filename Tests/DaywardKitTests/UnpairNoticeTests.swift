@@ -154,7 +154,7 @@ struct UnpairNoticeWireTests {
 @Suite("UnpairNotice as a MessageBody")
 struct UnpairNoticeRoutingTests {
     private static let header = DaywardMessageHeader(
-        protocolVersion: "0.1",
+        protocolVersion: DaywardProtocolMessage.protocolVersion,
         contextId: "ctx-unpair-1",
         messageId: "msg-unpair-1",
         // NIL ON PURPOSE, and this is the contract, not the fixture's
@@ -176,7 +176,7 @@ struct UnpairNoticeRoutingTests {
             "\"reason\":\"user_unpaired\",\"sent_at\":\"\(fixedSentAtWire)\"}," +
             "\"body_type\":\"unpair_notice\"," +
             "\"header\":{\"context_id\":\"ctx-unpair-1\",\"message_id\":\"msg-unpair-1\"," +
-            "\"protocol_version\":\"0.1\",\"sent_at\":\"\(fixedSentAtWire)\"}," +
+            "\"protocol_version\":\"0.2\",\"sent_at\":\"\(fixedSentAtWire)\"}," +
             "\"intent\":\"pair.unpair.v1\"}"
         #expect(encoded == golden)
     }
@@ -208,7 +208,7 @@ struct UnpairNoticeRoutingTests {
             "reason":"user_unpaired","sent_at":"\(fixedSentAtWire)"},\
             "body_type":"unpair_notice",\
             "header":{"context_id":"ctx-unpair-1","message_id":"msg-unpair-1",\
-            "protocol_version":"0.1","sent_at":"\(fixedSentAtWire)"},\
+            "protocol_version":"0.2","sent_at":"\(fixedSentAtWire)"},\
             "intent":"pair.unpair.v1"}
             """.utf8
         )
@@ -231,7 +231,7 @@ struct UnpairNoticeRoutingTests {
             "pair_id":"\(validPairId)","reason":"user_unpaired","sent_at":"\(fixedSentAtWire)"},\
             "body_type":"unpair_notice",\
             "header":{"context_id":"ctx-unpair-1","message_id":"msg-unpair-1",\
-            "protocol_version":"0.1","sent_at":"\(fixedSentAtWire)"},\
+            "protocol_version":"0.2","sent_at":"\(fixedSentAtWire)"},\
             "intent":"pair.unpair.v1"}
             """.utf8
         )
@@ -254,7 +254,7 @@ struct UnpairNoticeRoutingTests {
             "reason":"user_unpaired","sent_at":"\(fixedSentAtWire)"},\
             "body_type":"unpair_notice",\
             "header":{"context_id":"ctx-unpair-1","message_id":"msg-unpair-1",\
-            "protocol_version":"0.1","sent_at":"\(fixedSentAtWire)"},\
+            "protocol_version":"0.2","sent_at":"\(fixedSentAtWire)"},\
             "intent":"pair.unpair.v99"}
             """.utf8
         )

@@ -14,7 +14,7 @@ import Testing
 struct DaywardKitInfoTests {
     @Test("version is the release being shipped")
     func versionIsTheRelease() {
-        #expect(DaywardKitInfo.version == "0.6.0")
+        #expect(DaywardKitInfo.version == "0.7.0")
     }
 }
 

@@ -1,6 +1,6 @@
 {
   "vector_set": "did_key",
-  "spec_version": "0.1",
+  "spec_version": "0.2",
   "generated_from": "DaywardKit 0.0.1 @ 7930d46",
   "description": "A port proves it encodes and decodes did:key for Ed25519 exactly as DaywardKit does, and that it refuses small-order and non-canonical points instead of turning them into identities.",
   "torsion_case_breakdown": {

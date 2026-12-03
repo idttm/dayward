@@ -174,7 +174,7 @@ struct JWSTests {
     /// as an implementation property, not a contract it can test for.
     @Test("hedged signing: signing the same payload 5 times produces 5 independently verifiable signatures")
     func hedgedSigningProducesFiveIndependentlyVerifiableSignatures() throws {
-        let privateKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x33, count: 32))
+        let privateKey = try CompositeFixture.signingKey(byte: 0x33)
         let payload = Data("hedged signing fixture".utf8)
         for _ in 0..<5 {
             let jws = try JWS.sign(payload: payload, with: privateKey, purpose: .envelope)
@@ -189,8 +189,8 @@ struct JWSTests {
     /// payload/header tampering apply identically under any purpose), so
     /// one fixed purpose is enough; domain-separation-SPECIFIC behavior
     /// gets its own suite below.
-    private func tamperFixture() throws -> (publicKey: Curve25519.Signing.PublicKey, compact: String) {
-        let privateKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x07, count: 32))
+    private func tamperFixture() throws -> (publicKey: CompositeVerifyingKey, compact: String) {
+        let privateKey = try CompositeFixture.signingKey(byte: 0x07)
         let compact = try JWS.sign(payload: Data("tamper-matrix-fixture".utf8), with: privateKey, purpose: .envelope)
         return (privateKey.publicKey, compact)
     }
@@ -316,7 +316,7 @@ struct JWSPurposeDomainSeparationTests {
         JWSPurposeDomainSeparationTests.allPurposes
     )
     func crossPurposeMatrix(signPurpose: JWSPurpose, verifyPurpose: JWSPurpose) throws {
-        let privateKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x44, count: 32))
+        let privateKey = try CompositeFixture.signingKey(byte: 0x44)
         let payload = Data("cross-purpose fixture".utf8)
         let jws = try JWS.sign(payload: payload, with: privateKey, purpose: signPurpose)
 
@@ -332,9 +332,9 @@ struct JWSPurposeDomainSeparationTests {
 
     @Test("the bare {\"alg\":\"EdDSA\"} header (no typ) is rejected by every purpose-based verify")
     func bareHeaderRejectedByEveryPurpose() throws {
-        let privateKey = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x55, count: 32))
+        let privateKey = try CompositeFixture.signingKey(byte: 0x55)
         let payload = Data("bare header fixture".utf8)
-        let bareJWS = try JWS.signRaw(payload: payload, with: privateKey, headerJSON: JWS.rfc8037BareHeaderJSON)
+        let bareJWS = try JWS.signRaw(payload: payload, with: privateKey.ed25519, headerJSON: JWS.rfc8037BareHeaderJSON)
         for purpose in Self.allPurposes {
             #expect(throws: JWSError.invalidHeader) {
                 try JWS.verify(bareJWS, with: privateKey.publicKey, purpose: purpose)
@@ -356,11 +356,11 @@ struct JWSPurposeDomainSeparationTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let mandate = try mandateFixture(issuerDID: alice.did, subjectDID: bob.did)
-        let mandateJWS = try MandateSigner.sign(mandate, with: alice.signing)
+        let mandateJWS = try MandateSigner.sign(mandate, with: alice.signer)
 
         let disguisedAsEnvelope = try SignedEnvelope(jws: mandateJWS)
         #expect(throws: JWSError.invalidHeader) {
-            _ = try disguisedAsEnvelope.verifyAndExtract(with: alice.signing.publicKey)
+            _ = try disguisedAsEnvelope.verifyAndExtract(with: alice.publicIdentity.verifier)
         }
     }
 
@@ -370,11 +370,11 @@ struct JWSPurposeDomainSeparationTests {
     func envelopePurposeTokenRejectedByMandateSigner() throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let sealed = try Envelope.seal(plaintext: Data("hi".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
-        let envelopeSigned = try SignedEnvelope.sign(sealed, with: alice.signing)
+        let sealed = try Envelope.sealBootstrap(plaintext: Data("hi".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let envelopeSigned = try SignedEnvelope.sign(sealed, with: alice.signer)
 
         #expect(throws: JWSError.invalidHeader) {
-            _ = try MandateSigner.verify(envelopeSigned.jws, expectedIssuerDID: alice.did)
+            _ = try MandateSigner.verify(envelopeSigned.jws, expectedIssuerDID: alice.did, issuerPQSigningPublicKey: alice.pqSigningPublicKey)
         }
     }
 }
@@ -608,10 +608,10 @@ struct EnvelopeTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let plaintext = Data("hello bob".utf8)
-        let sealed = try Envelope.seal(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let sealed = try Envelope.sealBootstrap(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
         #expect(sealed.senderDID == alice.did)
         #expect(sealed.recipientDID == bob.did)
-        let opened = try Envelope.open(
+        let opened = try Envelope.openBootstrap(
             sealed, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-ab"
         )
         #expect(opened == plaintext)
@@ -622,8 +622,8 @@ struct EnvelopeTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let plaintext = Data("hello alice".utf8)
-        let sealed = try Envelope.seal(plaintext: plaintext, from: bob, to: alice.publicIdentity, pairId: "pair-ab")
-        let opened = try Envelope.open(
+        let sealed = try Envelope.sealBootstrap(plaintext: plaintext, from: bob, to: alice.publicIdentity, pairId: "pair-ab")
+        let opened = try Envelope.openBootstrap(
             sealed, with: alice.agreement, senderAgreementKey: bob.publicIdentity.agreement, pairId: "pair-ab"
         )
         #expect(opened == plaintext)
@@ -634,11 +634,11 @@ struct EnvelopeTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let charlie = try charlieIdentity()
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("secret".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab"
         )
         #expect(throws: (any Error).self) {
-            try Envelope.open(
+            try Envelope.openBootstrap(
                 sealed, with: charlie.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-ab"
             )
         }
@@ -648,7 +648,7 @@ struct EnvelopeTests {
     func tamperedBlobThrows() throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("secret".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab"
         )
         var tamperedBytes = [UInt8](sealed.sealed)
@@ -660,7 +660,7 @@ struct EnvelopeTests {
             pairId: sealed.pairId
         )
         #expect(throws: (any Error).self) {
-            try Envelope.open(
+            try Envelope.openBootstrap(
                 tampered, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-ab"
             )
         }
@@ -670,11 +670,11 @@ struct EnvelopeTests {
     func wrongPairIdThrows() throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("secret".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab"
         )
         #expect(throws: EnvelopeError.pairIdMismatch) {
-            try Envelope.open(
+            try Envelope.openBootstrap(
                 sealed, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-xy"
             )
         }
@@ -691,7 +691,7 @@ struct EnvelopeTests {
         // HKDF-derived-key mismatch, surfaced as an auth-tag failure —
         // proving the pairId check isn't a substitute for the real
         // cryptographic binding, only a cheaper first line of defense.
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("secret".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-real"
         )
         let relabeled = try SealedEnvelope(
@@ -701,7 +701,7 @@ struct EnvelopeTests {
             pairId: "pair-claimed"
         )
         #expect(throws: (any Error).self) {
-            try Envelope.open(
+            try Envelope.openBootstrap(
                 relabeled, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement,
                 pairId: "pair-claimed"
             )
@@ -720,8 +720,8 @@ struct EnvelopeRecipientDIDCheckTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let plaintext = Data("hello bob".utf8)
-        let sealed = try Envelope.seal(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
-        let opened = try Envelope.open(
+        let sealed = try Envelope.sealBootstrap(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let opened = try Envelope.openBootstrap(
             sealed, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-ab",
             expectedRecipientDID: bob.did
         )
@@ -739,11 +739,11 @@ struct EnvelopeRecipientDIDCheckTests {
         // succeed outright or fail with an opaque CryptoKit auth-tag
         // error; it must instead fail with the specific, diagnosable
         // recipientMismatch, proving the check runs first.
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("secret".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab"
         )
         #expect(throws: EnvelopeError.recipientMismatch) {
-            try Envelope.open(
+            try Envelope.openBootstrap(
                 sealed, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-ab",
                 expectedRecipientDID: charlie.did
             )
@@ -755,10 +755,10 @@ struct EnvelopeRecipientDIDCheckTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let plaintext = Data("hello bob, no recipient check".utf8)
-        let sealed = try Envelope.seal(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let sealed = try Envelope.sealBootstrap(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
         // No expectedRecipientDID argument at all — every existing
         // caller's call shape, unchanged.
-        let opened = try Envelope.open(
+        let opened = try Envelope.openBootstrap(
             sealed, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-ab"
         )
         #expect(opened == plaintext)
@@ -815,14 +815,14 @@ struct EnvelopeRecipientDIDCheckTests {
         // THE GAP, demonstrated: without the parameter, Bob's own key
         // opens it and nothing objects to `recipient_did` naming
         // Charlie. pairIdMismatch does not fire — the pairId is correct.
-        let openedUnchecked = try Envelope.open(
+        let openedUnchecked = try Envelope.openBootstrap(
             sealed, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: pairId
         )
         #expect(openedUnchecked == plaintext)
 
         // With `expectedRecipientDID` it is rejected, before decryption.
         #expect(throws: EnvelopeError.recipientMismatch) {
-            try Envelope.open(
+            try Envelope.openBootstrap(
                 sealed, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: pairId,
                 expectedRecipientDID: bob.did
             )
@@ -834,11 +834,11 @@ struct EnvelopeRecipientDIDCheckTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let charlie = try charlieIdentity()
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("secret".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab"
         )
         #expect(throws: EnvelopeError.pairIdMismatch) {
-            try Envelope.open(
+            try Envelope.openBootstrap(
                 sealed, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-xy",
                 expectedRecipientDID: charlie.did
             )
@@ -861,7 +861,7 @@ struct EnvelopeAADBindingTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let charlie = try charlieIdentity()
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("secret".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab"
         )
         // Relabel recipientDID to Charlie's — SealedEnvelope's own
@@ -872,7 +872,7 @@ struct EnvelopeAADBindingTests {
             sealed: sealed.sealed, senderDID: sealed.senderDID, recipientDID: charlie.did, pairId: sealed.pairId
         )
         #expect(throws: (any Error).self) {
-            try Envelope.open(
+            try Envelope.openBootstrap(
                 tampered, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-ab"
             )
         }
@@ -883,14 +883,14 @@ struct EnvelopeAADBindingTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let charlie = try charlieIdentity()
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("secret".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab"
         )
         let tampered = try SealedEnvelope(
             sealed: sealed.sealed, senderDID: charlie.did, recipientDID: sealed.recipientDID, pairId: sealed.pairId
         )
         #expect(throws: (any Error).self) {
-            try Envelope.open(
+            try Envelope.openBootstrap(
                 tampered, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-ab"
             )
         }
@@ -901,8 +901,8 @@ struct EnvelopeAADBindingTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let plaintext = Data("aad is bound but this is the honest path".utf8)
-        let sealed = try Envelope.seal(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
-        let opened = try Envelope.open(
+        let sealed = try Envelope.sealBootstrap(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let opened = try Envelope.openBootstrap(
             sealed, with: bob.agreement, senderAgreementKey: alice.publicIdentity.agreement, pairId: "pair-ab"
         )
         #expect(opened == plaintext)
@@ -985,7 +985,7 @@ struct EnvelopeDegenerateSharedSecretTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let plaintext = Data("the seam is the production key".utf8)
-        let sealed = try Envelope.seal(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let sealed = try Envelope.sealBootstrap(plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: "pair-ab")
         let raw = try bob.agreement
             .sharedSecretFromKeyAgreement(with: alice.publicIdentity.agreement)
             .withUnsafeBytes { Data($0) }
@@ -1065,34 +1065,36 @@ struct EnvelopeDegenerateSharedSecretTests {
                 try ConnectValidation.validateAgreementPublicKey(point)
             }
         }
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("secret".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab"
         )
         // Apple rejects inside key agreement. swift-crypto returns a zero
         // shared secret which our explicit guard MUST reject before HKDF.
         #if canImport(CryptoKit)
         #expect(throws: CryptoKitError.self) {
-            _ = try Envelope.open(
+            _ = try Envelope.openBootstrap(
                 sealed, with: bob.agreement, senderAgreementKey: degenerate, pairId: "pair-ab"
             )
         }
         #else
         #expect(throws: EnvelopeError.degenerateAgreementKey) {
-            _ = try Envelope.open(
+            _ = try Envelope.openBootstrap(
                 sealed, with: bob.agreement, senderAgreementKey: degenerate, pairId: "pair-ab"
             )
         }
         #endif
-        let degenerateRecipient = PairPublicIdentity(signing: bob.publicIdentity.signing, agreement: degenerate)
+        let degenerateRecipient = PairPublicIdentity(
+            signing: bob.publicIdentity.signing, agreement: degenerate, pqSigning: bob.publicIdentity.pqSigning
+        )
         #if canImport(CryptoKit)
         #expect(throws: CryptoKitError.self) {
-            _ = try Envelope.seal(
+            _ = try Envelope.sealBootstrap(
                 plaintext: Data("secret".utf8), from: alice, to: degenerateRecipient, pairId: "pair-ab"
             )
         }
         #else
         #expect(throws: EnvelopeError.degenerateAgreementKey) {
-            _ = try Envelope.seal(
+            _ = try Envelope.sealBootstrap(
                 plaintext: Data("secret".utf8), from: alice, to: degenerateRecipient, pairId: "pair-ab"
             )
         }
@@ -1249,7 +1251,7 @@ struct SealedEnvelopeValidationTests {
     func honestPathRoundTripStillGreen() throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let sealed = try Envelope.seal(
+        let sealed = try Envelope.sealBootstrap(
             plaintext: Data("hello dayward".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab"
         )
         let encoder = DaywardWireCoding.encoder()
@@ -1268,9 +1270,9 @@ struct SignedEnvelopeTests {
     func signVerifyRoundTrip() throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let sealed = try Envelope.seal(plaintext: Data("hi".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
-        let signed = try SignedEnvelope.sign(sealed, with: alice.signing)
-        let extracted = try signed.verifyAndExtract(with: alice.signing.publicKey)
+        let sealed = try Envelope.sealBootstrap(plaintext: Data("hi".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let signed = try SignedEnvelope.sign(sealed, with: alice.signer)
+        let extracted = try signed.verifyAndExtract(with: alice.publicIdentity.verifier)
         #expect(extracted == sealed)
     }
 
@@ -1278,10 +1280,10 @@ struct SignedEnvelopeTests {
     func verifyWithWrongKeyThrows() throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let sealed = try Envelope.seal(plaintext: Data("hi".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
-        let signed = try SignedEnvelope.sign(sealed, with: alice.signing)
+        let sealed = try Envelope.sealBootstrap(plaintext: Data("hi".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let signed = try SignedEnvelope.sign(sealed, with: alice.signer)
         #expect(throws: JWSError.self) {
-            _ = try signed.verifyAndExtract(with: bob.signing.publicKey)
+            _ = try signed.verifyAndExtract(with: bob.publicIdentity.verifier)
         }
     }
 
@@ -1298,22 +1300,22 @@ struct SignedEnvelopeTests {
         let bob = try bobIdentity()
         let mallory = try charlieIdentity()
 
-        let sealed = try Envelope.seal(plaintext: Data("hi bob".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let sealed = try Envelope.sealBootstrap(plaintext: Data("hi bob".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
         #expect(sealed.senderDID == alice.did)
 
         // Mallory never needs Alice's private key — only the
         // SealedEnvelope value itself (its sender/recipient/pairId
         // fields are plaintext on the wire, only `sealed.sealed` is
         // ciphertext) — and re-signs those same bytes under her own key.
-        let mallorySigned = try SignedEnvelope.sign(sealed, with: mallory.signing)
+        let mallorySigned = try SignedEnvelope.sign(sealed, with: mallory.signer)
 
         // Sanity: the underlying JWS really is validly signed by
         // Mallory — proving it's the binding check, not signature
         // validity, that catches this attack.
-        _ = try JWS.verify(mallorySigned.jws, with: mallory.signing.publicKey, purpose: .envelope)
+        _ = try JWS.verify(mallorySigned.jws, with: mallory.publicIdentity.verifier, purpose: .envelope)
 
         #expect(throws: SignedEnvelopeError.senderBindingMismatch) {
-            _ = try mallorySigned.verifyAndExtract(with: mallory.signing.publicKey)
+            _ = try mallorySigned.verifyAndExtract(with: mallory.publicIdentity.verifier)
         }
     }
 
@@ -1323,9 +1325,9 @@ struct SignedEnvelopeTests {
     func honestPathSucceedsUnderTheBindingCheck() throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let sealed = try Envelope.seal(plaintext: Data("hi bob".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
-        let signed = try SignedEnvelope.sign(sealed, with: alice.signing)
-        let extracted = try signed.verifyAndExtract(with: alice.signing.publicKey)
+        let sealed = try Envelope.sealBootstrap(plaintext: Data("hi bob".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let signed = try SignedEnvelope.sign(sealed, with: alice.signer)
+        let extracted = try signed.verifyAndExtract(with: alice.publicIdentity.verifier)
         #expect(extracted == sealed)
     }
 }
@@ -1384,8 +1386,8 @@ struct SignedEnvelopeJWSShapeTests {
     func honestPathStillRoundTrips() throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let sealed = try Envelope.seal(plaintext: Data("hi".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
-        let signed = try SignedEnvelope.sign(sealed, with: alice.signing)
+        let sealed = try Envelope.sealBootstrap(plaintext: Data("hi".utf8), from: alice, to: bob.publicIdentity, pairId: "pair-ab")
+        let signed = try SignedEnvelope.sign(sealed, with: alice.signer)
         let data = try DaywardWireCoding.encoder().encode(signed)
         let decoded = try DaywardWireCoding.decoder().decode(SignedEnvelope.self, from: data)
         #expect(decoded == signed)
@@ -1401,8 +1403,8 @@ struct MandateSignerTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let mandate = try mandateFixture(issuerDID: alice.did, subjectDID: bob.did)
-        let jws = try MandateSigner.sign(mandate, with: alice.signing)
-        let verified = try MandateSigner.verify(jws, expectedIssuerDID: alice.did)
+        let jws = try MandateSigner.sign(mandate, with: alice.signer)
+        let verified = try MandateSigner.verify(jws, expectedIssuerDID: alice.did, issuerPQSigningPublicKey: alice.pqSigningPublicKey)
         #expect(verified == mandate)
     }
 
@@ -1421,9 +1423,9 @@ struct MandateSignerTests {
         // time, to confirm `verify` still independently catches the mismatch.
         let mandate = try mandateFixture(issuerDID: bob.did, subjectDID: bob.did)
         let payload = try DaywardWireCoding.encoder().encode(mandate)
-        let jws = try JWS.sign(payload: payload, with: alice.signing, purpose: .mandate)
+        let jws = try JWS.sign(payload: payload, with: alice.signer, purpose: .mandate)
         do {
-            _ = try MandateSigner.verify(jws, expectedIssuerDID: alice.did)
+            _ = try MandateSigner.verify(jws, expectedIssuerDID: alice.did, issuerPQSigningPublicKey: alice.pqSigningPublicKey)
             Issue.record("expected MandateSignerError.issuerMismatch")
         } catch let error as MandateSignerError {
             #expect(error == .issuerMismatch)
@@ -1444,9 +1446,9 @@ struct MandateSignerTests {
         // below for the sign-time rejection.
         let mandate = try mandateFixture(issuerDID: alice.did, subjectDID: bob.did)
         let payload = try DaywardWireCoding.encoder().encode(mandate)
-        let jws = try JWS.sign(payload: payload, with: bob.signing, purpose: .mandate)
+        let jws = try JWS.sign(payload: payload, with: bob.signer, purpose: .mandate)
         #expect(throws: JWSError.self) {
-            _ = try MandateSigner.verify(jws, expectedIssuerDID: alice.did)
+            _ = try MandateSigner.verify(jws, expectedIssuerDID: alice.did, issuerPQSigningPublicKey: alice.pqSigningPublicKey)
         }
     }
 
@@ -1463,7 +1465,7 @@ struct MandateSignerTests {
         // mismatched pairing).
         let mandate = try mandateFixture(issuerDID: bob.did, subjectDID: bob.did)
         #expect(throws: MandateSignerError.signerNotIssuer) {
-            _ = try MandateSigner.sign(mandate, with: alice.signing)
+            _ = try MandateSigner.sign(mandate, with: alice.signer)
         }
     }
 
@@ -1472,9 +1474,9 @@ struct MandateSignerTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let mandate = try mandateFixture(issuerDID: alice.did, subjectDID: bob.did)
-        let jws = try MandateSigner.sign(mandate, with: alice.signing)
+        let jws = try MandateSigner.sign(mandate, with: alice.signer)
         #expect(throws: MandateSignerError.didMismatch) {
-            _ = try MandateSigner.verify(jws, expectedIssuerDID: "not-a-did")
+            _ = try MandateSigner.verify(jws, expectedIssuerDID: "not-a-did", issuerPQSigningPublicKey: alice.pqSigningPublicKey)
         }
     }
 }
@@ -1494,14 +1496,19 @@ struct ConnectRequestTests {
             signingDID: Self.fixtureDID,
             agreementPublicKey: Self.fixtureKeyBytes,
             sentAt: fixedSentAt(),
-            sessionId: Self.fixtureSessionId
+            sessionId: Self.fixtureSessionId,
+            pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
         )
         let data = try DaywardWireCoding.encoder().encode(request)
         let encoded = String(decoding: data, as: UTF8.self)
         // Key order is `.sortedKeys` alphabetical: `session_id` sorts between
         // `sent_at` and `signing_did`.
         let golden = "{\"agreement_public_key\":\"\(Self.fixtureKeyBytes.base64EncodedString())\"," +
-            "\"display_name\":\"Alex\",\"sent_at\":\"2026-08-02T12:34:56Z\"," +
+            "\"display_name\":\"Alex\"," +
+            // The canonical encoder escapes "/" as "\\/" (Spec/PROTOCOL.md §6).
+            "\"kem_public_key\":\"\(PQFixture.kemPublicKey.base64EncodedString().replacingOccurrences(of: "/", with: "\\/"))\"," +
+            "\"pq_signing_public_key\":\"\(PQFixture.pqSigningPublicKey.base64EncodedString().replacingOccurrences(of: "/", with: "\\/"))\"," +
+            "\"sent_at\":\"2026-08-02T12:34:56Z\"," +
             "\"session_id\":\"\(Self.fixtureSessionId)\"," +
             "\"signing_did\":\"\(Self.fixtureDID)\"}"
         #expect(encoded == golden)
@@ -1514,7 +1521,8 @@ struct ConnectRequestTests {
             signingDID: Self.fixtureDID,
             agreementPublicKey: Self.fixtureKeyBytes,
             sentAt: fixedSentAt(),
-            sessionId: Self.fixtureSessionId
+            sessionId: Self.fixtureSessionId,
+            pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
         )
         let data = try DaywardWireCoding.encoder().encode(request)
         let decoded = try DaywardWireCoding.decoder().decode(ConnectRequest.self, from: data)
@@ -1529,7 +1537,8 @@ struct ConnectRequestTests {
                 signingDID: Self.fixtureDID,
                 agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(),
-                sessionId: Self.fixtureSessionId
+                sessionId: Self.fixtureSessionId,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1542,7 +1551,8 @@ struct ConnectRequestTests {
                 signingDID: Self.fixtureDID,
                 agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(),
-                sessionId: Self.fixtureSessionId
+                sessionId: Self.fixtureSessionId,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1565,7 +1575,8 @@ struct ConnectRequestTests {
                 signingDID: Self.fixtureDID,
                 agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(),
-                sessionId: Self.fixtureSessionId
+                sessionId: Self.fixtureSessionId,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1585,7 +1596,8 @@ struct ConnectRequestTests {
                 signingDID: Self.fixtureDID,
                 agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(),
-                sessionId: Self.fixtureSessionId
+                sessionId: Self.fixtureSessionId,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1603,7 +1615,8 @@ struct ConnectRequestTests {
                 signingDID: Self.fixtureDID,
                 agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(),
-                sessionId: Self.fixtureSessionId
+                sessionId: Self.fixtureSessionId,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1616,7 +1629,8 @@ struct ConnectRequestTests {
             signingDID: Self.fixtureDID,
             agreementPublicKey: Self.fixtureKeyBytes,
             sentAt: withFraction,
-            sessionId: Self.fixtureSessionId
+            sessionId: Self.fixtureSessionId,
+            pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
         )
         #expect(request.sentAt == fixedSentAt())
     }
@@ -1631,7 +1645,8 @@ struct ConnectRequestTests {
                 signingDID: Self.fixtureDID,
                 agreementPublicKey: Data(repeating: 0x09, count: byteCount),
                 sentAt: fixedSentAt(),
-                sessionId: Self.fixtureSessionId
+                sessionId: Self.fixtureSessionId,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
             Issue.record("expected ConnectError.invalidAgreementKey(\(byteCount))")
         } catch let error as ConnectError {
@@ -1649,7 +1664,8 @@ struct ConnectRequestTests {
                 signingDID: "not-a-did",
                 agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(),
-                sessionId: Self.fixtureSessionId
+                sessionId: Self.fixtureSessionId,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1663,7 +1679,8 @@ struct ConnectRequestTests {
                 signingDID: Self.fixtureDID,
                 agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(),
-                sessionId: Self.fixtureSessionId
+                sessionId: Self.fixtureSessionId,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1676,7 +1693,8 @@ struct ConnectRequestTests {
             signingDID: Self.fixtureDID,
             agreementPublicKey: Self.fixtureKeyBytes,
             sentAt: fixedSentAt(),
-            sessionId: Self.fixtureSessionId
+            sessionId: Self.fixtureSessionId,
+            pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
         )
         #expect(request.displayName == atLimit)
     }
@@ -1688,7 +1706,8 @@ struct ConnectRequestTests {
         #expect(throws: ConnectError.invalidSessionId) {
             _ = try ConnectRequest(
                 displayName: "Alex", signingDID: Self.fixtureDID, agreementPublicKey: Self.fixtureKeyBytes,
-                sentAt: fixedSentAt(), sessionId: "session\r\nSTATUS:CANCELLED"
+                sentAt: fixedSentAt(), sessionId: "session\r\nSTATUS:CANCELLED",
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1698,7 +1717,8 @@ struct ConnectRequestTests {
         #expect(throws: ConnectError.invalidSessionId) {
             _ = try ConnectRequest(
                 displayName: "Alex", signingDID: Self.fixtureDID, agreementPublicKey: Self.fixtureKeyBytes,
-                sentAt: fixedSentAt(), sessionId: "   "
+                sentAt: fixedSentAt(), sessionId: "   ",
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1709,7 +1729,8 @@ struct ConnectRequestTests {
         #expect(throws: ConnectError.invalidSessionId) {
             _ = try ConnectRequest(
                 displayName: "Alex", signingDID: Self.fixtureDID, agreementPublicKey: Self.fixtureKeyBytes,
-                sentAt: fixedSentAt(), sessionId: tooLong
+                sentAt: fixedSentAt(), sessionId: tooLong,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1730,7 +1751,8 @@ struct ConnectRequestTests {
                 _ = try ConnectRequest(
                     displayName: "Alex", signingDID: Self.fixtureDID,
                     agreementPublicKey: Self.fixtureKeyBytes, sentAt: fixedSentAt(),
-                    sessionId: "session\(Unicode.Scalar(value)!)id"
+                    sessionId: "session\(Unicode.Scalar(value)!)id",
+                    pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
                 )
             }
         }
@@ -1747,7 +1769,8 @@ struct ConnectRequestTests {
             _ = try ConnectRequest(
                 displayName: "Alex", signingDID: Self.fixtureDID,
                 agreementPublicKey: Self.fixtureKeyBytes, sentAt: fixedSentAt(),
-                sessionId: " \u{2028} "
+                sessionId: " \u{2028} ",
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )
         }
     }
@@ -1769,7 +1792,8 @@ struct ConnectAcceptTests {
             sentAt: fixedSentAt(),
             sessionId: Self.fixtureSessionId,
             requestHash: Self.fixtureRequestHash,
-            keyConfirmation: fixtureKeyConfirmation
+            keyConfirmation: fixtureKeyConfirmation,
+            pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
         #expect(accept.displayName == "Bailey")
     }
@@ -1784,7 +1808,8 @@ struct ConnectAcceptTests {
                 sentAt: fixedSentAt(),
                 sessionId: Self.fixtureSessionId,
                 requestHash: Self.fixtureRequestHash,
-                keyConfirmation: fixtureKeyConfirmation
+                keyConfirmation: fixtureKeyConfirmation,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
             )
             Issue.record("expected ConnectError.invalidAgreementKey(31)")
         } catch let error as ConnectError {
@@ -1804,7 +1829,8 @@ struct ConnectAcceptTests {
                 sentAt: fixedSentAt(),
                 sessionId: Self.fixtureSessionId,
                 requestHash: Self.fixtureRequestHash,
-                keyConfirmation: fixtureKeyConfirmation
+                keyConfirmation: fixtureKeyConfirmation,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
             )
         }
     }
@@ -1818,7 +1844,8 @@ struct ConnectAcceptTests {
                 displayName: "Bailey", signingDID: Self.fixtureDID, agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(), sessionId: Self.fixtureSessionId,
                 requestHash: String(repeating: "9", count: length),
-                keyConfirmation: fixtureKeyConfirmation
+                keyConfirmation: fixtureKeyConfirmation,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
             )
         }
     }
@@ -1830,7 +1857,8 @@ struct ConnectAcceptTests {
             _ = try ConnectAccept(
                 displayName: "Bailey", signingDID: Self.fixtureDID, agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(), sessionId: Self.fixtureSessionId, requestHash: uppercased,
-                keyConfirmation: fixtureKeyConfirmation
+                keyConfirmation: fixtureKeyConfirmation,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
             )
         }
     }
@@ -1842,7 +1870,8 @@ struct ConnectAcceptTests {
             _ = try ConnectAccept(
                 displayName: "Bailey", signingDID: Self.fixtureDID, agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(), sessionId: Self.fixtureSessionId, requestHash: nonHex,
-                keyConfirmation: fixtureKeyConfirmation
+                keyConfirmation: fixtureKeyConfirmation,
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
             )
         }
     }
@@ -1856,7 +1885,8 @@ struct ConnectAcceptTests {
                 displayName: "Bailey", signingDID: Self.fixtureDID, agreementPublicKey: Self.fixtureKeyBytes,
                 sentAt: fixedSentAt(), sessionId: Self.fixtureSessionId,
                 requestHash: Self.fixtureRequestHash,
-                keyConfirmation: Data(repeating: 0x4B, count: byteCount)
+                keyConfirmation: Data(repeating: 0x4B, count: byteCount),
+                pqSigningPublicKey: PQFixture.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
             )
             Issue.record("expected ConnectError.invalidKeyConfirmation(\(byteCount))")
         } catch let error as ConnectError {
@@ -1878,7 +1908,9 @@ struct ConnectAcceptTests {
     func strippedKeyConfirmationFailsAtDecodeNotAtVerify() throws {
         let json = Data("""
         {"agreement_public_key":"\(Self.fixtureKeyBytes.base64EncodedString())",\
-        "display_name":"Bailey","request_hash":"\(Self.fixtureRequestHash)",\
+        "display_name":"Bailey","kem_ciphertext":"\(PQFixture.kemCiphertext.base64EncodedString())",\
+        "pq_signing_public_key":"\(PQFixture.pqSigningPublicKey.base64EncodedString())",\
+        "request_hash":"\(Self.fixtureRequestHash)",\
         "sent_at":"2026-08-02T12:34:56Z","session_id":"\(Self.fixtureSessionId)",\
         "signing_did":"\(Self.fixtureDID)"}
         """.utf8)
@@ -1903,7 +1935,9 @@ struct ConnectAcceptTests {
     func handBuiltPayloadWithKeyConfirmationDecodes() throws {
         let json = Data("""
         {"agreement_public_key":"\(Self.fixtureKeyBytes.base64EncodedString())",\
-        "display_name":"Bailey","key_confirmation":"\(fixtureKeyConfirmation.base64EncodedString())",\
+        "display_name":"Bailey","kem_ciphertext":"\(PQFixture.kemCiphertext.base64EncodedString())",\
+        "key_confirmation":"\(fixtureKeyConfirmation.base64EncodedString())",\
+        "pq_signing_public_key":"\(PQFixture.pqSigningPublicKey.base64EncodedString())",\
         "request_hash":"\(Self.fixtureRequestHash)",\
         "sent_at":"2026-08-02T12:34:56Z","session_id":"\(Self.fixtureSessionId)",\
         "signing_did":"\(Self.fixtureDID)"}
@@ -2159,9 +2193,10 @@ struct SignedConnectRequestTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-alice-1"
+            sessionId: "session-alice-1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
-        let signed = try SignedConnectRequest.sign(request, with: alice.signing)
+        let signed = try SignedConnectRequest.sign(request, with: alice.signer)
         let extracted = try signed.verifyAndExtract()
         #expect(extracted == request)
     }
@@ -2175,9 +2210,10 @@ struct SignedConnectRequestTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-alice-1"
+            sessionId: "session-alice-1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
-        let signed = try SignedConnectRequest.sign(request, with: alice.signing)
+        let signed = try SignedConnectRequest.sign(request, with: alice.signer)
         let independentDigest = SHA256.hash(data: Data(signed.jws.utf8))
         let independentHex = independentDigest.map { String(format: "%02x", $0) }.joined()
         #expect(signed.requestHash == independentHex)
@@ -2194,10 +2230,11 @@ struct SignedConnectRequestTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-alice-1"
+            sessionId: "session-alice-1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
         #expect(throws: SignedConnectError.signerNotAdvertisedDID) {
-            _ = try SignedConnectRequest.sign(request, with: bob.signing)
+            _ = try SignedConnectRequest.sign(request, with: bob.signer)
         }
     }
 
@@ -2216,12 +2253,13 @@ struct SignedConnectRequestTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-alice-1"
+            sessionId: "session-alice-1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
         let payload = try DaywardWireCoding.encoder().encode(request)
         // Bypasses SignedConnectRequest.sign's self-binding guard via the
         // lower-level JWS.sign directly.
-        let forgedJWS = try JWS.sign(payload: payload, with: bob.signing, purpose: .connectRequest)
+        let forgedJWS = try JWS.sign(payload: payload, with: bob.signer, purpose: .connectRequest)
         let forged = SignedConnectRequest(jws: forgedJWS)
         #expect(throws: JWSError.self) {
             _ = try forged.verifyAndExtract()
@@ -2234,9 +2272,10 @@ struct SignedConnectRequestTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-alice-1"
+            sessionId: "session-alice-1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
-        let signed = try SignedConnectRequest.sign(request, with: alice.signing)
+        let signed = try SignedConnectRequest.sign(request, with: alice.signer)
         let parts = signed.jws.split(separator: ".")
         var payloadBytes = [UInt8](Base64URL.decode(String(parts[1]))!)
         payloadBytes[0] ^= 0xFF
@@ -2257,9 +2296,10 @@ struct SignedConnectRequestTests {
             displayName: "Bob", signingDID: bob.did,
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
-            keyConfirmation: fixtureKeyConfirmation
+            keyConfirmation: fixtureKeyConfirmation,
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
-        let signedAccept = try SignedConnectAccept.sign(accept, with: bob.signing)
+        let signedAccept = try SignedConnectAccept.sign(accept, with: bob.signer)
         let disguisedAsRequest = SignedConnectRequest(jws: signedAccept.jws)
         #expect(throws: JWSError.invalidHeader) {
             _ = try disguisedAsRequest.verifyAndExtract()
@@ -2287,7 +2327,7 @@ struct SignedConnectRequestTests {
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation
         )
-        let signedAck = try SignedConnectAck.sign(ack, with: alice.signing)
+        let signedAck = try SignedConnectAck.sign(ack, with: alice.signer)
         let disguisedAsRequest = SignedConnectRequest(jws: signedAck.jws)
         #expect(throws: (any Error).self) {
             _ = try disguisedAsRequest.verifyAndExtract()
@@ -2304,9 +2344,10 @@ struct SignedConnectAcceptTests {
             displayName: "Bob", signingDID: bob.did,
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
-            keyConfirmation: fixtureKeyConfirmation
+            keyConfirmation: fixtureKeyConfirmation,
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
-        let signed = try SignedConnectAccept.sign(accept, with: bob.signing)
+        let signed = try SignedConnectAccept.sign(accept, with: bob.signer)
         let extracted = try signed.verifyAndExtract()
         #expect(extracted == accept)
     }
@@ -2322,9 +2363,10 @@ struct SignedConnectAcceptTests {
             displayName: "Bob", signingDID: bob.did,
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
-            keyConfirmation: fixtureKeyConfirmation
+            keyConfirmation: fixtureKeyConfirmation,
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
-        let signed = try SignedConnectAccept.sign(accept, with: bob.signing)
+        let signed = try SignedConnectAccept.sign(accept, with: bob.signer)
         let independentDigest = SHA256.hash(data: Data(signed.jws.utf8))
         let independentHex = independentDigest.map { String(format: "%02x", $0) }.joined()
         #expect(signed.acceptHash == independentHex)
@@ -2339,10 +2381,11 @@ struct SignedConnectAcceptTests {
             displayName: "Bob", signingDID: bob.did,
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
-            keyConfirmation: fixtureKeyConfirmation
+            keyConfirmation: fixtureKeyConfirmation,
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
         #expect(throws: SignedConnectError.signerNotAdvertisedDID) {
-            _ = try SignedConnectAccept.sign(accept, with: alice.signing)
+            _ = try SignedConnectAccept.sign(accept, with: alice.signer)
         }
     }
 
@@ -2354,10 +2397,11 @@ struct SignedConnectAcceptTests {
             displayName: "Bob", signingDID: bob.did,
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
-            keyConfirmation: fixtureKeyConfirmation
+            keyConfirmation: fixtureKeyConfirmation,
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
         let payload = try DaywardWireCoding.encoder().encode(accept)
-        let forgedJWS = try JWS.sign(payload: payload, with: alice.signing, purpose: .connectAccept)
+        let forgedJWS = try JWS.sign(payload: payload, with: alice.signer, purpose: .connectAccept)
         let forged = SignedConnectAccept(jws: forgedJWS)
         #expect(throws: JWSError.self) {
             _ = try forged.verifyAndExtract()
@@ -2378,9 +2422,10 @@ struct SignedConnectAcceptTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-alice-1"
+            sessionId: "session-alice-1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
-        let signedRequest = try SignedConnectRequest.sign(request, with: alice.signing)
+        let signedRequest = try SignedConnectRequest.sign(request, with: alice.signer)
         let disguisedAsAccept = SignedConnectAccept(jws: signedRequest.jws)
         #expect(throws: (any Error).self) {
             _ = try disguisedAsAccept.verifyAndExtract()
@@ -2401,7 +2446,7 @@ struct SignedConnectAcceptTests {
             sessionId: "session-bob-1", signingDID: bob.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation
         )
-        let signedAck = try SignedConnectAck.sign(ack, with: bob.signing)
+        let signedAck = try SignedConnectAck.sign(ack, with: bob.signer)
         let disguisedAsAccept = SignedConnectAccept(jws: signedAck.jws)
         #expect(throws: (any Error).self) {
             _ = try disguisedAsAccept.verifyAndExtract()
@@ -2422,8 +2467,8 @@ struct SignedConnectAckTests {
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation
         )
-        let signed = try SignedConnectAck.sign(ack, with: alice.signing)
-        let extracted = try signed.verifyAndExtract()
+        let signed = try SignedConnectAck.sign(ack, with: alice.signer)
+        let extracted = try signed.verifyAndExtract(initiatorPQSigningPublicKey: alice.pqSigningPublicKey)
         #expect(extracted == ack)
     }
 
@@ -2436,7 +2481,7 @@ struct SignedConnectAckTests {
             keyConfirmation: fixtureKeyConfirmation
         )
         #expect(throws: SignedConnectError.signerNotAdvertisedDID) {
-            _ = try SignedConnectAck.sign(ack, with: bob.signing)
+            _ = try SignedConnectAck.sign(ack, with: bob.signer)
         }
     }
 
@@ -2449,10 +2494,10 @@ struct SignedConnectAckTests {
             keyConfirmation: fixtureKeyConfirmation
         )
         let payload = try DaywardWireCoding.encoder().encode(ack)
-        let forgedJWS = try JWS.sign(payload: payload, with: bob.signing, purpose: .connectAck)
+        let forgedJWS = try JWS.sign(payload: payload, with: bob.signer, purpose: .connectAck)
         let forged = SignedConnectAck(jws: forgedJWS)
         #expect(throws: JWSError.self) {
-            _ = try forged.verifyAndExtract()
+            _ = try forged.verifyAndExtract(initiatorPQSigningPublicKey: alice.pqSigningPublicKey)
         }
     }
 
@@ -2463,13 +2508,13 @@ struct SignedConnectAckTests {
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation
         )
-        let signed = try SignedConnectAck.sign(ack, with: alice.signing)
+        let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let parts = signed.jws.split(separator: ".")
         var payloadBytes = [UInt8](Base64URL.decode(String(parts[1]))!)
         payloadBytes[0] ^= 0xFF
         let tampered = SignedConnectAck(jws: "\(parts[0]).\(Base64URL.encode(Data(payloadBytes))).\(parts[2])")
         #expect(throws: (any Error).self) {
-            _ = try tampered.verifyAndExtract()
+            _ = try tampered.verifyAndExtract(initiatorPQSigningPublicKey: alice.pqSigningPublicKey)
         }
     }
 
@@ -2491,12 +2536,13 @@ struct SignedConnectAckTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-alice-1"
+            sessionId: "session-alice-1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
-        let signedRequest = try SignedConnectRequest.sign(request, with: alice.signing)
+        let signedRequest = try SignedConnectRequest.sign(request, with: alice.signer)
         let disguisedAsAck = SignedConnectAck(jws: signedRequest.jws)
         #expect(throws: (any Error).self) {
-            _ = try disguisedAsAck.verifyAndExtract()
+            _ = try disguisedAsAck.verifyAndExtract(initiatorPQSigningPublicKey: alice.pqSigningPublicKey)
         }
     }
 
@@ -2507,12 +2553,13 @@ struct SignedConnectAckTests {
             displayName: "Bob", signingDID: bob.did,
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
-            keyConfirmation: fixtureKeyConfirmation
+            keyConfirmation: fixtureKeyConfirmation,
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
-        let signedAccept = try SignedConnectAccept.sign(accept, with: bob.signing)
+        let signedAccept = try SignedConnectAccept.sign(accept, with: bob.signer)
         let disguisedAsAck = SignedConnectAck(jws: signedAccept.jws)
         #expect(throws: (any Error).self) {
-            _ = try disguisedAsAck.verifyAndExtract()
+            _ = try disguisedAsAck.verifyAndExtract(initiatorPQSigningPublicKey: bob.pqSigningPublicKey)
         }
     }
 }
@@ -2565,9 +2612,10 @@ struct SignedConnectJWSShapeTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
-            sessionId: "session-alice-1"
+            sessionId: "session-alice-1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
-        let signed = try SignedConnectRequest.sign(request, with: alice.signing)
+        let signed = try SignedConnectRequest.sign(request, with: alice.signer)
         let data = try DaywardWireCoding.encoder().encode(signed)
         let decoded = try DaywardWireCoding.decoder().decode(SignedConnectRequest.self, from: data)
         #expect(decoded == signed)
@@ -2596,9 +2644,10 @@ struct SignedConnectJWSShapeTests {
             displayName: "Bob", signingDID: bob.did,
             agreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-bob-1", requestHash: String(repeating: "9", count: 64),
-            keyConfirmation: fixtureKeyConfirmation
+            keyConfirmation: fixtureKeyConfirmation,
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
-        let signed = try SignedConnectAccept.sign(accept, with: bob.signing)
+        let signed = try SignedConnectAccept.sign(accept, with: bob.signer)
         let data = try DaywardWireCoding.encoder().encode(signed)
         let decoded = try DaywardWireCoding.decoder().decode(SignedConnectAccept.self, from: data)
         #expect(decoded == signed)
@@ -2627,7 +2676,7 @@ struct SignedConnectJWSShapeTests {
             sessionId: "session-alice-1", signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
             keyConfirmation: fixtureKeyConfirmation
         )
-        let signed = try SignedConnectAck.sign(ack, with: alice.signing)
+        let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let data = try DaywardWireCoding.encoder().encode(signed)
         let decoded = try DaywardWireCoding.decoder().decode(SignedConnectAck.self, from: data)
         #expect(decoded == signed)
@@ -2657,6 +2706,10 @@ struct ConnectKeyConfirmationTests {
     private static let acceptBinding = String(repeating: "9", count: 64)
     private static let ackBinding = String(repeating: "7", count: 64)
     private static let pairId = "pair-kc-1"
+    /// 0.7: `.accept`/`.ack` are keyed from the pair's `PairSecret`. A
+    /// fixed secret (bytes 0x00..0x1f) keeps the golden tags reproducible;
+    /// the tag values were computed independently (Python hmac/hashlib).
+    private static let pairSecret = try! PairSecret(rawRepresentation: Data((0..<32).map { UInt8($0) }))
 
     private static func hex(_ data: Data) -> String {
         data.map { String(format: "%02x", $0) }.joined()
@@ -2683,6 +2736,20 @@ struct ConnectKeyConfirmationTests {
     ) throws -> ConnectConfirmationTranscript {
         try ConnectConfirmationTranscript(
             leg: .ack, sessionId: sessionId, bindingHash: ackBinding,
+            initiatorDID: initiator.did,
+            initiatorAgreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation),
+            responderDID: responder.did,
+            responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation)
+        )
+    }
+
+    /// A bootstrap (X25519-keyed) leg over the same parties: the
+    /// degenerate- and malformed-key guards live on that path only.
+    private static func depositTranscript(
+        initiator: PairIdentity, responder: PairIdentity
+    ) throws -> ConnectConfirmationTranscript {
+        try ConnectConfirmationTranscript(
+            leg: .oneScanDeposit, sessionId: sessionId, bindingHash: acceptBinding,
             initiatorDID: initiator.did,
             initiatorAgreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation),
             responderDID: responder.did,
@@ -2851,17 +2918,11 @@ struct ConnectKeyConfirmationTests {
         let bob = try bobIdentity()
         let transcript = try Self.acceptTranscript(initiator: alice, responder: bob)
 
-        let tag = try ConnectKeyConfirmation.tag(
-            for: transcript, myAgreementPrivateKey: bob.agreement,
-            peerAgreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation)
-        )
+        let tag = try ConnectKeyConfirmation.tag(for: transcript, pairSecret: Self.pairSecret)
         #expect(tag.count == ConnectKeyConfirmation.tagByteCount)
-        #expect(Self.hex(tag) == "94d5f70ad89891808c1e18a386d52992360cab238db8a1e31e2fd9883543809f")
+        #expect(Self.hex(tag) == "518a4a7eb61af7542a53926f2b6db42a769f900724e675ee154a38f02f42a068")
 
-        let accepted = try ConnectKeyConfirmation.verify(
-            tag, for: transcript, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation)
-        )
+        let accepted = try ConnectKeyConfirmation.verify(tag, for: transcript, pairSecret: Self.pairSecret)
         #expect(accepted)
     }
 
@@ -2871,16 +2932,10 @@ struct ConnectKeyConfirmationTests {
         let bob = try bobIdentity()
         let transcript = try Self.ackTranscript(initiator: alice, responder: bob)
 
-        let tag = try ConnectKeyConfirmation.tag(
-            for: transcript, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation)
-        )
-        #expect(Self.hex(tag) == "73bf9ba9c9517a5e587ab2c60f9267a7834327a6ff9bf13528bf719ca35aa345")
+        let tag = try ConnectKeyConfirmation.tag(for: transcript, pairSecret: Self.pairSecret)
+        #expect(Self.hex(tag) == "92dd258006c1f94d1f4f3c2b7ac369d4d4c20a9e9175b1357dc0f77e64765618")
 
-        let accepted = try ConnectKeyConfirmation.verify(
-            tag, for: transcript, myAgreementPrivateKey: bob.agreement,
-            peerAgreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation)
-        )
+        let accepted = try ConnectKeyConfirmation.verify(tag, for: transcript, pairSecret: Self.pairSecret)
         #expect(accepted)
     }
 
@@ -2889,22 +2944,13 @@ struct ConnectKeyConfirmationTests {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
         let transcript = try Self.acceptTranscript(initiator: alice, responder: bob)
-        let tag = try ConnectKeyConfirmation.tag(
-            for: transcript, myAgreementPrivateKey: bob.agreement,
-            peerAgreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation)
-        )
+        let tag = try ConnectKeyConfirmation.tag(for: transcript, pairSecret: Self.pairSecret)
         var tampered = tag
         tampered[0] ^= 0xFF
-        let verifyOne = try ConnectKeyConfirmation.verify(
-            tampered, for: transcript, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation)
-        )
+        let verifyOne = try ConnectKeyConfirmation.verify(tampered, for: transcript, pairSecret: Self.pairSecret)
         #expect(!verifyOne)
 
-        let verifyTwo = try ConnectKeyConfirmation.verify(
-            tag.dropLast(), for: transcript, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: Data(bob.agreement.publicKey.rawRepresentation)
-        )
+        let verifyTwo = try ConnectKeyConfirmation.verify(tag.dropLast(), for: transcript, pairSecret: Self.pairSecret)
         #expect(!verifyTwo)
     }
 
@@ -2924,24 +2970,14 @@ struct ConnectKeyConfirmationTests {
         let acceptTranscript = try Self.acceptTranscript(initiator: alice, responder: bob)
         let ackTranscript = try Self.ackTranscript(initiator: alice, responder: bob)
 
-        let acceptTag = try ConnectKeyConfirmation.tag(
-            for: acceptTranscript, myAgreementPrivateKey: bob.agreement, peerAgreementPublicKey: alicePublic
-        )
-        let ackTag = try ConnectKeyConfirmation.tag(
-            for: ackTranscript, myAgreementPrivateKey: alice.agreement, peerAgreementPublicKey: bobPublic
-        )
+        let acceptTag = try ConnectKeyConfirmation.tag(for: acceptTranscript, pairSecret: Self.pairSecret)
+        let ackTag = try ConnectKeyConfirmation.tag(for: ackTranscript, pairSecret: Self.pairSecret)
         #expect(acceptTag != ackTag)
 
-        let acceptAsAck = try ConnectKeyConfirmation.verify(
-            acceptTag, for: ackTranscript, myAgreementPrivateKey: bob.agreement,
-            peerAgreementPublicKey: alicePublic
-        )
+        let acceptAsAck = try ConnectKeyConfirmation.verify(acceptTag, for: ackTranscript, pairSecret: Self.pairSecret)
         #expect(!acceptAsAck)
 
-        let ackAsAccept = try ConnectKeyConfirmation.verify(
-            ackTag, for: acceptTranscript, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: bobPublic
-        )
+        let ackAsAccept = try ConnectKeyConfirmation.verify(ackTag, for: acceptTranscript, pairSecret: Self.pairSecret)
         #expect(!ackAsAccept)
     }
 
@@ -2955,9 +2991,7 @@ struct ConnectKeyConfirmationTests {
         let bobPublic = Data(bob.agreement.publicKey.rawRepresentation)
 
         let original = try Self.acceptTranscript(initiator: alice, responder: bob)
-        let tag = try ConnectKeyConfirmation.tag(
-            for: original, myAgreementPrivateKey: bob.agreement, peerAgreementPublicKey: alicePublic
-        )
+        let tag = try ConnectKeyConfirmation.tag(for: original, pairSecret: Self.pairSecret)
 
         // Same everything, different sessionId — which changes BOTH the
         // transcript (field 2) and the confirmation key (HKDF info).
@@ -2966,10 +3000,7 @@ struct ConnectKeyConfirmationTests {
             initiatorDID: alice.did, initiatorAgreementPublicKey: alicePublic,
             responderDID: bob.did, responderAgreementPublicKey: bobPublic
         )
-        let accepted = try ConnectKeyConfirmation.verify(
-            tag, for: otherSession, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: bobPublic
-        )
+        let accepted = try ConnectKeyConfirmation.verify(tag, for: otherSession, pairSecret: Self.pairSecret)
         #expect(!accepted)
     }
 
@@ -3013,9 +3044,7 @@ struct ConnectKeyConfirmationTests {
             initiatorDID: alice.did, initiatorAgreementPublicKey: alicePublic,
             responderDID: bob.did, responderAgreementPublicKey: bobPublic
         )
-        let bobsTag = try ConnectKeyConfirmation.tag(
-            for: bobsTranscript, myAgreementPrivateKey: bob.agreement, peerAgreementPublicKey: alicePublic
-        )
+        let bobsTag = try ConnectKeyConfirmation.tag(for: bobsTranscript, pairSecret: Self.pairSecret)
 
         // What ALICE checks against after Mallory relabels the accept:
         // Bob's key, Mallory's DID. ONE FIELD DIFFERS.
@@ -3044,10 +3073,7 @@ struct ConnectKeyConfirmationTests {
         #expect(bobsKey == alicesKey)
 
         // And still the tag does not verify.
-        let accepted = try ConnectKeyConfirmation.verify(
-            bobsTag, for: alicesTranscript, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: bobPublic
-        )
+        let accepted = try ConnectKeyConfirmation.verify(bobsTag, for: alicesTranscript, pairSecret: Self.pairSecret)
         #expect(!accepted)
     }
 
@@ -3068,19 +3094,14 @@ struct ConnectKeyConfirmationTests {
             initiatorDID: alice.did, initiatorAgreementPublicKey: alicePublic,
             responderDID: bob.did, responderAgreementPublicKey: bobPublic
         )
-        let alicesTag = try ConnectKeyConfirmation.tag(
-            for: honest, myAgreementPrivateKey: alice.agreement, peerAgreementPublicKey: bobPublic
-        )
+        let alicesTag = try ConnectKeyConfirmation.tag(for: honest, pairSecret: Self.pairSecret)
 
         let substituted = try ConnectConfirmationTranscript(
             leg: .ack, sessionId: Self.sessionId, bindingHash: Self.ackBinding,
             initiatorDID: mallory.did, initiatorAgreementPublicKey: alicePublic,
             responderDID: bob.did, responderAgreementPublicKey: bobPublic
         )
-        let accepted = try ConnectKeyConfirmation.verify(
-            alicesTag, for: substituted, myAgreementPrivateKey: bob.agreement,
-            peerAgreementPublicKey: alicePublic
-        )
+        let accepted = try ConnectKeyConfirmation.verify(alicesTag, for: substituted, pairSecret: Self.pairSecret)
         #expect(!accepted)
     }
 
@@ -3095,17 +3116,13 @@ struct ConnectKeyConfirmationTests {
         let bobPublic = Data(bob.agreement.publicKey.rawRepresentation)
 
         let original = try Self.acceptTranscript(initiator: alice, responder: bob)
-        let tag = try ConnectKeyConfirmation.tag(
-            for: original, myAgreementPrivateKey: bob.agreement, peerAgreementPublicKey: alicePublic
-        )
+        let tag = try ConnectKeyConfirmation.tag(for: original, pairSecret: Self.pairSecret)
         let different = try ConnectConfirmationTranscript(
             leg: .accept, sessionId: Self.sessionId, bindingHash: String(repeating: "a", count: 64),
             initiatorDID: alice.did, initiatorAgreementPublicKey: alicePublic,
             responderDID: bob.did, responderAgreementPublicKey: bobPublic
         )
-        let accepted = try ConnectKeyConfirmation.verify(
-            tag, for: different, myAgreementPrivateKey: alice.agreement, peerAgreementPublicKey: bobPublic
-        )
+        let accepted = try ConnectKeyConfirmation.verify(tag, for: different, pairSecret: Self.pairSecret)
         #expect(!accepted)
     }
 
@@ -3138,7 +3155,7 @@ struct ConnectKeyConfirmationTests {
     func lowOrderPeerKeyFailsClosed(pointHex: String) throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let transcript = try Self.acceptTranscript(initiator: alice, responder: bob)
+        let transcript = try Self.depositTranscript(initiator: alice, responder: bob)
         let point = hexData(pointHex)
         // The premise: CryptoKit ACCEPTS these as public keys.
         #expect(throws: Never.self) {
@@ -3189,7 +3206,7 @@ struct ConnectKeyConfirmationTests {
     func malformedPeerKeyIsDistinctFromDegenerate(byteCount: Int) throws {
         let alice = try aliceIdentity()
         let bob = try bobIdentity()
-        let transcript = try Self.acceptTranscript(initiator: alice, responder: bob)
+        let transcript = try Self.depositTranscript(initiator: alice, responder: bob)
         #expect(throws: ConnectKeyConfirmationError.malformedAgreementKey) {
             _ = try ConnectKeyConfirmation.tag(
                 for: transcript, myAgreementPrivateKey: bob.agreement,
@@ -3323,7 +3340,8 @@ struct NonCanonicalAgreementKeyTests {
         #expect(throws: ConnectError.nonCanonicalAgreementKey) {
             _ = try ConnectRequest(
                 displayName: "Bob", signingDID: bob.did, agreementPublicKey: twin,
-                sentAt: fixedSentAt(), sessionId: "session-kc-1"
+                sentAt: fixedSentAt(), sessionId: "session-kc-1",
+                pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: bob.kemPublicKey
             )
         }
         #expect(throws: ConnectError.nonCanonicalAgreementKey) {
@@ -3331,7 +3349,8 @@ struct NonCanonicalAgreementKeyTests {
                 displayName: "Bob", signingDID: bob.did, agreementPublicKey: twin,
                 sentAt: fixedSentAt(), sessionId: "session-kc-1",
                 requestHash: String(repeating: "9", count: 64),
-                keyConfirmation: fixtureKeyConfirmation
+                keyConfirmation: fixtureKeyConfirmation,
+                pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
             )
         }
         #expect(throws: ConnectError.nonCanonicalAgreementKey) {
@@ -3519,7 +3538,7 @@ struct PairIDDeriveCheckedTests {
 struct PairIdentityPersistenceTests {
     @Test("a freshly-generated identity's persistedRepresentation restores to an identity with the identical did")
     func restoredIdentityProducesIdenticalDID() throws {
-        let original = PairIdentity() // fresh, CSPRNG-generated — see PairIdentity.init()'s doc.
+        let original = try PairIdentity() // fresh, CSPRNG-generated — see PairIdentity.init()'s doc.
         let persisted = original.persistedRepresentation
         let restored = try PairIdentity(persistedRepresentation: persisted)
         #expect(restored.did == original.did)
@@ -3528,7 +3547,7 @@ struct PairIdentityPersistenceTests {
 
     @Test("a restored identity's raw key bytes are byte-for-byte identical to the original's")
     func restoredIdentityRawBytesMatch() throws {
-        let original = PairIdentity()
+        let original = try PairIdentity()
         let restored = try PairIdentity(persistedRepresentation: original.persistedRepresentation)
         #expect(restored.signing.rawRepresentation == original.signing.rawRepresentation)
         #expect(restored.agreement.rawRepresentation == original.agreement.rawRepresentation)
@@ -3543,19 +3562,19 @@ struct PairIdentityPersistenceTests {
     /// ability to decrypt.
     @Test("a restored identity can open an Envelope sealed for the original identity, and vice versa")
     func restoredIdentityInteropsWithOriginalForEnvelope() throws {
-        let originalAlice = PairIdentity()
+        let originalAlice = try PairIdentity()
         let bob = try bobIdentity()
         let pairId = PairID.derive(originalAlice.did, bob.did)
 
         // Bob seals for Alice's PUBLIC identity — unaffected by whether
         // Alice's private key is later persisted/restored.
-        let sealedForAlice = try Envelope.seal(
+        let sealedForAlice = try Envelope.sealBootstrap(
             plaintext: Data("hello alice, post-restart".utf8),
             from: bob, to: originalAlice.publicIdentity, pairId: pairId
         )
 
         let restoredAlice = try PairIdentity(persistedRepresentation: originalAlice.persistedRepresentation)
-        let openedByRestoredAlice = try Envelope.open(
+        let openedByRestoredAlice = try Envelope.openBootstrap(
             sealedForAlice, with: restoredAlice.agreement,
             senderAgreementKey: bob.publicIdentity.agreement, pairId: pairId
         )
@@ -3565,11 +3584,11 @@ struct PairIdentityPersistenceTests {
         // (who only ever knew the original's public identity) still opens
         // it — proving the restored identity's public half is identical
         // to the original's, not merely "a valid-looking new identity".
-        let sealedByRestoredAlice = try Envelope.seal(
+        let sealedByRestoredAlice = try Envelope.sealBootstrap(
             plaintext: Data("hi bob, from the restored identity".utf8),
             from: restoredAlice, to: bob.publicIdentity, pairId: pairId
         )
-        let openedByBob = try Envelope.open(
+        let openedByBob = try Envelope.openBootstrap(
             sealedByRestoredAlice, with: bob.agreement,
             senderAgreementKey: originalAlice.publicIdentity.agreement, pairId: pairId
         )
@@ -3578,10 +3597,12 @@ struct PairIdentityPersistenceTests {
 
     @Test("init(persistedRepresentation:) throws for a wrong-length signing key")
     func wrongLengthSigningKeyThrows() throws {
-        let valid = PairIdentity().persistedRepresentation
+        let valid = try PairIdentity().persistedRepresentation
         let malformed = PairIdentity.PersistedRepresentation(
             signingRawRepresentation: Data(repeating: 0x01, count: 31),
-            agreementRawRepresentation: valid.agreementRawRepresentation
+            agreementRawRepresentation: valid.agreementRawRepresentation,
+            pqSigningSeedRepresentation: valid.pqSigningSeedRepresentation,
+            kemSeedRepresentation: valid.kemSeedRepresentation
         )
         #expect(throws: (any Error).self) {
             _ = try PairIdentity(persistedRepresentation: malformed)
@@ -3590,10 +3611,12 @@ struct PairIdentityPersistenceTests {
 
     @Test("init(persistedRepresentation:) throws for a wrong-length agreement key")
     func wrongLengthAgreementKeyThrows() throws {
-        let valid = PairIdentity().persistedRepresentation
+        let valid = try PairIdentity().persistedRepresentation
         let malformed = PairIdentity.PersistedRepresentation(
             signingRawRepresentation: valid.signingRawRepresentation,
-            agreementRawRepresentation: Data(repeating: 0x02, count: 33)
+            agreementRawRepresentation: Data(repeating: 0x02, count: 33),
+            pqSigningSeedRepresentation: valid.pqSigningSeedRepresentation,
+            kemSeedRepresentation: valid.kemSeedRepresentation
         )
         #expect(throws: (any Error).self) {
             _ = try PairIdentity(persistedRepresentation: malformed)

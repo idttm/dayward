@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/connect_request.schema.json",
   "title": "ConnectRequest",
-  "description": "The FIRST message in the connect handshake: A announces itself to B. Mirrors ConnectRequest in Sources/DaywardKit/Identity/Envelope.swift. No cold outreach: a ConnectRequest is the only message type allowed to open a brand-new relationship. Every field here is unauthenticated peer input, validated accordingly, before a human ever sees it. session_id is REQUIRED (TRANSCRIPT BINDING) and this message signs under the distinct JWSPurpose.connectRequest (never .connectAccept) -- see ConnectProofOfPossession.swift's file doc.",
+  "description": "The FIRST message in the connect handshake: A announces itself to B. Mirrors ConnectRequest in Sources/DaywardKit/Identity/Envelope.swift. No cold outreach: a ConnectRequest is the only message type allowed to open a brand-new relationship. Every field here is unauthenticated peer input, validated accordingly, before a human ever sees it. session_id is REQUIRED (TRANSCRIPT BINDING) and this message signs under the distinct JWSPurpose.connectRequest (never .connectAccept) -- see ConnectProofOfPossession.swift's file doc. 0.7 (wire 0.2): also advertises the sender's ML-DSA-65 public key and its X-Wing KEM public key; the example abbreviates both.",
   "type": "object",
-  "required": ["display_name", "signing_did", "agreement_public_key", "sent_at", "session_id"],
+  "required": ["display_name", "signing_did", "agreement_public_key", "sent_at", "session_id", "pq_signing_public_key", "kem_public_key"],
   "properties": {
     "display_name": {
       "type": "string",
@@ -32,6 +32,20 @@
       "minLength": 1,
       "maxLength": 256,
       "description": "TRANSCRIPT BINDING: the caller-minted handshake session id, INSIDE the signed payload (the unsigned URL path also carries it). Non-empty, no ASCII control characters and no scalar with Unicode Bidi_Control=Yes (the twelve enumerated in Spec/SECURITY.md 15.4; U+2028/U+2029 and the rest of Cf are deliberately ACCEPTED, see that section), at most 256 Unicode scalars; no UUID-shape requirement at this layer."
+    },
+    "pq_signing_public_key": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 2604,
+      "maxLength": 2604,
+      "description": "Standard base64 of the sender's raw 1952-byte ML-DSA-65 (FIPS 204) public key. Advertised here, inside the composite-signed payload, so the ML-DSA half of the composite proof of possession binds it to signing_did; the peer PINS it for the life of the pair and every later composite signature from this DID is verified against it (PROTOCOL.md 3.6, 5.1). Any length other than 1952 is rejected (ConnectError.invalidPQSigningKey)."
+    },
+    "kem_public_key": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 1624,
+      "maxLength": 1624,
+      "description": "Standard base64 of the initiator's raw 1216-byte X-Wing (X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem) public key. The responder encapsulates to it and returns the 1120-byte ciphertext in ConnectAccept.kem_ciphertext; both sides then derive the 32-byte PairSecret (PROTOCOL.md 8.9). Carried here, in leg 1 (the /connect link, which grows by about 4.5 KB of base64 but stays well under the 24 576-byte decoded-payload cap, TRANSPORT.md 14.4); the one-scan QR never carries it. Any length other than 1216 is rejected (ConnectError.invalidKEMPublicKey)."
     }
   },
   "additionalProperties": true,
@@ -41,7 +55,9 @@
       "signing_did": "did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp",
       "agreement_public_key": "MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjI=",
       "sent_at": "2026-08-02T12:34:56Z",
-      "session_id": "6c1f7e2a-8b3d-4e5f-9a1b-2c3d4e5f6a7b"
+      "session_id": "6c1f7e2a-8b3d-4e5f-9a1b-2c3d4e5f6a7b",
+      "pq_signing_public_key": "<2604 base64 characters: 1952 bytes>",
+      "kem_public_key": "<1624 base64 characters: 1216 bytes>"
     }
   ]
 }

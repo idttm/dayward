@@ -3,11 +3,11 @@
   "regenerate": "python3 tools/interop/pin_vectors.py",
   "sets": {
     "did_key": 25,
-    "envelope": 12,
-    "jws": 17,
-    "key_confirmation": 15,
+    "envelope": 16,
+    "jws": 23,
+    "key_confirmation": 14,
     "links": 18,
-    "mailbox_address": 12,
+    "mailbox_address": 8,
     "one_scan": 26,
     "one_scan_receipt": 7,
     "pair_id": 7,
@@ -15,5 +15,5 @@
     "timestamps": 58,
     "wire_encoding": 57
   },
-  "vectors_sha256": "4e94a2f541e9df8b58737188c4a236381ef43ee1ef26e9bd7de125ca5305042d"
+  "vectors_sha256": "1c79c209b545c1a42c8463ca2439fa4fed18d1e0f8c79897eca41a52f2dedbe3"
 }

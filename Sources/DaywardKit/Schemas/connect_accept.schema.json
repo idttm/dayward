@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/idttm/dayward/main/Sources/DaywardKit/Schemas/connect_accept.schema.json",
   "title": "ConnectAccept",
-  "description": "The SECOND message in the connect handshake: B's accept of A's ConnectRequest, echoing B's own identity back. Mirrors ConnectAccept in Sources/DaywardKit/Identity/Envelope.swift. Wire shape/validation is ConnectRequest's PLUS request_hash and key_confirmation (a distinct type in Swift, not a type alias, since the two handshake steps are free to diverge later, and sign under DISTINCT JWS purposes); this message existing is not itself the end of the double gate -- a human ack on A's side is.",
+  "description": "The SECOND message in the connect handshake: B's accept of A's ConnectRequest, echoing B's own identity back. Mirrors ConnectAccept in Sources/DaywardKit/Identity/Envelope.swift. Wire shape/validation is ConnectRequest's PLUS request_hash and key_confirmation (a distinct type in Swift, not a type alias, since the two handshake steps are free to diverge later, and sign under DISTINCT JWS purposes); this message existing is not itself the end of the double gate -- a human ack on A's side is. 0.7 (wire 0.2): also carries the responder's ML-DSA-65 public key and the X-Wing ciphertext; the example abbreviates both.",
   "type": "object",
-  "required": ["display_name", "signing_did", "agreement_public_key", "sent_at", "session_id", "request_hash", "key_confirmation"],
+  "required": ["display_name", "signing_did", "agreement_public_key", "sent_at", "session_id", "request_hash", "key_confirmation", "pq_signing_public_key", "kem_ciphertext"],
   "properties": {
     "display_name": {
       "type": "string",
@@ -42,7 +42,21 @@
       "type": "string",
       "contentEncoding": "base64",
       "pattern": "^[A-Za-z0-9+/]{43}=$",
-      "description": "rdv-kc-v1: standard base64 of the responder's 32-byte HMAC-SHA256 key-confirmation tag, proving it holds the X25519 private half of the agreement_public_key it advertises. Keyed by HKDF-SHA256(X25519(b_priv, a_pub), salt 'rendezvous-connect-confirm-v1', info LP(['rdv-kc-v1', session_id])), computed over the length-prefixed transcript LP(['rdv-kc-accept-v1', session_id, request_hash, initiatorDID, initiatorAgreementPublicKey, responderDID, responderAgreementPublicKey]) -- transcript slots keyed by ROLE, never by sender/receiver. REQUIRED, never optional: an optional field with a fallback is a downgrade oracle, so a payload without this key is rejected at decode, before any signature check. See Identity/ConnectKeyConfirmation.swift."
+      "description": "dayward/kc/v2: standard base64 of the responder's 32-byte HMAC-SHA256 key-confirmation tag over the rdv-kc-accept-v1 transcript, keyed by K_conf = HKDF-SHA256(IKM: PairSecret, salt: \"dayward-v2\", info: LP([\"dayward/kc/v2\", session_id])). PairSecret is the hybrid X25519 + X-Wing secret of PROTOCOL.md 8.9, so a valid tag proves the responder holds BOTH the X25519 private half of agreement_public_key and the X-Wing shared secret for kem_ciphertext."
+    },
+    "pq_signing_public_key": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 2604,
+      "maxLength": 2604,
+      "description": "Standard base64 of the sender's raw 1952-byte ML-DSA-65 (FIPS 204) public key. Advertised here, inside the composite-signed payload, so the ML-DSA half of the composite proof of possession binds it to signing_did; the peer PINS it for the life of the pair and every later composite signature from this DID is verified against it (PROTOCOL.md 3.6, 5.1). Any length other than 1952 is rejected (ConnectError.invalidPQSigningKey)."
+    },
+    "kem_ciphertext": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 1496,
+      "maxLength": 1496,
+      "description": "Standard base64 of the 1120-byte X-Wing ciphertext the responder encapsulated to ConnectRequest.kem_public_key. Inside the composite-signed payload, and bound into the PairSecret transcript, so a swapped or garbled ciphertext yields a different PairSecret and the key_confirmation tag (keyed from it) fails. Any length other than 1120 is rejected (ConnectError.invalidKEMCiphertext)."
     }
   },
   "additionalProperties": true,
@@ -54,7 +68,9 @@
       "sent_at": "2026-08-02T12:34:56Z",
       "session_id": "6c1f7e2a-8b3d-4e5f-9a1b-2c3d4e5f6a7b",
       "request_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "key_confirmation": "lNX3CtiYkYCMHhijhtUpkjYMqyONuKHjHi/ZiDVDgJ8="
+      "key_confirmation": "lNX3CtiYkYCMHhijhtUpkjYMqyONuKHjHi/ZiDVDgJ8=",
+      "pq_signing_public_key": "<2604 base64 characters: 1952 bytes>",
+      "kem_ciphertext": "<1496 base64 characters: 1120 bytes>"
     }
   ]
 }

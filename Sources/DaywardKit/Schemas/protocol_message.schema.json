@@ -112,7 +112,7 @@
   "examples": [
     {
       "header": {
-        "protocol_version": "0.1",
+        "protocol_version": "0.2",
         "context_id": "ctx-2026-08-02-001",
         "message_id": "msg-0001",
         "sent_at": "2026-08-02T12:34:56Z"

@@ -466,7 +466,7 @@ struct ThreadMessageReasonStringTests {
 struct ThreadMessageRoutingTests {
     private static func header(messageId: String, causationId: String? = nil) -> DaywardMessageHeader {
         DaywardMessageHeader(
-            protocolVersion: "0.1",
+            protocolVersion: DaywardProtocolMessage.protocolVersion,
             contextId: "ctx-thread-1",
             messageId: messageId,
             causationId: causationId,
@@ -487,7 +487,7 @@ struct ThreadMessageRoutingTests {
         let golden = "{\"body\":{\"expires_at\":\"\(fixedExpiryWire)\",\"text\":\"Still on for 7?\"}," +
             "\"body_type\":\"ask\"," +
             "\"header\":{\"context_id\":\"ctx-thread-1\",\"message_id\":\"msg-ask-1\"," +
-            "\"protocol_version\":\"0.1\",\"sent_at\":\"\(fixedExpiryWire)\"}," +
+            "\"protocol_version\":\"0.2\",\"sent_at\":\"\(fixedExpiryWire)\"}," +
             "\"intent\":\"thread.message.v1\"}"
         #expect(encoded == golden)
     }
@@ -508,7 +508,7 @@ struct ThreadMessageRoutingTests {
         let golden = "{\"body\":{\"text\":\"Yes, bringing it.\"}," +
             "\"body_type\":\"tell\"," +
             "\"header\":{\"causation_id\":\"msg-ask-1\",\"context_id\":\"ctx-thread-1\"," +
-            "\"message_id\":\"msg-tell-1\",\"protocol_version\":\"0.1\"," +
+            "\"message_id\":\"msg-tell-1\",\"protocol_version\":\"0.2\"," +
             "\"sent_at\":\"\(fixedExpiryWire)\"}," +
             "\"intent\":\"thread.message.v1\"}"
         #expect(encoded == golden)
@@ -594,7 +594,7 @@ struct ThreadMessageRoutingTests {
             """
             {"body":{"text":"   "},"body_type":"ask",\
             "header":{"context_id":"ctx-thread-1","message_id":"msg-ask-1",\
-            "protocol_version":"0.1","sent_at":"\(fixedExpiryWire)"},\
+            "protocol_version":"0.2","sent_at":"\(fixedExpiryWire)"},\
             "intent":"thread.message.v1"}
             """.utf8
         )
@@ -610,7 +610,7 @@ struct ThreadMessageRoutingTests {
             """
             {"body":{"text":"\(overAskCapButUnderTellCap)"},"body_type":"tell",\
             "header":{"context_id":"ctx-thread-1","message_id":"msg-tell-1",\
-            "protocol_version":"0.1","sent_at":"\(fixedExpiryWire)"},\
+            "protocol_version":"0.2","sent_at":"\(fixedExpiryWire)"},\
             "intent":"thread.message.v1"}
             """.utf8
         )
@@ -623,7 +623,7 @@ struct ThreadMessageRoutingTests {
             """
             {"body":{"text":"\(overTellCap)"},"body_type":"tell",\
             "header":{"context_id":"ctx-thread-1","message_id":"msg-tell-1",\
-            "protocol_version":"0.1","sent_at":"\(fixedExpiryWire)"},\
+            "protocol_version":"0.2","sent_at":"\(fixedExpiryWire)"},\
             "intent":"thread.message.v1"}
             """.utf8
         )
@@ -642,7 +642,7 @@ struct ThreadMessageRoutingTests {
             """
             {"body":{"text":"first","text":"second"},"body_type":"ask",\
             "header":{"context_id":"ctx-thread-1","message_id":"msg-ask-1",\
-            "protocol_version":"0.1","sent_at":"\(fixedExpiryWire)"},\
+            "protocol_version":"0.2","sent_at":"\(fixedExpiryWire)"},\
             "intent":"thread.message.v1"}
             """.utf8
         )
@@ -661,7 +661,7 @@ struct ThreadMessageRoutingTests {
             """
             {"body":{"text":"Still on for 7?"},"body_type":"ask",\
             "header":{"context_id":"ctx-thread-1","message_id":"msg-ask-1",\
-            "protocol_version":"0.1","sent_at":"\(fixedExpiryWire)"},\
+            "protocol_version":"0.2","sent_at":"\(fixedExpiryWire)"},\
             "intent":"thread.message.v99"}
             """.utf8
         )

@@ -228,13 +228,13 @@ struct DuplicateKeyWireBoundaryTests {
             "signing_did":"\(alice.did)","session_id":"session-B"}
             """.utf8
         )
-        let compact = try JWS.sign(payload: payload, with: alice.signing, purpose: .connectRequest)
+        let compact = try JWS.sign(payload: payload, with: alice.signer, purpose: .connectRequest)
         let signed = SignedConnectRequest(jws: compact)
 
         // THE CRYPTOGRAPHY IS FINE. This is the whole point of the
         // point: the signature verifies, over these exact bytes, under
         // the correct purpose and the correct key.
-        let verified = try JWS.verify(compact, with: alice.signing.publicKey, purpose: .connectRequest)
+        let verified = try JWS.verify(compact, with: alice.publicIdentity.verifier, purpose: .connectRequest)
         #expect(verified == payload)
 
         // And the message is still refused, because it does not have one
@@ -252,7 +252,7 @@ struct DuplicateKeyWireBoundaryTests {
     func duplicateIsNotReportedAsMalformedPayload() throws {
         let alice = try aliceIdentity()
         let payload = Data(#"{"display_name":"Alice","display_name":"Mallory"}"#.utf8)
-        let compact = try JWS.sign(payload: payload, with: alice.signing, purpose: .connectRequest)
+        let compact = try JWS.sign(payload: payload, with: alice.signer, purpose: .connectRequest)
         let error = #expect(throws: DaywardWireDecodingError.self) {
             _ = try SignedConnectRequest(jws: compact).verifyAndExtract()
         }
@@ -274,9 +274,9 @@ struct DuplicateKeyWireBoundaryTests {
             "sender_did":"\(alice.did)","sender_did":"\(bob.did)"}
             """.utf8
         )
-        let compact = try JWS.sign(payload: payload, with: alice.signing, purpose: .envelope)
+        let compact = try JWS.sign(payload: payload, with: alice.signer, purpose: .envelope)
         #expect(throws: DaywardWireDecodingError.duplicateKey("sender_did")) {
-            _ = try SignedEnvelope(jws: compact).verifyAndExtract(with: alice.signing.publicKey)
+            _ = try SignedEnvelope(jws: compact).verifyAndExtract(with: alice.publicIdentity.verifier)
         }
     }
 
@@ -310,9 +310,10 @@ struct DuplicateKeyWireBoundaryTests {
         let request = try ConnectRequest(
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation),
-            sentAt: fixedSentAt(), sessionId: "session-alice-1"
+            sentAt: fixedSentAt(), sessionId: "session-alice-1",
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
         )
-        let signed = try SignedConnectRequest.sign(request, with: alice.signing)
+        let signed = try SignedConnectRequest.sign(request, with: alice.signer)
         #expect(try signed.verifyAndExtract() == request)
     }
 
@@ -338,17 +339,16 @@ struct DuplicateKeyWireBoundaryTests {
         // `duplicateIsNotReportedAsMalformedPayload` above relies on for
         // its own incomplete payload.
         let plaintext = Data(#"{"type":"outcome","type":"finalize"}"#.utf8)
+        let secret = try PairFixture.pairSecret(initiator: alice, responder: bob)
         let sealed = try Envelope.seal(
-            plaintext: plaintext, from: alice, to: bob.publicIdentity, pairId: pairId
+            plaintext: plaintext, from: alice, to: bob.publicIdentity, pairSecret: secret, pairId: pairId
         )
 
         // THE CRYPTOGRAPHY IS FINE — the AEAD tag verifies over these
         // exact bytes; only the decoded MEANING is in dispute, exactly
         // like the JWS-payload cases above.
         #expect(throws: DaywardWireDecodingError.duplicateKey("type")) {
-            _ = try Envelope.openMessage(
-                sealed, with: bob.agreement, senderAgreementKey: alice.agreement.publicKey, pairId: pairId
-            )
+            _ = try Envelope.openMessage(sealed, pairSecret: secret, pairId: pairId)
         }
     }
 
@@ -361,14 +361,16 @@ struct DuplicateKeyWireBoundaryTests {
     func mandateWithDuplicateKeyIsRefused() throws {
         let alice = try aliceIdentity()
         let payload = Data(#"{"id":"mandate-1","id":"mandate-2"}"#.utf8)
-        let compact = try JWS.sign(payload: payload, with: alice.signing, purpose: .mandate)
+        let compact = try JWS.sign(payload: payload, with: alice.signer, purpose: .mandate)
 
         // THE CRYPTOGRAPHY IS FINE, same as every other case here.
-        let verified = try JWS.verify(compact, with: alice.signing.publicKey, purpose: .mandate)
+        let verified = try JWS.verify(compact, with: alice.publicIdentity.verifier, purpose: .mandate)
         #expect(verified == payload)
 
         #expect(throws: DaywardWireDecodingError.duplicateKey("id")) {
-            _ = try MandateSigner.verify(compact, expectedIssuerDID: alice.did)
+            _ = try MandateSigner.verify(
+                compact, expectedIssuerDID: alice.did, issuerPQSigningPublicKey: alice.pqSigningPublicKey
+            )
         }
     }
 }

@@ -431,7 +431,8 @@ struct OneScanMessageShapeTests {
             qrPayloadHash: String(repeating: "a", count: 64),
             responderDID: bob.did,
             responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-            keyConfirmation: validKeyConfirmation()
+            keyConfirmation: validKeyConfirmation(),
+            responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
         )
         let bytes = try DaywardWireCoding.encoder().encode(deposit)
         let decoded = try DaywardWireCoding.decoder().decode(OneScanDeposit.self, from: bytes)
@@ -451,7 +452,8 @@ struct OneScanMessageShapeTests {
                 qrPayloadHash: String(repeating: "a", count: 64),
                 responderDID: bob.did,
                 responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-                keyConfirmation: validKeyConfirmation()
+                keyConfirmation: validKeyConfirmation(),
+                responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
             )
         }
     }
@@ -466,7 +468,8 @@ struct OneScanMessageShapeTests {
                 qrPayloadHash: "not-a-hash",
                 responderDID: bob.did,
                 responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-                keyConfirmation: validKeyConfirmation()
+                keyConfirmation: validKeyConfirmation(),
+                responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
             )
         }
     }
@@ -481,7 +484,8 @@ struct OneScanMessageShapeTests {
                 qrPayloadHash: String(repeating: "a", count: 64),
                 responderDID: bob.did,
                 responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-                keyConfirmation: Data(repeating: 0, count: 31)
+                keyConfirmation: Data(repeating: 0, count: 31),
+                responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
             )
         }
     }
@@ -504,7 +508,8 @@ struct OneScanMessageShapeTests {
         let confirm = try OneScanConfirm(
             sessionId: "8f14e45f-ceea-467e-b0e0-000000000001",
             depositHash: String(repeating: "b", count: 64),
-            keyConfirmation: validKeyConfirmation()
+            keyConfirmation: validKeyConfirmation(),
+            kemCiphertext: PQFixture.kemCiphertext
         )
         let bytes = try DaywardWireCoding.encoder().encode(confirm)
         let decoded = try DaywardWireCoding.decoder().decode(OneScanConfirm.self, from: bytes)
@@ -514,7 +519,7 @@ struct OneScanMessageShapeTests {
     @Test("OneScanConfirm rejects a wrong-length depositHash")
     func confirmRejectsWrongLengthHash() {
         #expect(throws: ConnectError.invalidDepositHash) {
-            _ = try OneScanConfirm(sessionId: "s", depositHash: "short", keyConfirmation: validKeyConfirmation())
+            _ = try OneScanConfirm(sessionId: "s", depositHash: "short", keyConfirmation: validKeyConfirmation(), kemCiphertext: PQFixture.kemCiphertext)
         }
     }
 }
@@ -579,10 +584,15 @@ struct OneScanKeyConfirmationTests {
             initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
             responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
         )
-        let stillVerifies = try ConnectKeyConfirmation.verify(
-            checkCodeTag, for: acceptTranscript, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
-        )
+        // 0.7: `.accept` is PairSecret-keyed — the X25519 path refuses it,
+        // and the bootstrap tag does not verify under a pair secret either.
+        #expect(throws: ConnectKeyConfirmationError.legRequiresPairSecret) {
+            _ = try ConnectKeyConfirmation.verify(
+                checkCodeTag, for: acceptTranscript, myAgreementPrivateKey: alice.agreement,
+                peerAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
+            )
+        }
+        let stillVerifies = try ConnectKeyConfirmation.verify(checkCodeTag, for: acceptTranscript, pairSecret: PairFixture.fixed)
         #expect(!stillVerifies)
     }
 
@@ -634,10 +644,17 @@ struct OneScanKeyConfirmationTests {
             initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
             responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
         )
-        let stillVerifies = try ConnectKeyConfirmation.verify(
-            depositTag, for: claimTranscript, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
-        )
+        // 0.7: the claim leg is keyed from the PairSecret, so the X25519
+        // key path refuses it outright, and under the pair's real secret the
+        // reflected deposit tag still does not verify.
+        #expect(throws: ConnectKeyConfirmationError.legRequiresPairSecret) {
+            _ = try ConnectKeyConfirmation.verify(
+                depositTag, for: claimTranscript, myAgreementPrivateKey: alice.agreement,
+                peerAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
+            )
+        }
+        let pairSecret = try PairFixture.pairSecret(initiator: alice, responder: bob)
+        let stillVerifies = try ConnectKeyConfirmation.verify(depositTag, for: claimTranscript, pairSecret: pairSecret)
         #expect(!stillVerifies)
     }
 
@@ -652,10 +669,7 @@ struct OneScanKeyConfirmationTests {
             initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
             responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
         )
-        let acceptTag = try ConnectKeyConfirmation.tag(
-            for: acceptTranscript, myAgreementPrivateKey: bob.agreement,
-            peerAgreementPublicKey: alice.agreement.publicKey.rawRepresentation
-        )
+        let acceptTag = try ConnectKeyConfirmation.tag(for: acceptTranscript, pairSecret: PairFixture.fixed)
 
         let qrHash = String(repeating: "2", count: 64)
         let depositTranscript = try ConnectConfirmationTranscript(
@@ -668,6 +682,9 @@ struct OneScanKeyConfirmationTests {
             peerAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
         )
         #expect(!stillVerifies)
+        #expect(throws: ConnectKeyConfirmationError.legRequiresAgreementKeys) {
+            _ = try ConnectKeyConfirmation.verify(acceptTag, for: depositTranscript, pairSecret: PairFixture.fixed)
+        }
     }
 
     @Test("substituting the peer's agreement key (unknown key share) makes verification fail")
@@ -853,31 +870,34 @@ struct OneScanEndToEndTests {
         let deposit = try OneScanDeposit(
             responderDisplayName: "Bob's iPad", sessionId: sessionId, qrPayloadHash: qrHash,
             responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-            keyConfirmation: depositTag
+            keyConfirmation: depositTag,
+            responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
         )
-        let alicePublicIdentity = PairPublicIdentity(
-            signing: try Curve25519.Signing.PublicKey(rawRepresentation: hexOrDIDDecode(scanned.invite.initiatorDID)),
-            agreement: try Curve25519.KeyAgreement.PublicKey(rawRepresentation: scanned.invite.initiatorAgreementPublicKey)
-        )
+        // B knows only A's DID and X25519 key (the QR carries no PQ key, so
+        // the QR does not grow): the deposit is sealed to exactly those.
         let depositMessage = try OneScanFirstContactMessage.seal(
             plaintext: try DaywardWireCoding.encoder().encode(deposit),
-            from: bob, to: alicePublicIdentity, pairId: mid
+            from: bob, toDID: scanned.invite.initiatorDID,
+            recipientAgreementKey: try Curve25519.KeyAgreement.PublicKey(rawRepresentation: scanned.invite.initiatorAgreementPublicKey),
+            pairId: mid
         )
         let depositWireBytes = try DaywardWireCoding.encoder().encode(depositMessage)
 
         // --- A "polls" (receives depositWireBytes over the mailbox), opens, and verifies the deposit ---
         let receivedDepositMessage = try DaywardWireCoding.decoder().decode(OneScanFirstContactMessage.self, from: depositWireBytes)
-        let (openedDepositPlaintext, depositSenderDID, depositSenderAgreementKey) = try receivedDepositMessage.open(
+        let (openedDepositPlaintext, depositSenderDID, depositSenderAgreementKey, depositSenderPQKey) = try receivedDepositMessage.open(
             with: alice.agreement, pairId: mid, expectedRecipientDID: alice.did
         )
         #expect(depositSenderDID == bob.did)
         #expect(depositSenderAgreementKey == bob.agreement.publicKey.rawRepresentation)
+        #expect(depositSenderPQKey == bob.pqSigningPublicKey)
         let openedDeposit = try DaywardWireCoding.decoder().decode(OneScanDeposit.self, from: openedDepositPlaintext)
         #expect(openedDeposit == deposit)
         #expect(openedDeposit.qrPayloadHash == qrHash, "A's stored qrPayloadHash must match what B echoed")
-        // The outer plaintext bootstrapping key and the inner signed key must
+        // The outer plaintext bootstrapping keys and the inner signed keys must
         // agree.
         #expect(depositSenderAgreementKey == openedDeposit.responderAgreementPublicKey)
+        #expect(depositSenderPQKey == openedDeposit.responderPQSigningPublicKey)
 
         let aliceSideDepositTranscript = try ConnectConfirmationTranscript(
             leg: .oneScanDeposit, sessionId: sessionId, bindingHash: openedDeposit.qrPayloadHash,
@@ -890,36 +910,53 @@ struct OneScanEndToEndTests {
         )
         #expect(depositTagVerifies)
 
-        // --- A confirms locally (human tap already happened), builds+seals+signs the confirm ---
-        // The confirm direction needs NO first-contact wrapper: B has
-        // known A's full public identity since the QR scan.
-        let depositHash = OneScanHashing.sha256Hex(depositWireBytes)
+        // --- A confirms locally (human tap already happened): encapsulates to
+        // B's X-Wing key, derives the PairSecret, keys the claim tag from it ---
+        let aliceParties = try PairSecretParties(
+            initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
+            initiatorPQSigningPublicKey: alice.pqSigningPublicKey,
+            responderDID: openedDeposit.responderDID, responderAgreementPublicKey: openedDeposit.responderAgreementPublicKey,
+            responderPQSigningPublicKey: openedDeposit.responderPQSigningPublicKey,
+            kemPublicKey: openedDeposit.responderKEMPublicKey
+        )
+        let (alicePairSecret, kemCiphertext) = try PairSecret.encapsulate(for: aliceParties, myAgreementKey: alice.agreement)
+        #expect(kemCiphertext.count == PostQuantumSizes.kemCiphertext)
+        let depositHash = receivedDepositMessage.depositBindingHash()
         let claimTranscript = try ConnectConfirmationTranscript(
             leg: .oneScanClaim, sessionId: sessionId, bindingHash: depositHash,
             initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
             responderDID: openedDeposit.responderDID, responderAgreementPublicKey: openedDeposit.responderAgreementPublicKey
         )
-        let claimTag = try ConnectKeyConfirmation.tag(
-            for: claimTranscript, myAgreementPrivateKey: alice.agreement,
-            peerAgreementPublicKey: openedDeposit.responderAgreementPublicKey
-        )
-        let confirm = try OneScanConfirm(sessionId: sessionId, depositHash: depositHash, keyConfirmation: claimTag)
-        let bobPublicIdentity = PairPublicIdentity(signing: bob.signing.publicKey, agreement: bob.agreement.publicKey)
-        let sealedConfirm = try Envelope.seal(
+        let claimTag = try ConnectKeyConfirmation.tag(for: claimTranscript, pairSecret: alicePairSecret)
+        let confirm = try OneScanConfirm(sessionId: sessionId, depositHash: depositHash, keyConfirmation: claimTag, kemCiphertext: kemCiphertext)
+        // The confirm rides the same first-contact wrapper: B learns A's
+        // ML-DSA-65 key from it (the QR never carried one).
+        let confirmMessage = try OneScanFirstContactMessage.seal(
             plaintext: try DaywardWireCoding.encoder().encode(confirm),
-            from: alice, to: bobPublicIdentity, pairId: mid
+            from: alice, to: bob.publicIdentity, pairId: mid
         )
-        let signedConfirm = try SignedEnvelope.sign(sealedConfirm, with: alice.signing)
+        let confirmWireBytes = try DaywardWireCoding.encoder().encode(confirmMessage)
 
-        // --- B "polls", opens, and verifies the confirm ---
-        let openedConfirmPlaintext = try Envelope.open(
-            try signedConfirm.verifyAndExtract(with: alice.signing.publicKey),
-            with: bob.agreement, senderAgreementKey: alice.agreement.publicKey,
-            pairId: mid, expectedRecipientDID: bob.did
+        // --- B "polls", opens, verifies the confirm, decapsulates ---
+        let receivedConfirm = try DaywardWireCoding.decoder().decode(OneScanFirstContactMessage.self, from: confirmWireBytes)
+        let openedConfirmResult = try receivedConfirm.open(
+            with: bob.agreement, pairId: mid, expectedRecipientDID: bob.did,
+            crossCheckAgreementKey: scanned.invite.initiatorAgreementPublicKey
         )
-        let openedConfirm = try DaywardWireCoding.decoder().decode(OneScanConfirm.self, from: openedConfirmPlaintext)
+        #expect(openedConfirmResult.senderDID == scanned.invite.initiatorDID)
+        let openedConfirm = try DaywardWireCoding.decoder().decode(OneScanConfirm.self, from: openedConfirmResult.plaintext)
         #expect(openedConfirm == confirm)
-        #expect(openedConfirm.depositHash == depositHash)
+        #expect(openedConfirm.depositHash == depositMessage.depositBindingHash())
+
+        let bobParties = try PairSecretParties(
+            initiatorDID: scanned.invite.initiatorDID,
+            initiatorAgreementPublicKey: scanned.invite.initiatorAgreementPublicKey,
+            initiatorPQSigningPublicKey: openedConfirmResult.senderPQSigningPublicKey,
+            responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
+            responderPQSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: bob.kemPublicKey
+        )
+        let bobPairSecret = try PairSecret.decapsulate(openedConfirm.kemCiphertext, for: bobParties, myIdentity: bob)
+        #expect(bobPairSecret == alicePairSecret, "both sides hold the same hybrid pair secret")
 
         let bobSideClaimTranscript = try ConnectConfirmationTranscript(
             leg: .oneScanClaim, sessionId: sessionId, bindingHash: openedConfirm.depositHash,
@@ -927,10 +964,14 @@ struct OneScanEndToEndTests {
             responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
         )
         let confirmTagVerifies = try ConnectKeyConfirmation.verify(
-            openedConfirm.keyConfirmation, for: bobSideClaimTranscript,
-            myAgreementPrivateKey: bob.agreement, peerAgreementPublicKey: alice.agreement.publicKey.rawRepresentation
+            openedConfirm.keyConfirmation, for: bobSideClaimTranscript, pairSecret: bobPairSecret
         )
         #expect(confirmTagVerifies, "both sides now hold a mutually key-confirmed pair — this is the whole point")
+
+        let pairId = PairID.derive(alice.did, bob.did)
+        let aliceMailbox = try MailboxAddress.derive(pairSecret: alicePairSecret, pairId: pairId)
+        let bobMailbox = try MailboxAddress.derive(pairSecret: bobPairSecret, pairId: pairId)
+        #expect(aliceMailbox == bobMailbox)
 
         // Both sides independently derive the SAME permanent pairId for the ongoing relationship.
         #expect(PairID.derive(alice.did, bob.did) == PairID.derive(bob.did, alice.did))
@@ -959,23 +1000,25 @@ struct OneScanEndToEndTests {
         let deposit = try OneScanDeposit(
             responderDisplayName: "Bob", sessionId: sessionId, qrPayloadHash: qrHash,
             responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-            keyConfirmation: tag
+            keyConfirmation: tag,
+            responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
         )
-        let alicePublicIdentity = PairPublicIdentity(signing: alice.signing.publicKey, agreement: alice.agreement.publicKey)
+        let alicePublicIdentity = alice.publicIdentity
         let depositMessage = try OneScanFirstContactMessage.seal(
             plaintext: try DaywardWireCoding.encoder().encode(deposit), from: bob, to: alicePublicIdentity, pairId: mid
         )
         // Flip one bit of the embedded ciphertext — the ChaCha20-Poly1305
         // tag must fail to authenticate.
-        let sealed = try depositMessage.envelope.verifyAndExtract(with: bob.signing.publicKey)
+        let sealed = try depositMessage.envelope.verifyAndExtract(with: bob.publicIdentity.verifier)
         var tamperedBytes = [UInt8](sealed.sealed)
         tamperedBytes[tamperedBytes.count / 2] ^= 0x01
         let tamperedSealed = try SealedEnvelope(
             sealed: Data(tamperedBytes), senderDID: sealed.senderDID, recipientDID: sealed.recipientDID, pairId: sealed.pairId
         )
-        let tamperedSigned = try SignedEnvelope.sign(tamperedSealed, with: bob.signing)
+        let tamperedSigned = try SignedEnvelope.sign(tamperedSealed, with: bob.signer)
         let tamperedMessage = try OneScanFirstContactMessage(
-            senderAgreementPublicKey: depositMessage.senderAgreementPublicKey, envelope: tamperedSigned
+            senderAgreementPublicKey: depositMessage.senderAgreementPublicKey,
+            senderPQSigningPublicKey: depositMessage.senderPQSigningPublicKey, envelope: tamperedSigned
         )
 
         #expect(throws: (any Error).self) {
@@ -998,9 +1041,10 @@ struct OneScanEndToEndTests {
         let deposit = try OneScanDeposit(
             responderDisplayName: "Bob", sessionId: sessionId, qrPayloadHash: qrHash,
             responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-            keyConfirmation: Data(repeating: 0x5A, count: ConnectKeyConfirmation.tagByteCount)
+            keyConfirmation: Data(repeating: 0x5A, count: ConnectKeyConfirmation.tagByteCount),
+            responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
         )
-        let alicePublicIdentity = PairPublicIdentity(signing: alice.signing.publicKey, agreement: alice.agreement.publicKey)
+        let alicePublicIdentity = alice.publicIdentity
         let honest = try OneScanFirstContactMessage.seal(
             plaintext: try DaywardWireCoding.encoder().encode(deposit), from: bob, to: alicePublicIdentity, pairId: mid
         )
@@ -1008,7 +1052,8 @@ struct OneScanEndToEndTests {
         // (and therefore its senderDID binding) is untouched, but the
         // ECDH derivation A performs uses the wrong key entirely.
         let tampered = try OneScanFirstContactMessage(
-            senderAgreementPublicKey: mallory.agreement.publicKey.rawRepresentation, envelope: honest.envelope
+            senderAgreementPublicKey: mallory.agreement.publicKey.rawRepresentation,
+            senderPQSigningPublicKey: honest.senderPQSigningPublicKey, envelope: honest.envelope
         )
 
         #expect(throws: (any Error).self) {
@@ -1036,9 +1081,10 @@ struct OneScanEndToEndTests {
         let deposit = try OneScanDeposit(
             responderDisplayName: "Bob", sessionId: sessionId, qrPayloadHash: qrHash,
             responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-            keyConfirmation: Data(repeating: 0x5A, count: ConnectKeyConfirmation.tagByteCount)
+            keyConfirmation: Data(repeating: 0x5A, count: ConnectKeyConfirmation.tagByteCount),
+            responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
         )
-        let alicePublicIdentity = PairPublicIdentity(signing: alice.signing.publicKey, agreement: alice.agreement.publicKey)
+        let alicePublicIdentity = alice.publicIdentity
         let honest = try OneScanFirstContactMessage.seal(
             plaintext: try DaywardWireCoding.encoder().encode(deposit), from: bob, to: alicePublicIdentity, pairId: mid
         )
@@ -1077,6 +1123,7 @@ struct OneScanDepositBindingHashTests {
         let jws = "aGVhZGVy.cGF5bG9hZA.c2lnbmF0dXJl"
         let message = try OneScanFirstContactMessage(
             senderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
+            senderPQSigningPublicKey: bob.pqSigningPublicKey,
             envelope: try SignedEnvelope(jws: jws)
         )
         let canonical = try DaywardWireCoding.encoder().encode(message)
@@ -1084,7 +1131,8 @@ struct OneScanDepositBindingHashTests {
         // same content, different bytes.
         let reserialized = Data("""
             { "envelope" : { "jws" : "\(jws)" } ,
-              "sender_agreement_public_key" : "\(bob.agreement.publicKey.rawRepresentation.base64EncodedString())" }
+              "sender_agreement_public_key" : "\(bob.agreement.publicKey.rawRepresentation.base64EncodedString())" ,
+              "sender_pq_signing_public_key" : "\(bob.pqSigningPublicKey.base64EncodedString())" }
             """.utf8)
         #expect(canonical != reserialized, "the fixture must actually differ, or this test proves nothing")
 
@@ -1125,7 +1173,7 @@ struct OneScanDepositBindingHashTests {
         let bob = try bobIdentity()
         let cap = try fixedCapability(byte: 0x4C)
         let mid = OneScanMailbox.derive(capability: cap)
-        let alicePublic = PairPublicIdentity(signing: alice.signing.publicKey, agreement: alice.agreement.publicKey)
+        let alicePublic = alice.publicIdentity
 
         let honest = try OneScanFirstContactMessage.seal(
             plaintext: Data(#"{"hello":"deposit"}"#.utf8), from: bob, to: alicePublic, pairId: mid
@@ -1138,7 +1186,7 @@ struct OneScanDepositBindingHashTests {
         let segments = honest.envelope.jws.split(separator: ".", omittingEmptySubsequences: false)
         #expect(segments.count == 3)
         let signature = String(segments[2])
-        #expect(signature.count == 86, "an Ed25519 signature is 64 bytes — 86 base64url characters")
+        #expect(signature.count == 4498, "a composite ML-DSA-65 + Ed25519 signature is 3373 bytes — 4498 base64url characters")
 
         let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
         let finalCharacter = try #require(signature.last)
@@ -1155,6 +1203,7 @@ struct OneScanDepositBindingHashTests {
             let tamperedJWS = signature.dropLast() + String(candidate)
             let tampered = try OneScanFirstContactMessage(
                 senderAgreementPublicKey: honest.senderAgreementPublicKey,
+                senderPQSigningPublicKey: honest.senderPQSigningPublicKey,
                 envelope: try SignedEnvelope(jws: "\(segments[0]).\(segments[1]).\(tamperedJWS)")
             )
             distinctHashes.insert(tampered.depositBindingHash())
@@ -1235,7 +1284,7 @@ struct OneScanDeclineTests {
         let tag = try declineTag(alice: alice, bob: bob, depositHash: depositHash)
 
         let decline = try OneScanDecline(sessionId: "s1", declinedDepositHash: depositHash, keyConfirmation: tag)
-        let confirm = try OneScanConfirm(sessionId: "s1", depositHash: depositHash, keyConfirmation: tag)
+        let confirm = try OneScanConfirm(sessionId: "s1", depositHash: depositHash, keyConfirmation: tag, kemCiphertext: PQFixture.kemCiphertext)
         let declineJSON = try DaywardWireCoding.encoder().encode(decline)
         let confirmJSON = try DaywardWireCoding.encoder().encode(confirm)
         let decoder = DaywardWireCoding.decoder()
@@ -1262,10 +1311,14 @@ struct OneScanDeclineTests {
             initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
             responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
         )
-        let verified = try ConnectKeyConfirmation.verify(
-            tag, for: claimTranscript, myAgreementPrivateKey: bob.agreement,
-            peerAgreementPublicKey: alice.agreement.publicKey.rawRepresentation
-        )
+        #expect(throws: ConnectKeyConfirmationError.legRequiresPairSecret) {
+            _ = try ConnectKeyConfirmation.verify(
+                tag, for: claimTranscript, myAgreementPrivateKey: bob.agreement,
+                peerAgreementPublicKey: alice.agreement.publicKey.rawRepresentation
+            )
+        }
+        let pairSecret = try PairFixture.pairSecret(initiator: alice, responder: bob)
+        let verified = try ConnectKeyConfirmation.verify(tag, for: claimTranscript, pairSecret: pairSecret)
         #expect(!verified, "a decline replayed as a confirm would turn a refusal into an activation")
     }
 
@@ -1424,7 +1477,7 @@ struct OneScanLockReceiptTests {
         let tag = try receiptTag(alice: alice, bob: bob, depositHash: depositHash)
 
         let receipt = try OneScanLockReceipt(sessionId: "s1", acceptedDepositHash: depositHash, keyConfirmation: tag)
-        let confirm = try OneScanConfirm(sessionId: "s1", depositHash: depositHash, keyConfirmation: tag)
+        let confirm = try OneScanConfirm(sessionId: "s1", depositHash: depositHash, keyConfirmation: tag, kemCiphertext: PQFixture.kemCiphertext)
         let decline = try OneScanDecline(sessionId: "s1", declinedDepositHash: depositHash, keyConfirmation: tag)
         let encoder = DaywardWireCoding.encoder()
         let receiptJSON = try encoder.encode(receipt)
@@ -1469,10 +1522,22 @@ struct OneScanLockReceiptTests {
                 initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
                 responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
             )
-            let verified = try ConnectKeyConfirmation.verify(
-                tag, for: transcript, myAgreementPrivateKey: bob.agreement,
-                peerAgreementPublicKey: alice.agreement.publicKey.rawRepresentation
-            )
+            let verified: Bool
+            if sibling.usesPairSecret {
+                // 0.7: the claim leg is PairSecret-keyed; the X25519 path refuses it outright.
+                #expect(throws: ConnectKeyConfirmationError.legRequiresPairSecret) {
+                    _ = try ConnectKeyConfirmation.verify(
+                        tag, for: transcript, myAgreementPrivateKey: bob.agreement,
+                        peerAgreementPublicKey: alice.agreement.publicKey.rawRepresentation
+                    )
+                }
+                verified = try ConnectKeyConfirmation.verify(tag, for: transcript, pairSecret: PairFixture.fixed)
+            } else {
+                verified = try ConnectKeyConfirmation.verify(
+                    tag, for: transcript, myAgreementPrivateKey: bob.agreement,
+                    peerAgreementPublicKey: alice.agreement.publicKey.rawRepresentation
+                )
+            }
             #expect(!verified, "a lock receipt replayed as \(sibling) would turn 'I have you' into a state change")
         }
     }
