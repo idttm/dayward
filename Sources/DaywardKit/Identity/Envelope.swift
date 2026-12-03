@@ -231,12 +231,12 @@ public enum Envelope {
     /// wrong DID with an unrelated agreement key.
     /// NONCE RANDOMNESS EXEMPTION: `ChaChaPoly.seal` is called without
     /// an explicit nonce, so CryptoKit draws one from its secure RNG —
-    /// one of exactly THREE sanctioned ambient-entropy uses in this
-    /// package (`PairIdentity`'s key generation is another; CryptoKit's
-    /// hedged Ed25519 signing inside `JWS.signRaw`/`JWS.sign` is the
-    /// third — see each's doc). Same reason across all three: reusing an
-    /// AEAD nonce under a fixed key is catastrophic, so a nonce, like a
-    /// key, must not be reproducible.
+    /// one of the sanctioned ambient-entropy uses in this package (the
+    /// full list is in `PairIdentity.init()`'s doc: key generation, this
+    /// nonce, hedged Ed25519 and ML-DSA-65 signing inside `JWS`, and
+    /// X-Wing encapsulation in `PairSecret.encapsulate`). Reusing an AEAD
+    /// nonce under a fixed key is catastrophic, so a nonce, like a key,
+    /// must not be reproducible.
     ///
     /// `senderDID` and `recipientDID` are bound as AEAD associated data.
     /// `SignedEnvelope`'s signature also covers them, but a caller may use
@@ -250,13 +250,31 @@ public enum Envelope {
         to recipient: PairPublicIdentity,
         pairId: String
     ) throws -> SealedEnvelope {
-        let key = try derivedKey(privateKey: identity.agreement, publicKey: recipient.agreement, pairId: pairId)
-        let aad = additionalAuthenticatedData(senderDID: identity.did, recipientDID: recipient.did)
+        try sealBootstrap(
+            plaintext: plaintext, from: identity,
+            toDID: recipient.did, recipientAgreementKey: recipient.agreement, pairId: pairId
+        )
+    }
+
+    /// `sealBootstrap(plaintext:from:to:pairId:)` for a recipient whose
+    /// ML-DSA-65 key is not known yet — the one-scan SCANNER sealing its
+    /// deposit to the shower, whose QR carries only a DID and an X25519
+    /// key (the QR does not grow; the shower's ML-DSA key arrives with
+    /// its confirm). The bootstrap path needs nothing else.
+    public static func sealBootstrap(
+        plaintext: Data,
+        from identity: PairIdentity,
+        toDID recipientDID: String,
+        recipientAgreementKey: Curve25519.KeyAgreement.PublicKey,
+        pairId: String
+    ) throws -> SealedEnvelope {
+        let key = try derivedKey(privateKey: identity.agreement, publicKey: recipientAgreementKey, pairId: pairId)
+        let aad = additionalAuthenticatedData(senderDID: identity.did, recipientDID: recipientDID)
         let box = try ChaChaPoly.seal(plaintext, using: key, authenticating: aad)
         return try SealedEnvelope(
             sealed: box.combined,
             senderDID: identity.did,
-            recipientDID: recipient.did,
+            recipientDID: recipientDID,
             pairId: pairId
         )
     }

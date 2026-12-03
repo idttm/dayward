@@ -1348,7 +1348,23 @@ public struct OneScanFirstContactMessage: Codable, Sendable, Equatable {
     public static func seal(
         plaintext: Data, from identity: PairIdentity, to recipient: PairPublicIdentity, pairId: String
     ) throws -> OneScanFirstContactMessage {
-        let sealed = try Envelope.sealBootstrap(plaintext: plaintext, from: identity, to: recipient, pairId: pairId)
+        try seal(
+            plaintext: plaintext, from: identity,
+            toDID: recipient.did, recipientAgreementKey: recipient.agreement, pairId: pairId
+        )
+    }
+
+    /// `seal(plaintext:from:to:pairId:)` for a recipient known only by DID
+    /// and X25519 key — the scanner's deposit, before it has learned the
+    /// shower's ML-DSA-65 key (the QR does not carry it).
+    public static func seal(
+        plaintext: Data, from identity: PairIdentity,
+        toDID recipientDID: String, recipientAgreementKey: Curve25519.KeyAgreement.PublicKey, pairId: String
+    ) throws -> OneScanFirstContactMessage {
+        let sealed = try Envelope.sealBootstrap(
+            plaintext: plaintext, from: identity,
+            toDID: recipientDID, recipientAgreementKey: recipientAgreementKey, pairId: pairId
+        )
         let signed = try SignedEnvelope.sign(sealed, with: identity.signer)
         return try OneScanFirstContactMessage(
             senderAgreementPublicKey: identity.agreement.publicKey.rawRepresentation,
