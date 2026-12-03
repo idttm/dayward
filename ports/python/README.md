@@ -5,7 +5,7 @@ handshake and one-scan QR pairing, the hybrid post-quantum pair secret, sealed a
 envelopes, link carriage and the relay mailbox client. It implements the message formats and the
 cryptography; storage, user interface and human approval are yours.
 
-> **Status: wire 0.2 (Dayward 0.7).** All 342 cases of the fifteen vector sets in
+> **Status: wire 0.2 (Dayward 0.7).** All 343 cases of the fifteen vector sets in
 > [`Spec/vectors/`](../../Spec/vectors/) pass. Pairing is hybrid: X25519 and X-Wing
 > (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-09) feed the `PairSecret`, and envelopes and
 > PQ carriers carry a composite ML-DSA-65 + Ed25519 signature (`DW-MLDSA65-Ed25519-v1`). Wire 0.1
@@ -206,7 +206,7 @@ python -m pytest
 python -m dayward.conformance --profile full --json
 ```
 
-The full profile runs all 342 cases of the fifteen vector sets in `Spec/vectors` (override with
+The full profile runs all 343 cases of the fifteen vector sets in `Spec/vectors` (override with
 `DAYWARD_VECTORS` or `--vectors`) and checks their counts and digest against
 `Spec/vector_manifest.json`. A missing set or a skipped case fails it. There is also a `core`
 profile that leaves out one-scan and never claims full conformance. See
@@ -229,7 +229,8 @@ storage, consent or user interface.
 
 * A `/connect*` link is parsed in the twelve steps of TRANSPORT.md §14.3: a 0.6 `#p=` fragment is
   `legacy_protocol`, a link over 1 536 UTF-8 bytes is `link_too_long` (builder and parser), and every
-  JWS failure of a link leg, a 0.6 header inside `#j=` included, is `proof_of_possession_failed`.
+  JWS failure of a link leg is `proof_of_possession_failed`, except a 0.6 header inside `#j=`,
+  which is `legacy_protocol`.
 * Senders truncate `display_name` to 256 UTF-8 bytes at an extended grapheme cluster boundary
   (`truncate_display_name`). The segmenter is written from `unicodedata` and is conservative: where a
   Unicode property is missing it joins, so it may cut earlier than a full UAX #29 segmenter, never

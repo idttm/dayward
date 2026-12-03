@@ -198,7 +198,7 @@ unauthenticated/unrelated decline junk does not veto a real pair.
 
 `dayward-conformance` has the same contract as the other ports' gates: the vectors
 directory comes from its argument or `DAYWARD_VECTORS`; it requires the fifteen wire 0.2
-sets (342 cases, including `pair_secret`, `pq_carrier` and `pq_keys`), each non-empty with unique case names, and no unknown set; it compares
+sets (343 cases, including `pair_secret`, `pq_carrier` and `pq_keys`), each non-empty with unique case names, and no unknown set; it compares
 per-set counts and the framed vectors digest with `Spec/vector_manifest.json`
 (`DAYWARD_VECTOR_MANIFEST` overrides the path); it prints one `DAYWARD_RECEIPT` line
 and exits non-zero unless every case ran and passed. It has only the full profile, so

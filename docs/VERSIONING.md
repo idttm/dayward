@@ -15,7 +15,7 @@ version field and nothing negotiates a version ([SECURITY §17](../Spec/SECURITY
 connect leg is refused as `legacy_protocol` because its JWS header is one of the exact 0.6 literals
 (the 0.7 headers say `DW-MLDSA65-Ed25519-v1`, or `EdDSA` under the new `rdv-connect-req-v2+jws` type
 for leg 1). The frozen 0.1
-vectors are kept in `Spec/v0.6/` for the ports, which still implement wire 0.1.
+vectors are kept in `Spec/v0.6/` as an archive; every port implements wire 0.2.
 [`proposals/0001-connect-version.md`](proposals/0001-connect-version.md) is a draft for changing that;
 it is not implemented.
 

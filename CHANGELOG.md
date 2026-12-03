@@ -153,9 +153,22 @@ the post-quantum half holds ([SECURITY §15.7](Spec/SECURITY.md)). Wire protocol
 
 ### Ports
 
-**0.6 wire; 0.7 port pending.** The five ports are unchanged and implement wire 0.1. CI checks them
-against the frozen 0.6 corpus in `Spec/v0.6/` and lets them fail until they are ported
+All five ports speak wire 0.2 and pass all 343 cases; CI runs each port's unit tests and its gate on
+`Spec/vectors` and blocks on every one. `Spec/v0.6/` stays as a frozen archive that no gate runs
 ([ports/README.md](ports/README.md)).
+
+- **TypeScript port 0.7.0:** wire 0.2, 343/343. ML-DSA-65 and X-Wing from `@noble/post-quantum` 0.7.1.
+- **Python port 0.7.0:** wire 0.2, 343/343. ML-DSA-65, ML-KEM-768 and X25519 from `cryptography` 51.0.0.
+- **Go port 0.7.0:** wire 0.2, 343/343. Go 1.27+: `crypto/mldsa`, `crypto/mlkem` and `crypto/ecdh` from
+  the standard library.
+- **Kotlin port 0.7.0:** wire 0.2, 343/343. BouncyCastle `bcprov-jdk18on` 1.85, JDK 17, Kotlin 2.1.21;
+  CI runs `gradle test` on Gradle 9.9.3.
+- **Rust port 0.7.0:** wire 0.2, 343/343. RustCrypto `ml-dsa` 0.1.2 and `x-wing` 0.1.1.
+- **Interop matrix on wire 0.2.** The six runtimes pair directly: every ordered pair, each runtime with
+  itself included (36 role assignments), through one-scan pairing (ML-DSA-65 commitment, X-Wing
+  deposit key and ciphertext, PairSecret-keyed claim tag) and an active pair's PairSecret envelope both
+  ways, with forged tags, swapped keys and flipped signatures refused. The adapters share one set of
+  request field names ([docs/CONFORMANCE.md](docs/CONFORMANCE.md)).
 
 ### Vectors
 

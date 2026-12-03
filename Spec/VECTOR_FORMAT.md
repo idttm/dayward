@@ -20,8 +20,8 @@ repository, and it is kept because rewriting it would rewrite every file.
 
 **Wire 0.2 (Dayward 0.7).** `spec_version` is `"0.2"`. Every refusal reason a pairing vector names is
 defined once, in [PROTOCOL.md §8.11](PROTOCOL.md#811-refusal-reasons-of-the-pairing-flows-normative). The frozen wire-0.1 corpus (Dayward 0.6) is kept
-in `Spec/v0.6/vectors/` with its own `Spec/v0.6/vector_manifest.json`; the ports under `ports/` are
-checked against it until their 0.7 port lands.
+in `Spec/v0.6/vectors/` with its own `Spec/v0.6/vector_manifest.json` as an archive; no gate runs it,
+and every port under `ports/` runs `Spec/vectors/`.
 
 ## Rules that make a vector usable from another language
 

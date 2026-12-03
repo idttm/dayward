@@ -2,9 +2,9 @@
 
 **Status:** normative for protocol version `0.2` (Dayward 0.7: hybrid post-quantum keys, §3.6, §5.1,
 §8.9). Version `0.1` (Dayward 0.6 and earlier) is not compatible and is refused
-([MESSAGES.md §9.6](MESSAGES.md#96-version-enforcement)). **The ports under `ports/` implement the
-0.6 wire (`0.1`); their 0.7 port is pending** and they are checked against the frozen 0.6 vectors in
-`Spec/v0.6/` until then. Written so that an engineer with no Swift and no
+([MESSAGES.md §9.6](MESSAGES.md#96-version-enforcement)). The five ports under `ports/` implement
+version `0.2` and pass the same vectors; the frozen 0.6 vectors in `Spec/v0.6/` are an archive. Written
+so that an engineer with no Swift and no
 access to the reference package can build an interoperable implementation in TypeScript, Python, Go,
 or anything else. Source citations that appear in this specification (a file or a symbol under
 `Sources/DaywardKit/`) are **provenance for maintainers re-checking this document against the code**

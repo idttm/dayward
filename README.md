@@ -78,10 +78,10 @@ model is [PROTOCOL §1.2](Spec/PROTOCOL.md#12-the-threat-model-stated-plainly).
 
 | Language | Path | Package | Requires | Relay HTTP client |
 |---|---|---|---|---|
-| Swift (reference) | [`Sources/DaywardKit`](Sources/DaywardKit) | `DaywardKit` | Swift 6.0+ · iOS 17+, macOS 14+, Linux | No, transport is a protocol |
+| Swift (reference) | [`Sources/DaywardKit`](Sources/DaywardKit) | `DaywardKit` | Swift 6.0+ · iOS 26+, macOS 26+, Linux | No, transport is a protocol |
 | Python | [`ports/python`](ports/python) | `dayward` | Python 3.11+ | Yes |
 | TypeScript | [`ports/typescript`](ports/typescript) | `@dayward/kit` | Node 22.18+ | Yes |
-| Go | [`ports/go`](ports/go) | `github.com/idttm/dayward/ports/go` | Go 1.25+ | Yes |
+| Go | [`ports/go`](ports/go) | `github.com/idttm/dayward/ports/go` | Go 1.27+ | Yes |
 | Kotlin | [`ports/kotlin`](ports/kotlin) | `dayward:dayward-kotlin` | JVM 17+, Kotlin 2.1 | No, types and preflight only |
 | Rust | [`ports/rust`](ports/rust) | `dayward` | Rust 1.99+ | Yes, optional feature |
 

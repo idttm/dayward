@@ -3,7 +3,7 @@
 A Go implementation of the Dayward protocol, **wire 0.2** (Dayward 0.7, hybrid post-quantum):
 identities, composite ML-DSA-65 + Ed25519 signatures, the X-Wing PairSecret, sealed envelopes,
 the three-leg connect handshake with its PQ carriers, one-scan pairing with the QR commitment,
-messages, link carriage and the relay client. It runs all fifteen shared vector sets (342 cases).
+messages, link carriage and the relay client. It runs all fifteen shared vector sets (343 cases).
 A Dayward 0.6 (wire 0.1) JWS or QR is refused with `legacy_protocol`, never served.
 
 This is a library, not an application. Passing the vectors does not certify application state,

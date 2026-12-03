@@ -4,14 +4,22 @@ Five independent implementations of Dayward: [TypeScript](typescript/), [Python]
 [Go](go/), [Kotlin](kotlin/) and [Rust](rust/). Each has its own README with install steps, a sample
 and the list of what it does not implement.
 
-> **Status: 0.6 wire; 0.7 port pending.** Every port implements wire 0.1 (Dayward 0.6: X25519 and
-> Ed25519 only). Dayward 0.7 moved the Swift reference to wire 0.2 (X-Wing pair secret, composite
-> ML-DSA-65 + Ed25519 signatures, [SECURITY §15.7](../Spec/SECURITY.md)). A port cannot pair with a 0.7
-> peer until it is ported. CI checks the ports against the frozen 0.6 corpus in
-> [`Spec/v0.6/vectors/`](../Spec/v0.6/vectors/) and does not let them fail the build.
+> **Status: wire 0.2 (Dayward 0.7), every port.** Each one passes all 343 cases of the fifteen vector
+> sets in [`Spec/vectors/`](../Spec/vectors/) against the pinned manifest, and CI blocks on every one.
 
-All five run the twelve vector sets of the 0.6 corpus, including one-scan pairing, and CI pairs the
-five ports with each other (the Swift reference left that matrix at 0.7). See
+| Port | Status | Vectors | Post-quantum crypto |
+|---|---|---|---|
+| TypeScript | wire 0.2 (0.7.0) | 343/343 | `@noble/post-quantum` 0.7.1 (ML-DSA-65, X-Wing); Node's `crypto` for the rest |
+| Python | wire 0.2 (0.7.0) | 343/343 | `cryptography` 51.0.0 (ML-DSA-65, ML-KEM-768, X25519) |
+| Go | wire 0.2 (0.7.0) | 343/343 | standard library, Go 1.27+ (`crypto/mldsa`, `crypto/mlkem`, `crypto/ecdh`); `golang.org/x/crypto` v0.54.0 for ChaCha20-Poly1305 |
+| Kotlin | wire 0.2 (0.7.0) | 343/343 | BouncyCastle `bcprov-jdk18on` 1.85 (JDK 17, Kotlin 2.1.21) |
+| Rust | wire 0.2 (0.7.0) | 343/343 | RustCrypto `ml-dsa` 0.1.2 and `x-wing` 0.1.1 |
+
+A 0.6 (wire 0.1) peer, JWS, link or QR is refused as `legacy_protocol`. The frozen 0.6 corpus stays in
+[`Spec/v0.6/`](../Spec/v0.6/) as an archive; no gate runs it.
+
+CI also pairs the six runtimes (the five ports and the Swift reference) directly on wire 0.2: every
+ordered pair, each runtime with itself included, 36 role assignments. See
 [`docs/CONFORMANCE.md`](../docs/CONFORMANCE.md).
 
 ## The rule

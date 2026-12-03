@@ -91,7 +91,8 @@ The legs stay at or under 1536 UTF-8 bytes; `buildConnectLink` refuses a longer 
 `link_too_long`, and `parseLink` refuses one too, before decoding. A `#p=` fragment on a connect
 path is a Dayward 0.6 link: `legacy_protocol`. `decodePayload()` returns an **unverified** leg. Use
 only what `ConnectFlow` or a `verifyConnect...` function returns; the `verifyConnect*Possession`
-functions report every JWS failure of a link leg as `proof_of_possession_failed`. `ConnectFlow` and
+functions report every JWS failure of a link leg as `proof_of_possession_failed`, except a 0.6
+header, which is `legacy_protocol`. `ConnectFlow` and
 `OneScanFlow` truncate a typed `display_name` to 256 UTF-8 bytes at an extended grapheme cluster
 boundary; a received one over 256 bytes is `invalid_display_name`. Freshness refusals are `expired`
 and `sent_in_future`.
@@ -172,7 +173,7 @@ The unit tests in `src/test/kotlin` cover:
 * the link parse order and reasons, freshness names, self-connect and self-ack, `display_name`
   byte cap and truncation, and the one-scan wrapper cross-checks and deposit reasons.
 
-The gate runs the security regressions, then all fifteen shared vector sets (342 cases). It then
+The gate runs the security regressions, then all fifteen shared vector sets (343 cases). It then
 checks the case counts and the vectors digest against `Spec/vector_manifest.json`.
 
 ## Choices the specification leaves open

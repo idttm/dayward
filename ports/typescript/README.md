@@ -204,7 +204,7 @@ npm run typecheck
 npm run build
 ```
 
-`npm test` runs the unit tests and then all 342 cases of the fifteen vector sets, and checks their
+`npm test` runs the unit tests and then all 343 cases of the fifteen vector sets, and checks their
 counts and digest against `Spec/vector_manifest.json`. A missing set or a skipped case fails it. See
 [docs/CONFORMANCE.md](../../docs/CONFORMANCE.md). Conformance does not certify an application's
 storage, consent or user interface.
@@ -224,7 +224,8 @@ mailbox id. See [Spec/SECURITY.md](../../Spec/SECURITY.md).
 ## Choices the specification leaves open
 
 - A `/connect*` link is parsed in the twelve steps of TRANSPORT.md §14.3, with its reasons; every
-  JWS failure of a link leg is `proof_of_possession_failed`. A link over 1536 bytes is refused as
+  JWS failure of a link leg is `proof_of_possession_failed`, except a 0.6 header inside `#j=`, which
+  is `legacy_protocol`. A link over 1536 bytes is refused as
   `link_too_long` when built (MUST) and when parsed (SHOULD).
 - X-Wing inputs are checked explicitly, whatever `@noble/post-quantum` does: a ciphertext whose X25519
   part is one of the seven low-order points is `decapsulation_failed` before decapsulating (noble
