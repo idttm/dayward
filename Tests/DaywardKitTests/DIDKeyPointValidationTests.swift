@@ -434,8 +434,7 @@ struct DIDKeyPointValidationTests {
             "agreement_public_key": Data(repeating: 0x2A, count: 32).base64EncodedString(),
             "sent_at": "2026-08-08T12:00:00Z",
             "session_id": "f8-forged-session",
-            "pq_signing_public_key": PQFixture.pqSigningPublicKey.base64EncodedString(),
-            "kem_public_key": PQFixture.kemPublicKey.base64EncodedString(),
+            "initiator_pq_signing_key_commitment": PQFixture.pqSigningKeyCommitment.base64EncodedString(),
         ]
         let payload = try JSONSerialization.data(withJSONObject: payloadObject, options: [.sortedKeys])
 

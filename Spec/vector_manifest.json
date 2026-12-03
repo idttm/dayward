@@ -4,16 +4,18 @@
   "sets": {
     "did_key": 25,
     "envelope": 16,
-    "jws": 23,
+    "jws": 28,
     "key_confirmation": 14,
     "links": 18,
     "mailbox_address": 8,
-    "one_scan": 26,
+    "one_scan": 29,
     "one_scan_receipt": 7,
     "pair_id": 7,
+    "pair_secret": 4,
+    "pq_keys": 8,
     "relay_http": 32,
     "timestamps": 58,
     "wire_encoding": 57
   },
-  "vectors_sha256": "1c79c209b545c1a42c8463ca2439fa4fed18d1e0f8c79897eca41a52f2dedbe3"
+  "vectors_sha256": "96eff67a3544757aaf82d3dd47f53c36940928682bf319266c01bd79ae05b659"
 }

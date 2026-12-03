@@ -86,7 +86,7 @@ struct NonUTF8JSONTests {
             _ = try OneScanQRCode.decode(OneScanQRCode.scheme + Base64URL.encode(data))
         }
         let alice = try identity(0xA1)
-        let jws = try JWS.sign(payload: data, with: alice.signer, purpose: .connectRequest)
+        let jws = try JWS.signClassical(payload: data, with: alice.signer.ed25519, purpose: .connectRequest)
         #expect(throws: SignedConnectError.malformedPayload) {
             _ = try SignedConnectRequest(jws: jws).verifyAndExtract()
         }
@@ -193,7 +193,7 @@ struct StrictJSONTests {
             _ = try OneScanQRCode.decode(OneScanQRCode.scheme + Base64URL.encode(data))
         }
         let alice = try identity(0xA1)
-        let jws = try JWS.sign(payload: data, with: alice.signer, purpose: .connectRequest)
+        let jws = try JWS.signClassical(payload: data, with: alice.signer.ed25519, purpose: .connectRequest)
         #expect(throws: SignedConnectError.malformedPayload) {
             _ = try SignedConnectRequest(jws: jws).verifyAndExtract()
         }
@@ -680,7 +680,7 @@ struct FirstContactOuterKeyTests {
         #expect(tampered.depositBindingHash() == honest.depositBindingHash())
 
         // The premise: a different key opens the same ciphertext.
-        let raw = try tampered.open(with: alice.agreement, pairId: mid, expectedRecipientDID: alice.did)
+        let raw = try tampered.openFirstContact(with: alice.agreement, pairId: mid, expectedRecipientDID: alice.did)
         #expect(raw.senderAgreementPublicKey == twin)
         #expect(throws: OneScanFirstContactError.senderAgreementKeyMismatch) {
             _ = try tampered.openDeposit(with: alice.agreement, pairId: mid, expectedRecipientDID: alice.did)
@@ -706,7 +706,7 @@ struct FirstContactOuterKeyTests {
         )
 
         // The premise: signature, AEAD and both agreement keys are in order.
-        let raw = try message.open(
+        let raw = try message.openFirstContact(
             with: alice.agreement, pairId: mid, expectedRecipientDID: alice.did,
             crossCheckAgreementKey: deposit.responderAgreementPublicKey
         )

@@ -58,8 +58,8 @@ struct MailboxAddressTests {
         let alice = try PairIdentity()
         let bob = try PairIdentity()
         let parties = try PairFixture.parties(initiator: alice, responder: bob)
-        let (bobSecret, ciphertext) = try PairSecret.encapsulate(for: parties, myAgreementKey: bob.agreement)
-        let aliceSecret = try PairSecret.decapsulate(ciphertext, for: parties, myIdentity: alice)
+        let (aliceSecret, ciphertext) = try PairSecret.encapsulate(for: parties, myAgreementKey: alice.agreement)
+        let bobSecret = try PairSecret.decapsulate(ciphertext, for: parties, myIdentity: bob)
         let pairId = PairID.derive(alice.did, bob.did)
         let fromAlice = try MailboxAddress.derive(pairSecret: aliceSecret, pairId: pairId)
         let fromBob = try MailboxAddress.derive(pairSecret: bobSecret, pairId: pairId)
@@ -100,6 +100,49 @@ struct MailboxAddressTests {
         for value in bad {
             Self.expectError(.invalidPairId, "pairId \(value.debugDescription)") {
                 try MailboxAddress.derive(pairSecret: Self.fixedSecret, pairId: value)
+            }
+        }
+    }
+
+    // MARK: 0.7 forms of the 0.6 degenerate-key tests
+
+    // In 0.6 `MailboxAddress.derive` took the X25519 keys itself and refused
+    // a low-order peer key or an all-zero secret. Since 0.7 it takes a
+    // `PairSecret`, so the same refusals moved to where that secret is
+    // made: no low-order key or all-zero secret can ever produce a
+    // `PairSecret`, and therefore never an address.
+
+    @Test("an all-zero or empty X25519 secret never becomes a PairSecret, so never an address")
+    func zeroSharedSecretIsRefused() throws {
+        for z in [Data(count: 32), Data()] {
+            #expect(throws: PairSecretError.degenerateAgreementKey, "z of \(z.count) bytes") {
+                _ = try PairSecret.derive(
+                    x25519SharedSecret: z, xwingSharedSecret: Data(repeating: 0x20, count: 32),
+                    pairId: Self.pairId, transcript: Data()
+                )
+            }
+        }
+        // Nor can a blank stored secret be restored and turned into one.
+        #expect(throws: PairSecretError.degenerateSecret) {
+            _ = try PairSecret(rawRepresentation: Data(count: 32))
+        }
+    }
+
+    @Test("a low-order peer agreement key never becomes a PairSecret, so never an address")
+    func lowOrderPeerKeyIsRefused() throws {
+        let bob = try PairIdentity()
+        let aliceDID = try PairIdentity().did
+        var one = Data(count: 32)
+        one[0] = 1
+        for point in [Data(count: 32), one] {
+            let parties = try PairSecretParties(
+                initiatorDID: aliceDID, initiatorAgreementPublicKey: point,
+                initiatorPQSigningPublicKey: PQFixture.pqSigningPublicKey,
+                responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
+                responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
+            )
+            #expect(throws: PairSecretError.degenerateAgreementKey, "u = \(Self.hex(point))") {
+                _ = try PairSecret.decapsulate(PQFixture.kemCiphertext, for: parties, myIdentity: bob)
             }
         }
     }

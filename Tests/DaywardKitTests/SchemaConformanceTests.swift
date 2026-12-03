@@ -496,7 +496,7 @@ struct SchemaConformanceTests {
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-f1",
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
+            initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
         )
         let schema = try loadSchema("connect_request")
         let fixtureKeys = try encodedTopLevelKeys(request)
@@ -517,7 +517,7 @@ struct SchemaConformanceTests {
                 leg: .accept, sessionId: "session-f1", bindingHash: requestHash,
                 initiator: alice, responder: bob
             ),
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
         )
         let schema = try loadSchema("connect_accept")
         let fixtureKeys = try encodedTopLevelKeys(accept)
@@ -554,7 +554,8 @@ struct SchemaConformanceTests {
             keyConfirmation: try schemaFixtureKeyConfirmation(
                 leg: .ack, sessionId: "session-f1", bindingHash: acceptHash,
                 initiator: alice, responder: bob
-            )
+            ),
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
         let schema = try loadSchema("connect_ack")
         let fixtureKeys = try encodedTopLevelKeys(ack)
@@ -652,7 +653,7 @@ struct SchemaConformanceTests {
                 displayName: "Alice", signingDID: alice.did,
                 agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
                 sessionId: "session-11",
-                pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
+                initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
             )),
             .connectAccept(try ConnectAccept(
                 displayName: "Bob", signingDID: bob.did,
@@ -662,7 +663,7 @@ struct SchemaConformanceTests {
                     leg: .accept, sessionId: "session-11", bindingHash: requestHash,
                     initiator: alice, responder: bob
                 ),
-                pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+                pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
             )),
             .unpairNotice(try UnpairNotice(
                 pairId: String(repeating: "a", count: 64), sentAt: fixedSentAt(), reason: .userUnpaired
@@ -885,7 +886,7 @@ struct SchemaConformanceTests {
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation), sentAt: fixedSentAt(),
             sessionId: "session-21",
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
+            initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
         )
         let signed = try SignedConnectRequest.sign(request, with: alice.signer)
         let schema = try loadSchema("signed_connect_request")
@@ -907,7 +908,7 @@ struct SchemaConformanceTests {
                 leg: .accept, sessionId: "session-21", bindingHash: requestHash,
                 initiator: alice, responder: bob
             ),
-            pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: PQFixture.kemPublicKey
         )
         let signed = try SignedConnectAccept.sign(accept, with: bob.signer)
         let schema = try loadSchema("signed_connect_accept")
@@ -927,7 +928,8 @@ struct SchemaConformanceTests {
             keyConfirmation: try schemaFixtureKeyConfirmation(
                 leg: .ack, sessionId: "session-21", bindingHash: acceptHash,
                 initiator: alice, responder: bob
-            )
+            ),
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
         let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let schema = try loadSchema("signed_connect_ack")
@@ -950,7 +952,8 @@ struct SchemaConformanceTests {
             keyConfirmation: try schemaFixtureKeyConfirmation(
                 leg: .ack, sessionId: "session-21", bindingHash: acceptHash,
                 initiator: alice, responder: bob
-            )
+            ),
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
         )
         let signed = try SignedConnectAck.sign(ack, with: alice.signer)
         let headerSegment = String(signed.jws.split(separator: ".")[0])

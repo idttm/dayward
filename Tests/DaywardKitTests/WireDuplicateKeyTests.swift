@@ -228,13 +228,13 @@ struct DuplicateKeyWireBoundaryTests {
             "signing_did":"\(alice.did)","session_id":"session-B"}
             """.utf8
         )
-        let compact = try JWS.sign(payload: payload, with: alice.signer, purpose: .connectRequest)
+        let compact = try JWS.signClassical(payload: payload, with: alice.signer.ed25519, purpose: .connectRequest)
         let signed = SignedConnectRequest(jws: compact)
 
         // THE CRYPTOGRAPHY IS FINE. This is the whole point of the
         // point: the signature verifies, over these exact bytes, under
         // the correct purpose and the correct key.
-        let verified = try JWS.verify(compact, with: alice.publicIdentity.verifier, purpose: .connectRequest)
+        let verified = try JWS.verifyClassical(compact, with: alice.publicIdentity.verifier.ed25519, purpose: .connectRequest)
         #expect(verified == payload)
 
         // And the message is still refused, because it does not have one
@@ -252,7 +252,7 @@ struct DuplicateKeyWireBoundaryTests {
     func duplicateIsNotReportedAsMalformedPayload() throws {
         let alice = try aliceIdentity()
         let payload = Data(#"{"display_name":"Alice","display_name":"Mallory"}"#.utf8)
-        let compact = try JWS.sign(payload: payload, with: alice.signer, purpose: .connectRequest)
+        let compact = try JWS.signClassical(payload: payload, with: alice.signer.ed25519, purpose: .connectRequest)
         let error = #expect(throws: DaywardWireDecodingError.self) {
             _ = try SignedConnectRequest(jws: compact).verifyAndExtract()
         }
@@ -311,7 +311,7 @@ struct DuplicateKeyWireBoundaryTests {
             displayName: "Alice", signingDID: alice.did,
             agreementPublicKey: Data(alice.agreement.publicKey.rawRepresentation),
             sentAt: fixedSentAt(), sessionId: "session-alice-1",
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
+            initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
         )
         let signed = try SignedConnectRequest.sign(request, with: alice.signer)
         #expect(try signed.verifyAndExtract() == request)

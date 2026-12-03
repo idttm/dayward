@@ -29,8 +29,8 @@ extension PairIdentity {
 }
 
 /// TEST-ONLY: the pairing key schedule between two identities, run through
-/// the real `PairSecret.encapsulate`/`decapsulate` (initiator = `initiator`,
-/// which advertises its X-Wing key as in the connect handshake).
+/// the real `PairSecret.encapsulate`/`decapsulate` (the responder advertises
+/// its X-Wing key and the initiator encapsulates, as in both pairing flows).
 enum PairFixture {
     static func parties(initiator: PairIdentity, responder: PairIdentity) throws -> PairSecretParties {
         try PairSecretParties(
@@ -40,15 +40,15 @@ enum PairFixture {
             responderDID: responder.did,
             responderAgreementPublicKey: responder.agreement.publicKey.rawRepresentation,
             responderPQSigningPublicKey: responder.pqSigningPublicKey,
-            kemPublicKey: initiator.kemPublicKey
+            responderKEMPublicKey: responder.kemPublicKey
         )
     }
 
     /// Both sides' derivation; fails the calling test if they disagree.
     static func pairSecret(initiator: PairIdentity, responder: PairIdentity) throws -> PairSecret {
         let parties = try parties(initiator: initiator, responder: responder)
-        let (responderSecret, ciphertext) = try PairSecret.encapsulate(for: parties, myAgreementKey: responder.agreement)
-        let initiatorSecret = try PairSecret.decapsulate(ciphertext, for: parties, myIdentity: initiator)
+        let (initiatorSecret, ciphertext) = try PairSecret.encapsulate(for: parties, myAgreementKey: initiator.agreement)
+        let responderSecret = try PairSecret.decapsulate(ciphertext, for: parties, myIdentity: responder)
         guard initiatorSecret == responderSecret else { throw PairFixtureError.secretsDisagree }
         return initiatorSecret
     }
@@ -74,6 +74,7 @@ enum PQFixture {
     }()
     static var pqSigningPublicKey: Data { identity.pqSigningPublicKey }
     static var kemPublicKey: Data { identity.kemPublicKey }
+    static var pqSigningKeyCommitment: Data { identity.pqSigningKeyCommitment }
     /// Right length, arbitrary bytes: decapsulates to an unrelated secret.
     static let kemCiphertext = Data(repeating: 0x42, count: PostQuantumSizes.kemCiphertext)
 }

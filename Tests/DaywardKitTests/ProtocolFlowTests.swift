@@ -86,32 +86,17 @@ struct ProtocolFlowTests {
             displayName: "Ada", signingDID: initiator.did,
             agreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation), sentAt: sentAt,
             sessionId: handshakeSessionId,
-            pqSigningPublicKey: initiator.pqSigningPublicKey, kemPublicKey: initiator.kemPublicKey
+            initiatorPQSigningKeyCommitment: initiator.pqSigningKeyCommitment
         )
         let signedConnectRequest = try SignedConnectRequest.sign(connectRequest, with: initiator.signer)
 
-        // Responder: verify leg 1 (PoP under the composite key the request
-        // itself advertises), then ENCAPSULATE to the initiator's X-Wing key
-        // and derive the pair secret — before signing leg 2.
+        // Responder: verify leg 1 (classical PoP under the DID's Ed25519
+        // key), pin the ML-DSA-65 key COMMITMENT, and answer with its own
+        // post-quantum keys. Leg 2's tag is keyed from X25519 alone — no KEM
+        // secret exists yet. Role-keyed slots: the initiator is whoever sent
+        // leg 1, regardless of who is computing.
         let verifiedRequest = try SignedConnectRequest(jws: signedConnectRequest.jws).verifyAndExtract()
-        let parties = try PairSecretParties(
-            initiatorDID: verifiedRequest.signingDID,
-            initiatorAgreementPublicKey: verifiedRequest.agreementPublicKey,
-            initiatorPQSigningPublicKey: verifiedRequest.pqSigningPublicKey,
-            responderDID: responder.did,
-            responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation),
-            responderPQSigningPublicKey: responder.pqSigningPublicKey,
-            kemPublicKey: verifiedRequest.kemPublicKey
-        )
-        let (responderSecret, kemCiphertext) = try PairSecret.encapsulate(
-            for: parties, myAgreementKey: responder.agreement
-        )
-
-        // The responder's leg-2 key-confirmation tag. Role-keyed slots (the
-        // initiator is whoever sent leg 1, regardless of who is computing);
-        // since 0.7 the `.accept` leg is keyed from the PairSecret, so a
-        // verified tag also proves both sides hold the same KEM secret.
-        let confirmationTranscript = try ConnectConfirmationTranscript(
+        let acceptTranscript = try ConnectConfirmationTranscript(
             leg: .accept,
             sessionId: handshakeSessionId,
             bindingHash: signedConnectRequest.requestHash,
@@ -121,28 +106,74 @@ struct ProtocolFlowTests {
             responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation)
         )
         let responderConfirmation = try ConnectKeyConfirmation.tag(
-            for: confirmationTranscript, pairSecret: responderSecret
+            for: acceptTranscript, myAgreementPrivateKey: responder.agreement,
+            peerAgreementPublicKey: verifiedRequest.agreementPublicKey
         )
-
         let connectAccept = try ConnectAccept(
             displayName: "Bex", signingDID: responder.did,
             agreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation), sentAt: sentAt,
             sessionId: handshakeSessionId, requestHash: signedConnectRequest.requestHash,
             keyConfirmation: responderConfirmation,
-            pqSigningPublicKey: responder.pqSigningPublicKey, kemCiphertext: kemCiphertext
+            pqSigningPublicKey: responder.pqSigningPublicKey, kemPublicKey: responder.kemPublicKey
         )
         let signedConnectAccept = try SignedConnectAccept.sign(connectAccept, with: responder.signer)
 
-        // Initiator: verify leg 2, DECAPSULATE, derive the same pair secret,
-        // and only then check the tag — holding only the OTHER private
-        // halves, it reaches the same conclusion.
+        // Initiator: verify leg 2 (composite, under the key it advertises),
+        // check the X25519 tag, then ENCAPSULATE to the responder's X-Wing
+        // key and derive the pair secret before signing leg 3.
         let verifiedAccept = try SignedConnectAccept(jws: signedConnectAccept.jws).verifyAndExtract()
-        let initiatorSecret = try PairSecret.decapsulate(
-            verifiedAccept.kemCiphertext, for: parties, myIdentity: initiator
+        #expect(try ConnectKeyConfirmation.verify(
+            verifiedAccept.keyConfirmation, for: acceptTranscript, myAgreementPrivateKey: initiator.agreement,
+            peerAgreementPublicKey: verifiedAccept.agreementPublicKey
+        ))
+        let initiatorParties = try PairSecretParties(
+            initiatorDID: initiator.did,
+            initiatorAgreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation),
+            initiatorPQSigningPublicKey: initiator.pqSigningPublicKey,
+            responderDID: verifiedAccept.signingDID,
+            responderAgreementPublicKey: verifiedAccept.agreementPublicKey,
+            responderPQSigningPublicKey: verifiedAccept.pqSigningPublicKey,
+            responderKEMPublicKey: verifiedAccept.kemPublicKey
+        )
+        let (initiatorSecret, kemCiphertext) = try PairSecret.encapsulate(
+            for: initiatorParties, myAgreementKey: initiator.agreement
+        )
+        let ackTranscript = try ConnectConfirmationTranscript(
+            leg: .ack, sessionId: handshakeSessionId, bindingHash: signedConnectAccept.acceptHash,
+            initiatorDID: initiator.did,
+            initiatorAgreementPublicKey: Data(initiator.agreement.publicKey.rawRepresentation),
+            responderDID: responder.did,
+            responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation)
+        )
+        let connectAck = try ConnectAck(
+            sessionId: handshakeSessionId, signingDID: initiator.did, acceptHash: signedConnectAccept.acceptHash,
+            keyConfirmation: try ConnectKeyConfirmation.tag(for: ackTranscript, pairSecret: initiatorSecret),
+            pqSigningPublicKey: initiator.pqSigningPublicKey, kemCiphertext: kemCiphertext
+        )
+        let signedConnectAck = try SignedConnectAck.sign(connectAck, with: initiator.signer)
+
+        // Responder: the ack's ML-DSA key must match the pinned commitment,
+        // its composite signature must verify, then DECAPSULATE, derive the
+        // same secret, and only then check the tag.
+        let verifiedAck = try SignedConnectAck(jws: signedConnectAck.jws).verifyAndExtract(
+            initiatorPQSigningKeyCommitment: verifiedRequest.initiatorPQSigningKeyCommitment
+        )
+        let responderParties = try PairSecretParties(
+            initiatorDID: verifiedRequest.signingDID,
+            initiatorAgreementPublicKey: verifiedRequest.agreementPublicKey,
+            initiatorPQSigningPublicKey: verifiedAck.pqSigningPublicKey,
+            responderDID: responder.did,
+            responderAgreementPublicKey: Data(responder.agreement.publicKey.rawRepresentation),
+            responderPQSigningPublicKey: responder.pqSigningPublicKey,
+            responderKEMPublicKey: responder.kemPublicKey
+        )
+        #expect(responderParties == initiatorParties)
+        let responderSecret = try PairSecret.decapsulate(
+            verifiedAck.kemCiphertext, for: responderParties, myIdentity: responder
         )
         #expect(initiatorSecret == responderSecret)
         #expect(try ConnectKeyConfirmation.verify(
-            verifiedAccept.keyConfirmation, for: confirmationTranscript, pairSecret: initiatorSecret
+            verifiedAck.keyConfirmation, for: ackTranscript, pairSecret: responderSecret
         ))
         let pairSecret = initiatorSecret
 
@@ -158,7 +189,7 @@ struct ProtocolFlowTests {
         let initiatorPublicFromHandshake = try PairPublicIdentity(
             did: verifiedRequest.signingDID,
             agreementPublicKey: verifiedRequest.agreementPublicKey,
-            pqSigningPublicKey: verifiedRequest.pqSigningPublicKey
+            pqSigningPublicKey: verifiedAck.pqSigningPublicKey
         )
         #expect(responderPublicFromHandshake == responder.publicIdentity)
         #expect(initiatorPublicFromHandshake == initiator.publicIdentity)

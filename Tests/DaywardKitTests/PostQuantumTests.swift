@@ -47,7 +47,8 @@ private let sentAt = Date(timeIntervalSince1970: 1_785_000_000)
 private struct Handshake {
     let aliceSecret: PairSecret
     let bobSecret: PairSecret
-    /// What Bob pinned for Alice (from the verified request) and Alice for Bob.
+    /// What Bob pinned for Alice (DID and agreement key from the request,
+    /// ML-DSA key from the ack) and what Alice pinned for Bob.
     let aliceAsSeenByBob: PairPublicIdentity
     let bobAsSeenByAlice: PairPublicIdentity
     let acceptTagVerifiedByAlice: Bool
@@ -59,25 +60,19 @@ private func connectHandshake(
     alice: PairIdentity, bob: PairIdentity,
     tamperCiphertext: ((Data) -> Data)? = nil
 ) throws -> Handshake {
-    // Leg 1 — Alice advertises her ML-DSA-65 key and her X-Wing key.
+    // Leg 1 — the link: Alice's DID, X25519 key, session id and a 32-byte
+    // commitment to her ML-DSA-65 key, signed with Ed25519 alone.
     let request = try ConnectRequest(
         displayName: "Alice", signingDID: alice.did,
         agreementPublicKey: alice.agreement.publicKey.rawRepresentation,
         sentAt: sentAt, sessionId: sessionId,
-        pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
+        initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
     )
     let signedRequest = try roundTrip(try SignedConnectRequest.sign(request, with: alice.signer))
 
-    // Bob verifies the composite PoP, encapsulates, keys his tag from the secret.
+    // Bob verifies the classical PoP, pins the commitment, and answers with
+    // both of his post-quantum keys; his tag is keyed from X25519.
     let receivedRequest = try signedRequest.verifyAndExtract()
-    let bobParties = try PairSecretParties(
-        initiatorDID: receivedRequest.signingDID,
-        initiatorAgreementPublicKey: receivedRequest.agreementPublicKey,
-        initiatorPQSigningPublicKey: receivedRequest.pqSigningPublicKey,
-        responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-        responderPQSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: receivedRequest.kemPublicKey
-    )
-    let (bobSecret, ciphertext) = try PairSecret.encapsulate(for: bobParties, myAgreementKey: bob.agreement)
     let acceptTranscript = try ConnectConfirmationTranscript(
         leg: .accept, sessionId: sessionId, bindingHash: signedRequest.requestHash,
         initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
@@ -87,26 +82,30 @@ private func connectHandshake(
         displayName: "Bob", signingDID: bob.did,
         agreementPublicKey: bob.agreement.publicKey.rawRepresentation,
         sentAt: sentAt, sessionId: sessionId, requestHash: signedRequest.requestHash,
-        keyConfirmation: try ConnectKeyConfirmation.tag(for: acceptTranscript, pairSecret: bobSecret),
-        pqSigningPublicKey: bob.pqSigningPublicKey,
-        kemCiphertext: tamperCiphertext?(ciphertext) ?? ciphertext
+        keyConfirmation: try ConnectKeyConfirmation.tag(
+            for: acceptTranscript, myAgreementPrivateKey: bob.agreement,
+            peerAgreementPublicKey: receivedRequest.agreementPublicKey
+        ),
+        pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: bob.kemPublicKey
     )
     let signedAccept = try roundTrip(try SignedConnectAccept.sign(accept, with: bob.signer))
 
-    // Alice verifies, decapsulates, checks Bob's tag.
+    // Alice verifies the composite accept and Bob's tag, then encapsulates.
     let receivedAccept = try signedAccept.verifyAndExtract()
+    let acceptVerified = try ConnectKeyConfirmation.verify(
+        receivedAccept.keyConfirmation, for: acceptTranscript, myAgreementPrivateKey: alice.agreement,
+        peerAgreementPublicKey: receivedAccept.agreementPublicKey
+    )
     let aliceParties = try PairSecretParties(
         initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
         initiatorPQSigningPublicKey: alice.pqSigningPublicKey,
         responderDID: receivedAccept.signingDID, responderAgreementPublicKey: receivedAccept.agreementPublicKey,
-        responderPQSigningPublicKey: receivedAccept.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
+        responderPQSigningPublicKey: receivedAccept.pqSigningPublicKey, responderKEMPublicKey: receivedAccept.kemPublicKey
     )
-    let aliceSecret = try PairSecret.decapsulate(receivedAccept.kemCiphertext, for: aliceParties, myIdentity: alice)
-    let acceptVerified = try ConnectKeyConfirmation.verify(
-        receivedAccept.keyConfirmation, for: acceptTranscript, pairSecret: aliceSecret
-    )
+    let (aliceSecret, ciphertext) = try PairSecret.encapsulate(for: aliceParties, myAgreementKey: alice.agreement)
 
-    // Leg 3 — Alice confirms back; Bob verifies against Alice's PINNED ML-DSA key.
+    // Leg 3 — Alice's ML-DSA key and the ciphertext, composite-signed; her
+    // tag is keyed from the PairSecret.
     let ackTranscript = try ConnectConfirmationTranscript(
         leg: .ack, sessionId: sessionId, bindingHash: signedAccept.acceptHash,
         initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
@@ -114,17 +113,30 @@ private func connectHandshake(
     )
     let ack = try ConnectAck(
         sessionId: sessionId, signingDID: alice.did, acceptHash: signedAccept.acceptHash,
-        keyConfirmation: try ConnectKeyConfirmation.tag(for: ackTranscript, pairSecret: aliceSecret)
+        keyConfirmation: try ConnectKeyConfirmation.tag(for: ackTranscript, pairSecret: aliceSecret),
+        pqSigningPublicKey: alice.pqSigningPublicKey,
+        kemCiphertext: tamperCiphertext?(ciphertext) ?? ciphertext
     )
     let signedAck = try roundTrip(try SignedConnectAck.sign(ack, with: alice.signer))
-    let receivedAck = try signedAck.verifyAndExtract(initiatorPQSigningPublicKey: receivedRequest.pqSigningPublicKey)
+
+    // Bob: commitment, composite signature, decapsulation, tag.
+    let receivedAck = try signedAck.verifyAndExtract(
+        initiatorPQSigningKeyCommitment: receivedRequest.initiatorPQSigningKeyCommitment
+    )
+    let bobParties = try PairSecretParties(
+        initiatorDID: receivedRequest.signingDID, initiatorAgreementPublicKey: receivedRequest.agreementPublicKey,
+        initiatorPQSigningPublicKey: receivedAck.pqSigningPublicKey,
+        responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
+        responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
+    )
+    let bobSecret = try PairSecret.decapsulate(receivedAck.kemCiphertext, for: bobParties, myIdentity: bob)
     let ackVerified = try ConnectKeyConfirmation.verify(receivedAck.keyConfirmation, for: ackTranscript, pairSecret: bobSecret)
 
     return Handshake(
         aliceSecret: aliceSecret, bobSecret: bobSecret,
         aliceAsSeenByBob: try PairPublicIdentity(
             did: receivedRequest.signingDID, agreementPublicKey: receivedRequest.agreementPublicKey,
-            pqSigningPublicKey: receivedRequest.pqSigningPublicKey
+            pqSigningPublicKey: receivedAck.pqSigningPublicKey
         ),
         bobAsSeenByAlice: try PairPublicIdentity(
             did: receivedAccept.signingDID, agreementPublicKey: receivedAccept.agreementPublicKey,
@@ -133,6 +145,12 @@ private func connectHandshake(
         acceptTagVerifiedByAlice: acceptVerified, ackTagVerifiedByBob: ackVerified,
         pairId: PairID.derive(alice.did, bob.did)
     )
+}
+
+/// The connect link a person taps: the shape `Spec/vectors/links.json` pins.
+private func connectLinkURL(_ signed: SignedConnectRequest, sessionId: String) throws -> String {
+    let fragment = Base64URL.encode(try DaywardWireCoding.encoder().encode(signed))
+    return "https://share.example.com/connect/\(sessionId)#p=\(fragment)"
 }
 
 // MARK: - The connect handshake, end to end
@@ -187,24 +205,165 @@ struct PQConnectHandshakeTests {
         let second = try connectHandshake(alice: alice, bob: bob)
         #expect(first.aliceSecret != second.aliceSecret)
     }
+
+    @Test("a connect link is at most 1.5 KB, even with a 256-character display name")
+    func connectLinkSize() throws {
+        let alice = try identity(0x11)
+        for name in ["Alice", String(repeating: "A", count: 256)] {
+            let request = try ConnectRequest(
+                displayName: name, signingDID: alice.did,
+                agreementPublicKey: alice.agreement.publicKey.rawRepresentation, sentAt: sentAt,
+                sessionId: sessionId, initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
+            )
+            let url = try connectLinkURL(try SignedConnectRequest.sign(request, with: alice.signer), sessionId: sessionId)
+            #expect(url.utf8.count <= 1536, "measured \(url.utf8.count) bytes for a \(name.count)-character name")
+        }
+        // The everyday case stays near 1 KB.
+        let everyday = try ConnectRequest(
+            displayName: "Alice", signingDID: alice.did,
+            agreementPublicKey: alice.agreement.publicKey.rawRepresentation, sentAt: sentAt,
+            sessionId: sessionId, initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
+        )
+        let url = try connectLinkURL(try SignedConnectRequest.sign(everyday, with: alice.signer), sessionId: sessionId)
+        #expect(url.utf8.count <= 1024, "measured \(url.utf8.count) bytes")
+    }
+
+    @Test("leg 1 is Ed25519 only, under its own pinned EdDSA header")
+    func requestIsClassical() throws {
+        let alice = try identity(0x11)
+        let request = try ConnectRequest(
+            displayName: "Alice", signingDID: alice.did,
+            agreementPublicKey: alice.agreement.publicKey.rawRepresentation, sentAt: sentAt,
+            sessionId: sessionId, initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
+        )
+        let parts = try SignedConnectRequest.sign(request, with: alice.signer).jws.split(separator: ".").map(String.init)
+        #expect(Base64URL.decode(parts[0]) == Data(#"{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}"#.utf8))
+        #expect(Base64URL.decode(parts[2])?.count == PostQuantumSizes.ed25519Signature)
+        // No composite path exists for this purpose, and no classical path
+        // exists for any other.
+        #expect(throws: JWSError.algorithmNotAllowedForPurpose) {
+            _ = try JWS.sign(payload: Data("{}".utf8), with: alice.signer, purpose: .connectRequest)
+        }
+        #expect(throws: JWSError.algorithmNotAllowedForPurpose) {
+            _ = try JWS.signClassical(payload: Data("{}".utf8), with: alice.signing, purpose: .envelope)
+        }
+        // A composite signature placed under the request header is refused.
+        let composite = try JWS.signComposite(
+            payload: Data("{}".utf8), with: alice.signer, headerJSON: JWSPurpose.connectRequest.headerJSON
+        )
+        #expect(throws: JWSError.invalidSignatureLength(PostQuantumSizes.compositeSignature)) {
+            _ = try JWS.verifyClassical(composite, with: alice.signing.publicKey, purpose: .connectRequest)
+        }
+    }
+}
+
+// MARK: - The ML-DSA-65 key commitment
+
+@Suite("PQ hybrid — the initiator's ML-DSA-65 key must match the leg-1 commitment")
+struct PQCommitmentTests {
+    @Test("an ack whose ML-DSA key differs from the committed one is refused before its signature is checked")
+    func ackKeyMustMatchCommitment() throws {
+        let alice = try identity(0x11), mallory = try identity(0x31)
+        // The attacker of the hybrid design: holds Alice's Ed25519 key (say,
+        // recovered with a quantum computer) but not her ML-DSA key.
+        let forger = CompositeSigningKey(ed25519: alice.signing, mlDSA65: mallory.pqSigning)
+        let ack = try ConnectAck(
+            sessionId: sessionId, signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
+            keyConfirmation: Data(repeating: 1, count: 32),
+            pqSigningPublicKey: mallory.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+        )
+        let forged = try SignedConnectAck.sign(ack, with: forger)
+        // Every signature in it verifies under the key it carries...
+        #expect(throws: Never.self) {
+            _ = try JWS.verify(forged.jws, with: forger.publicKey, purpose: .connectAck)
+        }
+        // ...but that key is not the one Alice's link committed to.
+        #expect(throws: SignedConnectError.pqSigningKeyCommitmentMismatch) {
+            _ = try forged.verifyAndExtract(initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment)
+        }
+    }
+
+    @Test("a request cannot commit to a key its signer does not hold")
+    func requestCommitmentMustBeTheSigners() throws {
+        let alice = try identity(0x11), mallory = try identity(0x31)
+        let request = try ConnectRequest(
+            displayName: "Alice", signingDID: alice.did, agreementPublicKey: alice.agreement.publicKey.rawRepresentation,
+            sentAt: sentAt, sessionId: sessionId, initiatorPQSigningKeyCommitment: mallory.pqSigningKeyCommitment
+        )
+        #expect(throws: SignedConnectError.signerNotAdvertisedPQKey) {
+            _ = try SignedConnectRequest.sign(request, with: alice.signer)
+        }
+    }
+
+    @Test("an ack carrying a key its signer does not hold cannot be signed")
+    func ackKeyMustBeTheSigners() throws {
+        let alice = try identity(0x11), mallory = try identity(0x31)
+        let ack = try ConnectAck(
+            sessionId: sessionId, signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
+            keyConfirmation: Data(repeating: 1, count: 32),
+            pqSigningPublicKey: mallory.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+        )
+        #expect(throws: SignedConnectError.signerNotAdvertisedPQKey) {
+            _ = try SignedConnectAck.sign(ack, with: alice.signer)
+        }
+    }
+
+    @Test("a commitment swapped after signing breaks the Ed25519 proof of possession")
+    func swappedCommitment() throws {
+        let alice = try identity(0x11), mallory = try identity(0x31)
+        let request = try ConnectRequest(
+            displayName: "Alice", signingDID: alice.did, agreementPublicKey: alice.agreement.publicKey.rawRepresentation,
+            sentAt: sentAt, sessionId: sessionId, initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
+        )
+        let parts = try SignedConnectRequest.sign(request, with: alice.signer).jws.split(separator: ".").map(String.init)
+        let payload = try #require(Base64URL.decode(parts[1]))
+        func escaped(_ data: Data) -> String { data.base64EncodedString().replacingOccurrences(of: "/", with: "\\/") }
+        let swapped = String(decoding: payload, as: UTF8.self).replacingOccurrences(
+            of: escaped(alice.pqSigningKeyCommitment), with: escaped(mallory.pqSigningKeyCommitment)
+        )
+        #expect(swapped != String(decoding: payload, as: UTF8.self))
+        let forged = "\(parts[0]).\(Base64URL.encode(Data(swapped.utf8))).\(parts[2])"
+        #expect(throws: JWSError.signatureVerificationFailed) {
+            _ = try SignedConnectRequest(jws: forged).verifyAndExtract()
+        }
+    }
+
+    @Test("a commitment that is not 32 bytes is refused at construction", arguments: [0, 31, 33, 64])
+    func wrongLengthCommitment(byteCount: Int) throws {
+        let alice = try identity(0x11)
+        #expect(throws: ConnectError.invalidPQSigningKeyCommitment(byteCount)) {
+            _ = try ConnectRequest(
+                displayName: "Alice", signingDID: alice.did, agreementPublicKey: alice.agreement.publicKey.rawRepresentation,
+                sentAt: sentAt, sessionId: sessionId, initiatorPQSigningKeyCommitment: Data(repeating: 1, count: byteCount)
+            )
+        }
+    }
+
+    @Test("the commitment is SHA-256 of the raw ML-DSA-65 key")
+    func commitmentIsSHA256() throws {
+        let alice = try identity(0x11)
+        #expect(alice.pqSigningKeyCommitment == Data(SHA256.hash(data: alice.pqSigningPublicKey)))
+        #expect(PQSigningKeyCommitment.matches(alice.pqSigningPublicKey, commitment: alice.pqSigningKeyCommitment))
+        #expect(!PQSigningKeyCommitment.matches(alice.pqSigningPublicKey, commitment: Data(repeating: 0, count: 32)))
+    }
 }
 
 // MARK: - KEM ciphertext tampering
 
 @Suite("PQ hybrid — a swapped or garbled KEM ciphertext is refused")
 struct PQCiphertextTamperTests {
-    @Test("a ciphertext from another encapsulation yields another secret, and the accept tag refuses it")
+    @Test("a ciphertext from another encapsulation yields another secret, and the ack tag refuses it")
     func swappedCiphertext() throws {
         let alice = try identity(0x11), bob = try identity(0x21)
         let other = try PairSecret.encapsulate(
-            for: try PairFixture.parties(initiator: alice, responder: bob), myAgreementKey: bob.agreement
+            for: try PairFixture.parties(initiator: alice, responder: bob), myAgreementKey: alice.agreement
         ).kemCiphertext
         let handshake = try connectHandshake(alice: alice, bob: bob, tamperCiphertext: { _ in other })
         #expect(handshake.aliceSecret != handshake.bobSecret)
-        #expect(!handshake.acceptTagVerifiedByAlice)
+        #expect(!handshake.ackTagVerifiedByBob)
     }
 
-    @Test("a garbled ciphertext of the right length decapsulates (implicit rejection) but the accept tag refuses it")
+    @Test("a garbled ciphertext of the right length decapsulates (implicit rejection) but the ack tag refuses it")
     func garbledCiphertext() throws {
         let alice = try identity(0x11), bob = try identity(0x21)
         let handshake = try connectHandshake(alice: alice, bob: bob, tamperCiphertext: { ciphertext in
@@ -213,7 +372,27 @@ struct PQCiphertextTamperTests {
             return Data(bytes)
         })
         #expect(handshake.aliceSecret != handshake.bobSecret)
-        #expect(!handshake.acceptTagVerifiedByAlice)
+        #expect(!handshake.ackTagVerifiedByBob)
+    }
+
+    @Test("a ciphertext changed in transit breaks the ack's composite signature")
+    func ciphertextChangedInTransit() throws {
+        let alice = try identity(0x11)
+        let ack = try ConnectAck(
+            sessionId: sessionId, signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
+            keyConfirmation: Data(repeating: 1, count: 32),
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+        )
+        let parts = try SignedConnectAck.sign(ack, with: alice.signer).jws.split(separator: ".").map(String.init)
+        let payload = String(decoding: try #require(Base64URL.decode(parts[1])), as: UTF8.self)
+        let original = PQFixture.kemCiphertext.base64EncodedString().replacingOccurrences(of: "/", with: "\\/")
+        let replacement = Data(repeating: 0x43, count: PostQuantumSizes.kemCiphertext).base64EncodedString()
+        let swapped = payload.replacingOccurrences(of: original, with: replacement)
+        #expect(swapped != payload)
+        let forged = SignedConnectAck(jws: "\(parts[0]).\(Base64URL.encode(Data(swapped.utf8))).\(parts[2])")
+        #expect(throws: JWSError.signatureVerificationFailed) {
+            _ = try forged.verifyAndExtract(initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment)
+        }
     }
 
     @Test("a wrong-length ciphertext is refused at construction and at decapsulation")
@@ -221,15 +400,14 @@ struct PQCiphertextTamperTests {
         let alice = try identity(0x11), bob = try identity(0x21)
         let short = Data(repeating: 0x42, count: PostQuantumSizes.kemCiphertext - 1)
         #expect(throws: ConnectError.invalidKEMCiphertext(PostQuantumSizes.kemCiphertext - 1)) {
-            _ = try ConnectAccept(
-                displayName: "Bob", signingDID: bob.did, agreementPublicKey: bob.agreement.publicKey.rawRepresentation,
-                sentAt: sentAt, sessionId: sessionId, requestHash: String(repeating: "a", count: 64),
+            _ = try ConnectAck(
+                sessionId: sessionId, signingDID: alice.did, acceptHash: String(repeating: "a", count: 64),
                 keyConfirmation: Data(repeating: 0, count: 32),
-                pqSigningPublicKey: bob.pqSigningPublicKey, kemCiphertext: short
+                pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: short
             )
         }
         #expect(throws: PairSecretError.invalidKEMCiphertext(PostQuantumSizes.kemCiphertext - 1)) {
-            _ = try PairSecret.decapsulate(short, for: try PairFixture.parties(initiator: alice, responder: bob), myIdentity: alice)
+            _ = try PairSecret.decapsulate(short, for: try PairFixture.parties(initiator: alice, responder: bob), myIdentity: bob)
         }
     }
 
@@ -237,7 +415,7 @@ struct PQCiphertextTamperTests {
     func kemKeyMismatch() throws {
         let alice = try identity(0x11), bob = try identity(0x21), mallory = try identity(0x31)
         let parties = try PairFixture.parties(initiator: alice, responder: bob)
-        let (_, ciphertext) = try PairSecret.encapsulate(for: parties, myAgreementKey: bob.agreement)
+        let (_, ciphertext) = try PairSecret.encapsulate(for: parties, myAgreementKey: alice.agreement)
         #expect(throws: PairSecretError.kemKeyMismatch) {
             _ = try PairSecret.decapsulate(ciphertext, for: parties, myIdentity: mallory)
         }
@@ -255,12 +433,90 @@ struct PQCiphertextTamperTests {
 
     @Test("a malformed X-Wing public key is refused at construction")
     func wrongLengthKEMPublicKey() throws {
-        let alice = try identity(0x11)
+        let bob = try identity(0x21)
         #expect(throws: ConnectError.invalidKEMPublicKey(1215)) {
-            _ = try ConnectRequest(
-                displayName: "Alice", signingDID: alice.did, agreementPublicKey: alice.agreement.publicKey.rawRepresentation,
-                sentAt: sentAt, sessionId: sessionId,
-                pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: Data(alice.kemPublicKey.dropLast())
+            _ = try ConnectAccept(
+                displayName: "Bob", signingDID: bob.did, agreementPublicKey: bob.agreement.publicKey.rawRepresentation,
+                sentAt: sentAt, sessionId: sessionId, requestHash: String(repeating: "a", count: 64),
+                keyConfirmation: Data(repeating: 0, count: 32),
+                pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: Data(bob.kemPublicKey.dropLast())
+            )
+        }
+    }
+}
+
+// MARK: - Low-order X25519 keys through the real pairing path
+
+@Suite("PQ hybrid — a low-order X25519 key never becomes a PairSecret")
+struct PQLowOrderPairingTests {
+    @Test("every low-order initiator agreement key is refused on both sides of the key schedule",
+          arguments: EnvelopeDegenerateSharedSecretTests.lowOrderPoints)
+    func lowOrderInitiatorKey(pointHex: String) throws {
+        let bob = try identity(0x21), alice = try identity(0x11)
+        let point = hexData(pointHex)
+        func parties() throws -> PairSecretParties {
+            try PairSecretParties(
+                initiatorDID: alice.did, initiatorAgreementPublicKey: point,
+                initiatorPQSigningPublicKey: alice.pqSigningPublicKey,
+                responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation,
+                responderPQSigningPublicKey: bob.pqSigningPublicKey, responderKEMPublicKey: bob.kemPublicKey
+            )
+        }
+        if EnvelopeDegenerateSharedSecretTests.nonCanonicalPoints.contains(pointHex) {
+            // `p` and `p+1` never reach key agreement: the wire shape check
+            // refuses them, here and in the ConnectRequest that carried them.
+            #expect(throws: ConnectError.nonCanonicalAgreementKey) { _ = try parties() }
+            #expect(throws: ConnectError.nonCanonicalAgreementKey) {
+                _ = try ConnectRequest(
+                    displayName: "Alice", signingDID: alice.did, agreementPublicKey: point, sentAt: sentAt,
+                    sessionId: sessionId, initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
+                )
+            }
+            return
+        }
+        // The other five pass the shape check — as they do in a real
+        // ConnectRequest — and the key schedule itself must refuse them.
+        _ = try ConnectRequest(
+            displayName: "Alice", signingDID: alice.did, agreementPublicKey: point, sentAt: sentAt,
+            sessionId: sessionId, initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment
+        )
+        let schedule = try parties()
+        // The responder's accept tag (X25519-keyed) cannot be made...
+        let acceptTranscript = try ConnectConfirmationTranscript(
+            leg: .accept, sessionId: sessionId, bindingHash: String(repeating: "a", count: 64),
+            initiatorDID: alice.did, initiatorAgreementPublicKey: point,
+            responderDID: bob.did, responderAgreementPublicKey: bob.agreement.publicKey.rawRepresentation
+        )
+        #expect(throws: ConnectKeyConfirmationError.degenerateAgreementKey) {
+            _ = try ConnectKeyConfirmation.tag(
+                for: acceptTranscript, myAgreementPrivateKey: bob.agreement, peerAgreementPublicKey: point
+            )
+        }
+        // ...and the responder's decapsulation refuses before any KEM work,
+        // whatever ciphertext arrives.
+        #expect(throws: PairSecretError.degenerateAgreementKey) {
+            _ = try PairSecret.decapsulate(PQFixture.kemCiphertext, for: schedule, myIdentity: bob)
+        }
+    }
+
+    @Test("an all-zero X25519 secret is refused by the derivation itself (the swift-crypto path)")
+    func allZeroSharedSecret() throws {
+        #expect(throws: PairSecretError.degenerateAgreementKey) {
+            _ = try PairSecret.derive(
+                x25519SharedSecret: Data(count: 32), xwingSharedSecret: Data(repeating: 1, count: 32),
+                pairId: "p", transcript: Data()
+            )
+        }
+        #expect(throws: PairSecretError.degenerateAgreementKey) {
+            _ = try PairSecret.derive(
+                x25519SharedSecret: Data(), xwingSharedSecret: Data(repeating: 1, count: 32),
+                pairId: "p", transcript: Data()
+            )
+        }
+        #expect(throws: PairSecretError.decapsulationFailed) {
+            _ = try PairSecret.derive(
+                x25519SharedSecret: Data(repeating: 1, count: 32), xwingSharedSecret: Data(count: 31),
+                pairId: "p", transcript: Data()
             )
         }
     }
@@ -286,7 +542,9 @@ struct PQCompositeSignatureTests {
         return JWS.compositeMessage(signingInput: signingInput, key: key)
     }
 
-    @Test("an honest composite token verifies, and its signature is mldsa(3309) || ed25519(64)")
+    private static let context = Data("dayward-composite-v1".utf8)
+
+    @Test("an honest composite token verifies; mldsa(3309, context = label) || ed25519(64)")
     func honestToken() throws {
         let alice = try identity(0x11)
         let jws = try JWS.sign(payload: Self.payload, with: alice.signer, purpose: .envelope)
@@ -294,8 +552,31 @@ struct PQCompositeSignatureTests {
         let signature = try #require(Base64URL.decode(String(jws.split(separator: ".")[2])))
         #expect(signature.count == PostQuantumSizes.compositeSignature)
         let message = Self.message(for: alice.publicIdentity.verifier)
-        #expect(alice.publicIdentity.pqSigning.isValidSignature(signature.prefix(3309), for: message))
+        #expect(alice.publicIdentity.pqSigning.isValidSignature(signature.prefix(3309), for: message, context: Self.context))
+        // The context is load-bearing: the same bytes do not verify without it.
+        #expect(!alice.publicIdentity.pqSigning.isValidSignature(signature.prefix(3309), for: message))
         #expect(alice.publicIdentity.signing.isValidSignature(signature.suffix(64), for: message))
+    }
+
+    @Test("an ML-DSA half made without the context is refused")
+    func mlDSAWithoutContext() throws {
+        let alice = try identity(0x11)
+        let message = Self.message(for: alice.publicIdentity.verifier)
+        let noContext = try alice.pqSigning.signature(for: message) + (try alice.signing.signature(for: message))
+        #expect(throws: JWSError.signatureVerificationFailed) {
+            _ = try JWS.verify(Self.token(signature: noContext), with: alice.publicIdentity.verifier, purpose: .envelope)
+        }
+    }
+
+    @Test("every composite header names Dayward's own alg, never the IETF draft's")
+    func algName() throws {
+        #expect(JWS.compositeAlgorithm == "DW-MLDSA65-Ed25519-v1")
+        for purpose in [JWSPurpose.envelope, .mandate, .connectAccept, .connectAck] {
+            let header = String(decoding: purpose.headerJSON, as: UTF8.self)
+            #expect(header.hasPrefix(#"{"alg":"DW-MLDSA65-Ed25519-v1","typ":"#), "\(header)")
+            #expect(purpose.isComposite)
+        }
+        #expect(!JWSPurpose.connectRequest.isComposite)
     }
 
     @Test("an Ed25519-only signature is refused")
@@ -317,7 +598,7 @@ struct PQCompositeSignatureTests {
     @Test("an ML-DSA-only signature is refused")
     func mlDSAOnly() throws {
         let alice = try identity(0x11)
-        let mlOnly = try alice.pqSigning.signature(for: Self.message(for: alice.publicIdentity.verifier))
+        let mlOnly = try alice.pqSigning.signature(for: Self.message(for: alice.publicIdentity.verifier), context: Self.context)
         #expect(mlOnly.count == PostQuantumSizes.mlDSA65Signature)
         #expect(throws: JWSError.invalidSignatureLength(PostQuantumSizes.mlDSA65Signature)) {
             _ = try JWS.verify(Self.token(signature: mlOnly), with: alice.publicIdentity.verifier, purpose: .envelope)
@@ -330,22 +611,46 @@ struct PQCompositeSignatureTests {
         }
     }
 
-    @Test("an honest 0.6 alg EdDSA token is refused at the header — no downgrade path")
+    @Test("an honest 0.6 alg EdDSA token is refused as legacyProtocol — no downgrade path")
     func legacyEdDSAHeader() throws {
         let alice = try identity(0x11)
         let legacy = try JWS.signRaw(
             payload: Self.payload, with: alice.signing,
             headerJSON: Data(#"{"alg":"EdDSA","typ":"rdv-env+jws"}"#.utf8)
         )
-        #expect(throws: JWSError.invalidHeader) {
+        #expect(throws: JWSError.legacyProtocol) {
             _ = try JWS.verify(legacy, with: alice.publicIdentity.verifier, purpose: .envelope)
         }
-        #expect(throws: JWSError.invalidHeader) {
+        #expect(throws: JWSError.legacyProtocol) {
             _ = try SignedEnvelope(jws: legacy).verifyAndExtract(with: alice.publicIdentity.verifier)
         }
     }
 
-    @Test("a 0.6 SignedConnectRequest (alg EdDSA, no PQ fields) is refused")
+    @Test("every 0.6 header literal is recognised as legacyProtocol before the purpose check, under every purpose")
+    func everyLegacyHeader() throws {
+        let alice = try identity(0x11)
+        let typs = ["rdv-env+jws", "rdv-mnd+jws", "rdv-connect-req+jws", "rdv-connect-acc+jws", "rdv-connect-ack+jws"]
+        #expect(JWSPurpose.legacyHeaders.count == 5)
+        for typ in typs {
+            let header = Data("{\"alg\":\"EdDSA\",\"typ\":\"\(typ)\"}".utf8)
+            #expect(JWSPurpose.legacyHeaders.contains(header))
+            let legacy = try JWS.signRaw(payload: Self.payload, with: alice.signing, headerJSON: header)
+            for purpose in [JWSPurpose.envelope, .mandate, .connectRequest, .connectAccept, .connectAck] {
+                #expect(throws: JWSError.legacyProtocol, "\(typ) under \(purpose)") {
+                    try JWS.requirePurposeHeader(legacy, purpose: purpose)
+                }
+            }
+        }
+        // Not every EdDSA header is legacy: the 0.7 request header is not, and
+        // a bare RFC 8037 header is simply the wrong header.
+        #expect(!JWSPurpose.legacyHeaders.contains(JWSPurpose.connectRequest.headerJSON))
+        let bare = try JWS.signRaw(payload: Self.payload, with: alice.signing, headerJSON: JWS.rfc8037BareHeaderJSON)
+        #expect(throws: JWSError.invalidHeader) {
+            try JWS.requirePurposeHeader(bare, purpose: .envelope)
+        }
+    }
+
+    @Test("a 0.6 SignedConnectRequest is refused as legacyProtocol, not as a forgery or a shape error")
     func legacyConnectRequest() throws {
         let alice = try identity(0x11)
         let legacyPayload = Data("""
@@ -356,12 +661,12 @@ struct PQCompositeSignatureTests {
             payload: legacyPayload, with: alice.signing,
             headerJSON: Data(#"{"alg":"EdDSA","typ":"rdv-connect-req+jws"}"#.utf8)
         )
-        #expect(throws: JWSError.invalidHeader) {
+        #expect(throws: JWSError.legacyProtocol) {
             _ = try SignedConnectRequest(jws: legacy).verifyAndExtract()
         }
     }
 
-    @Test("a signature checked against the wrong ML-DSA-65 key is refused, for envelopes and for the ack")
+    @Test("a signature checked against the wrong ML-DSA-65 key is refused")
     func wrongMLDSAKey() throws {
         let alice = try identity(0x11), bob = try identity(0x21), mallory = try identity(0x31)
         let signed = try SignedEnvelope.sign(
@@ -372,71 +677,91 @@ struct PQCompositeSignatureTests {
         #expect(throws: JWSError.signatureVerificationFailed) {
             _ = try signed.verifyAndExtract(with: wrongPin)
         }
-        let ack = try ConnectAck(
-            sessionId: sessionId, signingDID: alice.did, acceptHash: String(repeating: "7", count: 64),
-            keyConfirmation: Data(repeating: 1, count: 32)
-        )
-        let signedAck = try SignedConnectAck.sign(ack, with: alice.signer)
-        #expect(throws: JWSError.signatureVerificationFailed) {
-            _ = try signedAck.verifyAndExtract(initiatorPQSigningPublicKey: mallory.pqSigningPublicKey)
-        }
         #expect(throws: CompositeKeyError.invalidPostQuantumKey(31)) {
             _ = try CompositeVerifyingKey(did: alice.did, mlDSA65PublicKey: Data(repeating: 1, count: 31))
         }
     }
 
-    @Test("a request advertising an ML-DSA key its signer does not hold cannot be signed")
+    @Test("an accept advertising an ML-DSA key its signer does not hold cannot be signed")
     func advertisedPQKeyMustBeTheSigners() throws {
-        let alice = try identity(0x11), mallory = try identity(0x31)
-        let request = try ConnectRequest(
-            displayName: "Alice", signingDID: alice.did, agreementPublicKey: alice.agreement.publicKey.rawRepresentation,
-            sentAt: sentAt, sessionId: sessionId,
-            pqSigningPublicKey: mallory.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
+        let bob = try identity(0x21), mallory = try identity(0x31)
+        let accept = try ConnectAccept(
+            displayName: "Bob", signingDID: bob.did, agreementPublicKey: bob.agreement.publicKey.rawRepresentation,
+            sentAt: sentAt, sessionId: sessionId, requestHash: String(repeating: "a", count: 64),
+            keyConfirmation: Data(repeating: 0, count: 32),
+            pqSigningPublicKey: mallory.pqSigningPublicKey, kemPublicKey: bob.kemPublicKey
         )
         #expect(throws: SignedConnectError.signerNotAdvertisedPQKey) {
-            _ = try SignedConnectRequest.sign(request, with: alice.signer)
+            _ = try SignedConnectAccept.sign(accept, with: bob.signer)
         }
     }
 
-    @Test("an advertised ML-DSA key swapped after signing breaks the composite proof of possession")
+    @Test("an advertised ML-DSA key swapped after signing breaks the accept's composite proof of possession")
     func swappedAdvertisedPQKey() throws {
-        let alice = try identity(0x11), mallory = try identity(0x31)
-        let request = try ConnectRequest(
-            displayName: "Alice", signingDID: alice.did, agreementPublicKey: alice.agreement.publicKey.rawRepresentation,
-            sentAt: sentAt, sessionId: sessionId,
-            pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
+        let bob = try identity(0x21), mallory = try identity(0x31)
+        let accept = try ConnectAccept(
+            displayName: "Bob", signingDID: bob.did, agreementPublicKey: bob.agreement.publicKey.rawRepresentation,
+            sentAt: sentAt, sessionId: sessionId, requestHash: String(repeating: "a", count: 64),
+            keyConfirmation: Data(repeating: 0, count: 32),
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: bob.kemPublicKey
         )
-        let parts = try SignedConnectRequest.sign(request, with: alice.signer).jws.split(separator: ".").map(String.init)
+        let parts = try SignedConnectAccept.sign(accept, with: bob.signer).jws.split(separator: ".").map(String.init)
         let payload = try #require(Base64URL.decode(parts[1]))
         let swapped = String(decoding: payload, as: UTF8.self).replacingOccurrences(
-            of: alice.pqSigningPublicKey.base64EncodedString().replacingOccurrences(of: "/", with: "\\/"),
+            of: bob.pqSigningPublicKey.base64EncodedString().replacingOccurrences(of: "/", with: "\\/"),
             with: mallory.pqSigningPublicKey.base64EncodedString().replacingOccurrences(of: "/", with: "\\/")
         )
         #expect(swapped != String(decoding: payload, as: UTF8.self))
         let forged = "\(parts[0]).\(Base64URL.encode(Data(swapped.utf8))).\(parts[2])"
         #expect(throws: JWSError.signatureVerificationFailed) {
-            _ = try SignedConnectRequest(jws: forged).verifyAndExtract()
+            _ = try SignedConnectAccept(jws: forged).verifyAndExtract()
         }
     }
 
-    @Test("the one-scan wrapper refuses an ML-DSA key that differs from the one already pinned")
-    func wrapperCrossCheck() throws {
+    @Test("the one-scan wrapper: pinned and committed entry points refuse an ML-DSA key that differs")
+    func wrapperPinnedAndCommitted() throws {
         let alice = try identity(0x11), bob = try identity(0x21), mallory = try identity(0x31)
         let message = try OneScanFirstContactMessage.seal(
             plaintext: Data("x".utf8), from: bob, to: alice.publicIdentity, pairId: "mailbox"
         )
+        let bobAgreement = bob.agreement.publicKey.rawRepresentation
         #expect(throws: OneScanFirstContactError.senderPQSigningKeyMismatch) {
-            _ = try message.open(
+            _ = try message.openPinned(
                 with: alice.agreement, pairId: "mailbox", expectedRecipientDID: alice.did,
-                crossCheckPQSigningKey: mallory.pqSigningPublicKey
+                senderAgreementPublicKey: bobAgreement, senderPQSigningPublicKey: mallory.pqSigningPublicKey
             )
         }
+        #expect(throws: OneScanFirstContactError.senderPQSigningKeyCommitmentMismatch) {
+            _ = try message.openFirstContact(
+                with: alice.agreement, pairId: "mailbox", expectedRecipientDID: alice.did,
+                senderAgreementPublicKey: bobAgreement, senderPQSigningKeyCommitment: mallory.pqSigningKeyCommitment
+            )
+        }
+        #expect(throws: OneScanFirstContactError.senderAgreementKeyMismatch) {
+            _ = try message.openPinned(
+                with: alice.agreement, pairId: "mailbox", expectedRecipientDID: alice.did,
+                senderAgreementPublicKey: mallory.agreement.publicKey.rawRepresentation,
+                senderPQSigningPublicKey: bob.pqSigningPublicKey
+            )
+        }
+        // The honest pinned and committed opens succeed.
+        let pinned = try message.openPinned(
+            with: alice.agreement, pairId: "mailbox", expectedRecipientDID: alice.did,
+            senderAgreementPublicKey: bobAgreement, senderPQSigningPublicKey: bob.pqSigningPublicKey
+        )
+        #expect(pinned.plaintext == Data("x".utf8))
+        let committed = try message.openFirstContact(
+            with: alice.agreement, pairId: "mailbox", expectedRecipientDID: alice.did,
+            senderAgreementPublicKey: bobAgreement, senderPQSigningKeyCommitment: bob.pqSigningKeyCommitment
+        )
+        #expect(committed.senderPQSigningPublicKey == bob.pqSigningPublicKey)
+        // A relabelled key breaks the signature even on the first-contact path.
         let relabelled = try OneScanFirstContactMessage(
             senderAgreementPublicKey: message.senderAgreementPublicKey,
             senderPQSigningPublicKey: mallory.pqSigningPublicKey, envelope: message.envelope
         )
         #expect(throws: JWSError.signatureVerificationFailed) {
-            _ = try relabelled.open(with: alice.agreement, pairId: "mailbox", expectedRecipientDID: alice.did)
+            _ = try relabelled.openFirstContact(with: alice.agreement, pairId: "mailbox", expectedRecipientDID: alice.did)
         }
     }
 }
@@ -505,19 +830,34 @@ struct PQKnownAnswerTests {
         #expect(key.withUnsafeBytes { hex(Data($0)) } == "be12b91e40d2b90525364c778beb47b87b030b3fc50a6ec9c71d09785dd0a8cc")
     }
 
-    @Test("the transcript is LP of the label and all eight bound values, in role order")
+    @Test("the transcript is the ten role-ordered fields, each with a hand-written 4-byte big-endian length")
     func transcriptLayout() throws {
         let alice = try identity(0x11), bob = try identity(0x21)
         let parties = try PairFixture.parties(initiator: alice, responder: bob)
         let ciphertext = Data(repeating: 0x42, count: PostQuantumSizes.kemCiphertext)
-        let expected = ConnectKeyConfirmation.lengthPrefixed([
-            Data("dayward/pair-secret-transcript/v2".utf8),
-            Data(alice.did.utf8), alice.agreement.publicKey.rawRepresentation, alice.pqSigningPublicKey,
-            Data(bob.did.utf8), bob.agreement.publicKey.rawRepresentation, bob.pqSigningPublicKey,
-            alice.kemPublicKey, ciphertext
-        ])
-        #expect(parties.transcript(kemCiphertext: ciphertext) == expected)
+        // Written out by hand — NOT through `lengthPrefixed` — so a wrong
+        // prefix width, endianness or field order fails here.
+        // len("dayward/pair-secret-transcript/v2") = 33 = 0x21; a did:key for
+        // Ed25519 is 56 bytes = 0x38; X25519 32 = 0x20; ML-DSA-65 1952 =
+        // 0x07a0; the commitment 32 = 0x20; X-Wing pk 1216 = 0x04c0; X-Wing
+        // ct 1120 = 0x0460.
+        #expect(alice.did.utf8.count == 56 && bob.did.utf8.count == 56)
+        var expected = Data()
+        expected += hexData("00000021") + hexData("646179776172642f706169722d7365637265742d7472616e7363726970742f7632")
+        expected += hexData("00000038") + Data(alice.did.utf8)
+        expected += hexData("00000020") + alice.agreement.publicKey.rawRepresentation
+        expected += hexData("000007a0") + alice.pqSigningPublicKey
+        expected += hexData("00000020") + Data(SHA256.hash(data: alice.pqSigningPublicKey))
+        expected += hexData("00000038") + Data(bob.did.utf8)
+        expected += hexData("00000020") + bob.agreement.publicKey.rawRepresentation
+        expected += hexData("000007a0") + bob.pqSigningPublicKey
+        expected += hexData("000004c0") + bob.kemPublicKey
+        expected += hexData("00000460") + ciphertext
+        let transcript = parties.transcript(kemCiphertext: ciphertext)
+        #expect(transcript == expected)
+        #expect(transcript.count == 10 * 4 + 33 + 56 + 32 + 1952 + 32 + 56 + 32 + 1952 + 1216 + 1120)
         #expect(parties.pairId == PairID.derive(bob.did, alice.did))
+        #expect(parties.initiatorPQSigningKeyCommitment == alice.pqSigningKeyCommitment)
     }
 }
 
@@ -553,42 +893,59 @@ struct PQSizeTests {
         #expect(wire.count < 65_536)
     }
 
-    @Test("signed connect legs fit the 24 576-byte link payload cap")
-    func connectLinkSizes() throws {
+    @Test("the relay-carried connect legs (accept, ack) stay well under the relay's 64 KiB body cap")
+    func connectLegSizes() throws {
         let alice = try identity(0x11), bob = try identity(0x21)
-        let request = try ConnectRequest(
-            displayName: String(repeating: "A", count: 256), signingDID: alice.did,
-            agreementPublicKey: alice.agreement.publicKey.rawRepresentation, sentAt: sentAt,
-            sessionId: sessionId, pqSigningPublicKey: alice.pqSigningPublicKey, kemPublicKey: alice.kemPublicKey
-        )
-        let requestWire = try DaywardWireCoding.encoder().encode(try SignedConnectRequest.sign(request, with: alice.signer))
-        #expect(requestWire.count < 24_576, "measured \(requestWire.count) bytes")
         let accept = try ConnectAccept(
             displayName: String(repeating: "B", count: 256), signingDID: bob.did,
             agreementPublicKey: bob.agreement.publicKey.rawRepresentation, sentAt: sentAt, sessionId: sessionId,
             requestHash: String(repeating: "a", count: 64), keyConfirmation: Data(repeating: 0, count: 32),
-            pqSigningPublicKey: bob.pqSigningPublicKey,
-            kemCiphertext: Data(repeating: 0x42, count: PostQuantumSizes.kemCiphertext)
+            pqSigningPublicKey: bob.pqSigningPublicKey, kemPublicKey: bob.kemPublicKey
         )
         let acceptWire = try DaywardWireCoding.encoder().encode(try SignedConnectAccept.sign(accept, with: bob.signer))
         #expect(acceptWire.count < 24_576, "measured \(acceptWire.count) bytes")
+        let ack = try ConnectAck(
+            sessionId: sessionId, signingDID: alice.did, acceptHash: String(repeating: "a", count: 64),
+            keyConfirmation: Data(repeating: 0, count: 32),
+            pqSigningPublicKey: alice.pqSigningPublicKey, kemCiphertext: PQFixture.kemCiphertext
+        )
+        let ackWire = try DaywardWireCoding.encoder().encode(try SignedConnectAck.sign(ack, with: alice.signer))
+        #expect(ackWire.count < 24_576, "measured \(ackWire.count) bytes")
     }
 
-    @Test("the one-scan QR carries no post-quantum material: its fields are exactly the 0.6 ones")
-    func qrDoesNotGrow() throws {
+    @Test("the one-scan QR grows by the 32-byte ML-DSA key commitment only")
+    func qrGrowsByCommitmentOnly() throws {
         let alice = try identity(0x11)
         let invite = try OneScanInvite(
             initiatorDisplayName: "Alice", capability: try OneScanCapability(bytes: [UInt8](repeating: 0xF0, count: OneScanCapability.byteCount)),
             initiatorDID: alice.did, initiatorAgreementPublicKey: alice.agreement.publicKey.rawRepresentation,
+            initiatorPQSigningKeyCommitment: alice.pqSigningKeyCommitment,
             sessionId: sessionId, expiresAt: sentAt.addingTimeInterval(300)
         )
-        let json = try JSONSerialization.jsonObject(with: try DaywardWireCoding.encoder().encode(invite)) as? [String: Any]
+        let canonical = try DaywardWireCoding.encoder().encode(invite)
+        let json = try JSONSerialization.jsonObject(with: canonical) as? [String: Any]
         #expect(Set((json ?? [:]).keys) == [
             "capability", "expires_at", "initiator_agreement_public_key", "initiator_did",
-            "initiator_display_name", "session_id"
+            "initiator_display_name", "initiator_pq_signing_key_commitment", "session_id"
         ])
-        #expect(try OneScanQRCode.encode(invite).utf8.count < 600)
+        // The 0.6 field set, re-encoded canonically from the same values,
+        // differs by exactly the commitment member:
+        // `"initiator_pq_signing_key_commitment":"<44 base64 chars>",` = 85 bytes.
+        var legacy = json ?? [:]
+        legacy.removeValue(forKey: "initiator_pq_signing_key_commitment")
+        let legacyBytes = try JSONSerialization.data(withJSONObject: legacy, options: [.sortedKeys, .withoutEscapingSlashes])
+        let currentBytes = try JSONSerialization.data(withJSONObject: json ?? [:], options: [.sortedKeys, .withoutEscapingSlashes])
+        #expect(currentBytes.count - legacyBytes.count == 85)
+        // The QR text for these fixed inputs: pinned exactly.
+        let text = try OneScanQRCode.encode(invite)
+        #expect(text.utf8.count == "rdv1p:".count + (canonical.count * 4 + 2) / 3)
+        #expect(text.utf8.count == Self.pinnedQRTextLength, "measured \(text.utf8.count) characters")
     }
+
+    /// `OneScanQRCode.encode` of `qrGrowsByCommitmentOnly`'s invite (measured
+    /// 2026-12-03). The same invite without the commitment is 85 canonical
+    /// bytes, so about 113 base64url characters, shorter.
+    static let pinnedQRTextLength = 556
 
     @Test("PairSecret: 32 raw bytes, redacted description, not Codable")
     func pairSecretHygiene() throws {
@@ -602,6 +959,14 @@ struct PQSizeTests {
         #expect(throws: PairSecretError.invalidLength(31)) {
             _ = try PairSecret(rawRepresentation: Data(count: 31))
         }
+        #expect(throws: PairSecretError.degenerateSecret) {
+            _ = try PairSecret(rawRepresentation: Data(count: 32))
+        }
+        // Mirror and dump show nothing of the key either.
+        #expect(Mirror(reflecting: secret).children.isEmpty)
+        var dumped = ""
+        dump(secret, to: &dumped)
+        #expect(!dumped.lowercased().contains("abab"), "\(dumped)")
     }
 
     @Test("a persisted identity restores the same DID, ML-DSA-65 key and X-Wing key")
