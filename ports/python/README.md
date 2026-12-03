@@ -1,19 +1,29 @@
 # dayward: the Dayward protocol in Python
 
 A library for the [Dayward protocol](../../README.md): `did:key` identities, the three-leg connect
-handshake, sealed and signed envelopes, link carriage and the relay mailbox client. It implements the
-message formats and the cryptography; storage, user interface and human approval are yours.
+handshake and one-scan QR pairing, the hybrid post-quantum pair secret, sealed and composite-signed
+envelopes, link carriage and the relay mailbox client. It implements the message formats and the
+cryptography; storage, user interface and human approval are yours.
+
+> **Status: wire 0.2 (Dayward 0.7).** All 330 cases of the fifteen vector sets in
+> [`Spec/vectors/`](../../Spec/vectors/) pass. Pairing is hybrid: X25519 and X-Wing
+> (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-09) feed the `PairSecret`, and envelopes and
+> PQ carriers carry a composite ML-DSA-65 + Ed25519 signature (`DW-MLDSA65-Ed25519-v1`). Wire 0.1
+> (Dayward 0.6) peers are refused as `legacy_protocol`, never served.
 
 Requires Python 3.11 or later. The only runtime dependency is
-[`cryptography`](https://pypi.org/project/cryptography/). Install a current release of it; the port is
-tested with 46.0.
+[`cryptography`](https://pypi.org/project/cryptography/) **51.0.0 or later**: it provides Ed25519,
+X25519, HKDF, ChaCha20-Poly1305, ML-DSA-65 with a context string and ML-KEM-768 from a 64-byte seed.
+The X-Wing combiner (SHAKE256 key expansion, SHA3-256 combiner) is written here from the draft with
+`hashlib`. No pure-Python lattice code is involved. The port is checked against the draft's Appendix C
+vectors and the FIPS 203/204 known-answer files shipped with `cryptography_vectors` 51.0.0.
 
 ## Install
 
 The package is not on PyPI. Install it from a tag:
 
 ```bash
-pip install "dayward @ git+https://github.com/idttm/dayward.git@v0.6.0#subdirectory=ports/python"
+pip install "dayward @ git+https://github.com/idttm/dayward.git@v0.7.0#subdirectory=ports/python"
 ```
 
 or from a checkout:
@@ -22,226 +32,162 @@ or from a checkout:
 pip install -e ports/python
 ```
 
-## Seal a message
+## Identity
 
 ```python
-from dayward import (
-    Identity, derive_mailbox_address, derive_pair_id, open_signed_envelope, seal_signed_envelope,
-)
+from dayward import Identity
 
-alice, bob = Identity.generate(), Identity.generate()      # one identity PER PEER
-pair_id = derive_pair_id(alice.did, bob.did)               # sorted, so both sides agree
-
-signed = seal_signed_envelope(
-    b"hello",
-    signing_private_key=alice.signing_key,
-    sender_agreement_private_key=alice.agreement_private_bytes,
-    recipient_agreement_public_key=bob.agreement_public_key,
-    sender_did=alice.did, recipient_did=bob.did, pair_id=pair_id,
+alice = Identity.generate()      # Ed25519 + X25519 + ML-DSA-65 + X-Wing; one identity PER PEER
+seeds = dict(
+    signing=alice.signing_private_bytes,           # 32 bytes each: persist these four
+    agreement=alice.agreement_private_bytes,
+    pq_signing_seed=alice.pq_signing_seed,
+    kem_seed=alice.kem_key.seed,
 )
-
-_, plaintext = open_signed_envelope(
-    signed,
-    peer_signing_public_key=alice.signing_public_key,      # from YOUR record of the pair
-    recipient_agreement_private_key=bob.agreement_private_bytes,
-    sender_agreement_public_key=alice.agreement_public_key,
-    pair_id=pair_id, expected_recipient_did=bob.did,
-)
-
-mailbox = derive_mailbox_address(
-    private_key=alice.agreement_private_bytes,
-    peer_public_key=bob.agreement_public_key,
-    pair_id=pair_id,
-)
+assert Identity.from_private_bytes(**seeds).did == alice.did
 ```
 
-`mailbox` is the relay mailbox id of an active pair
-([TRANSPORT §13.11](../../Spec/TRANSPORT.md#1311-the-long-term-mailbox-address--derived-from-the-shared-secret-not-from-the-pairid)).
-Never use the bare `pair_id` there: anyone who saw both DIDs can compute it and fill the mailbox. The
-`pair_id` stays the envelope's `pair_id` and the dedupe key, and the one-scan deposit mailbox keeps
-its own id. Both peers must use the same rule.
-
-## Send it through a relay
-
-There is no public relay. Run your own and use its origin.
-
-```python
-from uuid import uuid4
-from dayward import DaywardError, RelayClient, SignedEnvelope
-
-relay = RelayClient("https://relay.example.com")
-relay.append(
-    mailbox,
-    message_id=str(uuid4()),                               # reuse the id on retry
-    body=signed.to_canonical_bytes().decode(),             # {"jws":"…"}
-)
-
-for message in relay.drain(mailbox, since=0):
-    try:
-        envelope, plaintext = open_signed_envelope(
-            SignedEnvelope.from_canonical_bytes(message.body),
-            peer_signing_public_key=alice.signing_public_key,
-            recipient_agreement_private_key=bob.agreement_private_bytes,
-            sender_agreement_public_key=alice.agreement_public_key,
-            pair_id=pair_id, expected_recipient_did=bob.did,
-        )
-    except DaywardError:
-        continue                                           # not from this peer, skip the row
-```
-
-Anyone who holds the mailbox id can write to it, so a body that fails to parse or to open must be
-skipped, not treated as a reason to stop. `drain` pages until an empty page, asks for smaller pages
-when one is over `max_response_bytes`, and advances its cursor only for a safe, self-consistent page.
-`RelayError` with `RESPONSE_TOO_LARGE` means one row alone did not fit. Network failures are `OSError`
-(`urllib.error.URLError`, `TimeoutError`, `ConnectionError`). `timeout` is per HTTP exchange: one call
-that asks for smaller pages, or drains several, makes several exchanges and can take several times as
-long.
+The DID is still the Ed25519 `did:key`. The ML-DSA-65 key is not in the DID: a peer learns it during
+pairing (committed to by SHA-256 in leg 1 or the QR) and **pins** it.
 
 ## Connect two peers
 
-The handshake is three signed messages that a **human** carries: a link pasted into a chat, a scanned
-code. Both devices are in one process here for brevity.
+The handshake is three EdDSA-signed links that a **human** carries, plus two composite-signed PQ
+carriers that ride the relay because they do not fit in a link (a link stays under 1 536 bytes).
+Each carrier is POSTed **before** its link is shared. Both devices are in one process here.
 
 ```python
 from datetime import datetime, timezone
-from uuid import uuid4
-
 from dayward import (
-    ConfirmationLeg, ConnectAccept, ConnectAck, ConnectRequest, Identity, JWSPurpose, LinkKind,
-    SignedEnvelope, build_connect_link, confirmation_tag, decode_did_key, parse_link,
-    verify_compact, verify_confirmation_tag,
-)
-from dayward.connect import (
-    check_freshness, jws_digest, role_slots_for_produce, role_slots_for_verify,
+    Identity, LinkKind, RelayClient, complete_as_responder, make_accept, make_ack, make_request,
+    open_connect_link,
 )
 
-HOST = "share.example.com"                                 # your own link host
+relay = RelayClient("https://relay.example.com")           # your own relay
+fetch = lambda mailbox: [m.body for m in relay.drain(mailbox)]
 alice, bob = Identity.generate(), Identity.generate()
-session_id, now = str(uuid4()), datetime.now(timezone.utc)
+now = datetime.now(timezone.utc)
 
+# leg 1 (Alice): persist `request`; it holds the exact JWS the ack is checked against.
+request = make_request(alice, display_name="Alice")
+send_to_bob(request.link)
 
-def wrap(jws: str) -> bytes:
-    return SignedEnvelope(jws=jws).to_canonical_bytes()    # {"jws":"…"}, the same for every leg
+# leg 2 (Bob): grammar, caps, pinned purpose, proof of possession, session binding, freshness.
+leg1 = open_connect_link(request.link, LinkKind.CONNECT_REQUEST, now=now)
+# Show leg1.body.display_name to a human and get an affirmative action HERE.
+accept = make_accept(bob, leg1, display_name="Bob")
+relay.append(accept.carrier.mailbox, message_id=accept.carrier.message_id, body=accept.carrier.body)
+store(accept.awaiting)                                     # Bob's awaiting-ack row
+send_to_alice(accept.link)
 
+# leg 3 (Alice): session, peer, request_hash, X25519 tag, then the accept carrier; encapsulate.
+leg2 = open_connect_link(accept.link, LinkKind.CONNECT_ACCEPT, now=now)
+ack = make_ack(alice, request, leg2, fetch_carriers=fetch)
+relay.append(ack.carrier.mailbox, message_id=ack.carrier.message_id, body=ack.carrier.body)
+store(ack.link)                                            # mint and keep it BEFORE activating
+activate(ack.pair)
+send_to_bob(ack.link)
 
-# ---- leg 1: Alice mints a request and sends the link to Bob, out of band.
-request = ConnectRequest(
-    display_name="Alice", signing_did=alice.did,
-    agreement_public_key=alice.agreement_public_key,
-    sent_at=now, session_id=session_id,
-)
-leg1 = alice.sign(request.to_canonical_bytes(), JWSPurpose.CONNECT_REQUEST)
-link1 = build_connect_link(
-    kind=LinkKind.CONNECT_REQUEST, session_id=session_id, payload=wrap(leg1), host=HOST,
-)
-
-# ---- leg 2: Bob parses, verifies, ASKS A HUMAN, then answers with a confirmation tag.
-received = parse_link(link1, host=HOST).decode_payload()   # grammar, size caps, pinned purpose
-verify_compact(received.jws, JWSPurpose.CONNECT_REQUEST,   # proof of possession
-               decode_did_key(received.body.signing_did))
-check_freshness(received.body.sent_at, now=now)
-# Show received.body.display_name to a human and get an affirmative action HERE.
-# Nothing may be persisted as a relationship before that.
-bob_slots = role_slots_for_produce(                        # keyed by ROLE, never by sender
-    my_did=bob.did, my_agreement_public_key=bob.agreement_public_key,
-    peer_did=received.body.signing_did,
-    peer_agreement_public_key=received.body.agreement_public_key,
-    i_am_initiator=False,
-)
-accept = ConnectAccept(
-    display_name="Bob", signing_did=bob.did,
-    agreement_public_key=bob.agreement_public_key,
-    sent_at=now, session_id=session_id,
-    request_hash=jws_digest(received.jws),                 # over the STRING as sent
-    key_confirmation=confirmation_tag(
-        leg=ConfirmationLeg.ACCEPT, session_id=session_id,
-        binding_hash=jws_digest(received.jws), slots=bob_slots,
-        my_agreement_private_key=bob.agreement_private_bytes,
-        peer_agreement_public_key=received.body.agreement_public_key,
-    ),
-)
-leg2 = bob.sign(accept.to_canonical_bytes(), JWSPurpose.CONNECT_ACCEPT)
-link2 = build_connect_link(
-    kind=LinkKind.CONNECT_ACCEPT, session_id=session_id, payload=wrap(leg2), host=HOST,
-)
-
-# ---- leg 3: Alice verifies Bob's tag against the request SHE sent, and acknowledges.
-reply = parse_link(link2, host=HOST).decode_payload()
-verify_compact(reply.jws, JWSPurpose.CONNECT_ACCEPT, decode_did_key(reply.body.signing_did))
-check_freshness(reply.body.sent_at, now=now)
-assert reply.body.request_hash == jws_digest(leg1)
-alice_slots = role_slots_for_verify(
-    my_did=alice.did, my_agreement_public_key=alice.agreement_public_key,
-    peer_did=reply.body.signing_did,
-    peer_agreement_public_key=reply.body.agreement_public_key,
-    i_am_initiator=True,
-)
-verify_confirmation_tag(
-    reply.body.key_confirmation, leg=ConfirmationLeg.ACCEPT, session_id=session_id,
-    binding_hash=jws_digest(leg1), slots=alice_slots,
-    my_agreement_private_key=alice.agreement_private_bytes,
-    peer_agreement_public_key=reply.body.agreement_public_key,
-)
-# Alice's human approves here as well, before she stores the pair.
-ack = ConnectAck(
-    session_id=session_id, signing_did=alice.did, accept_hash=jws_digest(reply.jws),
-    key_confirmation=confirmation_tag(
-        leg=ConfirmationLeg.ACK, session_id=session_id,
-        binding_hash=jws_digest(reply.jws), slots=alice_slots,
-        my_agreement_private_key=alice.agreement_private_bytes,
-        peer_agreement_public_key=reply.body.agreement_public_key,
-    ),
-)
-leg3 = alice.sign(ack.to_canonical_bytes(), JWSPurpose.CONNECT_ACK)
-link3 = build_connect_link(
-    kind=LinkKind.CONNECT_ACK, session_id=session_id, payload=wrap(leg3), host=HOST,
-)
-
-# ---- Bob checks leg 3 against his STORED row (bob_slots, leg2), never against the ack itself.
-final = parse_link(link3, host=HOST).decode_payload()
-verify_compact(final.jws, JWSPurpose.CONNECT_ACK, decode_did_key(bob_slots.initiator_did))
-assert final.body.signing_did == bob_slots.initiator_did
-assert final.body.accept_hash == jws_digest(leg2)
-verify_confirmation_tag(
-    final.body.key_confirmation, leg=ConfirmationLeg.ACK, session_id=session_id,
-    binding_hash=jws_digest(leg2), slots=bob_slots,
-    my_agreement_private_key=bob.agreement_private_bytes,
-    peer_agreement_public_key=bob_slots.initiator_agreement_public_key,
-)
+# Bob: session, signer = recorded initiator, accept_hash, ack carrier + leg-1 commitment,
+# decapsulate, PairSecret-keyed ack tag.  Nothing is written before it returns.
+leg3 = open_connect_link(ack.link, LinkKind.CONNECT_ACK)
+activate(complete_as_responder(bob, accept.awaiting, leg3, fetch_carriers=fetch))
 ```
+
+Every refusal is a `DaywardError` with a stable `reason`: `LinkError` (`stage` says which gate),
+`ConnectFlowError` (`session_mismatch`, `peer_mismatch`, `request_hash_mismatch`,
+`accept_hash_mismatch`, `key_confirmation_failed`, `carrier_missing`, `carrier_too_large`,
+`carrier_hash_mismatch`, `carrier_signer_mismatch`, `carrier_binding_mismatch`,
+`pq_signing_key_commitment_mismatch`), `JWSError`, `PairSecretError`. An ack link older than the
+relay's 30-day retention fails as `carrier_missing`: ask for a new link.
+
+## One-scan pairing
+
+```python
+from datetime import timedelta
+from dayward import one_scan as os
+
+shown = os.make_invite(alice, display_name="Alice", session_id=sid, expires_at=now + timedelta(minutes=5))
+show_qr(shown.qr_text)                                     # the QR commits to Alice's ML-DSA-65 key
+
+scanned = os.scan_invite(qr_text)                          # Bob; hashes the RAW scanned bytes
+sent = os.make_deposit(scanned, bob, display_name="Bob")   # post sent.body to scanned.mid
+
+received = os.open_deposit(body, shown=shown, initiator=alice)   # lock ONE deposit durably first
+receipt = os.make_lock_receipt(received, shown=shown, initiator=alice)
+
+_, pinned = os.open_lock_receipt(receipt, scanned=scanned, responder=bob, sent=sent)
+# Both show os.shower_check_code(...) / os.scanner_check_code(...); each human confirms.
+confirm, alice_pair = os.make_confirm(received, shown=shown, initiator=alice)   # X-Wing encapsulation
+bob_pair = os.open_confirm(confirm, scanned=scanned, responder=bob, sent=sent,
+                           pinned_pq_signing_public_key=pinned)
+```
+
+The scanner checks the shower's ML-DSA-65 key against the QR commitment **before** it verifies
+anything, then pins it; the shower requires the wrapper's keys to equal the signed deposit's. A
+Dayward 0.6 QR (no commitment) is refused as `legacy_protocol`. Decline with
+`make_shower_decline` / `make_scanner_decline` and check for one immediately before activating.
+
+## Seal a message
+
+```python
+from dayward import open_signed_envelope, seal_signed_envelope
+
+signed = seal_signed_envelope(
+    b"hello", signing_key=alice.composite_signing_key, pair_secret=alice_pair.pair_secret,
+    sender_did=alice.did, recipient_did=bob.did, pair_id=alice_pair.pair_id,
+)
+_, plaintext = open_signed_envelope(
+    signed,
+    peer_verifying_key=bob_pair.peer_verifying_key,        # DID key + PINNED ML-DSA-65 key, from YOUR record
+    pair_secret=bob_pair.pair_secret, pair_id=bob_pair.pair_id, expected_recipient_did=bob.did,
+)
+relay.append(alice_pair.mailbox_address, message_id=str(uuid4()), body=signed.to_canonical_bytes().decode())
+```
+
+`mailbox_address` is the relay mailbox id of an active pair
+([TRANSPORT §13.11](../../Spec/TRANSPORT.md)), keyed from the `PairSecret`. Never use the bare
+`pair_id` there: anyone who saw both DIDs can compute it. The `pair_id` stays the envelope's
+`pair_id` and the dedupe key; the one-scan bootstrap mailbox keeps its own id.
+
+## Send it through a relay
+
+There is no public relay. Run your own and use its origin. Anyone who holds a mailbox id can write
+to it, so a body that fails to parse or to open must be skipped, not treated as a reason to stop.
+`drain` pages until an empty page, asks for smaller pages when one is over `max_response_bytes`, and
+advances its cursor only for a safe, self-consistent page. Reuse a `message_id` on retry; a carrier's
+`message_id` is its hash, so its retry is idempotent by construction. Network failures are `OSError`.
 
 ## Rules the library cannot enforce for you
 
-* `peer_signing_public_key` and `sender_agreement_public_key` come from **your own stored record** of
-  the pair, never from the message you are opening. `open_signed_envelope` derives the signer's DID
-  from that key and requires it to equal `sender_did`, so nobody can strip the signature and sign the
-  same bytes with their own key.
-* Role slots are keyed by **initiator/responder**, not by who sent the leg.
-* Deduplicate on `(pair_id, header.message_id)` before any side effect. The envelope has no replay
-  protection.
-* Keep the compact JWS string as received. `request_hash` and `accept_hash` are digests of that
-  string.
-* `OneScanFirstContactMessage.open` does not authenticate the wrapper's
-  `sender_agreement_public_key`. Use the key inside the signed payload and reject the message when the
-  two differ. See also [one-scan entry points](../README.md#one-scan-entry-points).
+* `peer_verifying_key` (the DID's Ed25519 key and the **pinned** ML-DSA-65 key) and the `PairSecret`
+  come from **your own stored record** of the pair, never from the message you are opening.
+* Persist `OutgoingRequest` (initiator) and `AwaitingAck` (responder); the next leg is checked against
+  them, never against the message in hand.
+* POST a carrier before sharing its link; persist the ack link before activating (PROTOCOL §8.8).
+* Deduplicate on `(pair_id, header.message_id)` before any side effect.
+* Keep the compact JWS string as received. `request_hash` and `accept_hash` are digests of that string.
+* One-scan: lock one deposit atomically and durably, verify the lock receipt before showing the check
+  code, keep human approval separate, re-read the clock before every irreversible step.
 * `LINK_HOST` is the host the conformance vectors use. Pass your own `host`.
-* A link's scheme and host are case-sensitive, and whitespace is refused. Your application trims pasted
-  text before it calls `parse_link`.
 
 ## API map
 
 | Module | What it holds |
 |---|---|
 | `did_key` | `did:key` encode and decode, point validation |
-| `pair_id`, `mailbox_address` | the pair identifier; the secret mailbox address |
-| `identity` | an Ed25519 and X25519 key pair and its DID |
-| `jws` | compact JWS with five pinned purposes |
+| `pair_id`, `mailbox_address` | the pair identifier; the PairSecret-keyed mailbox address |
+| `identity` | Ed25519, X25519, ML-DSA-65 and X-Wing keys and the DID |
+| `pq` | X-Wing (draft-09), ML-DSA-65 from seed, the composite signature and its `M'` |
+| `pair_secret` | the hybrid `PairSecret` (§8.9), both transcripts, `EstablishedPair` |
+| `jws` | compact JWS with seven pinned purposes; legacy 0.6 headers refused first |
 | `canonical` | canonical JSON, strict JSON decoding, timestamps |
-| `wire` | message header, all nine `body_type` values, connect legs, envelope types |
-| `envelope` | seal, open, sign, verify |
-| `key_confirmation`, `connect` | `rdv-kc-v1` tags; leg hashes, freshness, role slots |
-| `one_scan` | QR, deposit, receipt, confirm, decline, check code, first-contact envelope |
-| `links` | `/i/` and `/connect*` links, size caps before decode |
+| `wire` | message header, every `body_type`, connect legs and carriers, envelope types |
+| `envelope` | PairSecret and bootstrap (one-scan) seal and open, composite sign and verify |
+| `key_confirmation` | `rdv-kc-v1` X25519 tags and `dayward/kc/v2` PairSecret tags |
+| `connect` | the connect flow, PQ carriers, leg hashes, freshness, role slots |
+| `one_scan` | QR, deposit, receipt, confirm, decline, check code, first-contact wrapper, the flow |
+| `links` | `/i/` (`#p=`) and `/connect*` (`#j=<compact JWS>`) links, size caps before decode |
 | `relay` | relay DTOs, error mapping, cursor rule, synchronous HTTP client |
 | `errors` | one exception per domain, each with a stable reason string |
 | `conformance` | the vector runner |
@@ -255,8 +201,9 @@ python -m pytest
 python -m dayward.conformance --profile full --json
 ```
 
-The full profile runs all 286 cases of the twelve vector sets and checks their counts and digest
-against `Spec/vector_manifest.json`. A missing set or a skipped case fails it. There is also a `core`
+The full profile runs all 330 cases of the fifteen vector sets in `Spec/vectors` (override with
+`DAYWARD_VECTORS` or `--vectors`) and checks their counts and digest against
+`Spec/vector_manifest.json`. A missing set or a skipped case fails it. There is also a `core`
 profile that leaves out one-scan and never claims full conformance. See
 [docs/CONFORMANCE.md](../../docs/CONFORMANCE.md). Conformance does not certify an application's
 storage, consent or user interface.
@@ -265,23 +212,26 @@ storage, consent or user interface.
 
 | | Why |
 |---|---|
-| The connect state machine and persistence | Its security rests on values in your storage. `dayward.connect` gives you the arithmetic. |
-| Deduplication | Mandatory ([MESSAGES §9.5](../../Spec/MESSAGES.md#95-deduplication-is-mandatory)) and storage-shaped. |
-| Freshness at parse time | `check_freshness` takes your `now`; the 72 h / 5 min numbers are application policy. |
+| Persistence and the state transitions | Their security rests on values in your storage. The flow functions return what to store. |
+| Deduplication | Mandatory ([MESSAGES §9.5](../../Spec/MESSAGES.md)) and storage-shaped. |
+| Derandomized X-Wing encapsulation | `cryptography` encapsulates with fresh randomness only; the draft's encapsulation vectors are checked by decapsulation. |
 | `Mandate` | No `body_type` carries one. `JWSPurpose.MANDATE` verifies one you already hold. |
-| Retry scheduling | `RelayError.retry_after_seconds` and `RelayErrorCode.is_retryable` say what to do. `mailbox_full` is not retryable. |
+| Retry scheduling | `RelayError.retry_after_seconds` and `RelayErrorCode.is_retryable` say what to do. |
 | An async client | Override `RelayClient._request` to use another HTTP library. |
 | `meet.group.v1`, `task.handoff.v1` | Reserved names with no wire shape. |
-| Task delivery (MESSAGES §11) | `TaskState` and its transition rule are here; nothing transmits a task. |
 
 ## Choices the specification leaves open
 
-* A `/connect*` link reports every grammar failure as `invalid_link`, but keeps `payload_too_large`
-  and `wrong_host` distinct.
-* `undecodable` and `response_too_large` are this client's own relay codes and are never adopted from
-  a response body.
-* Links are checked on the raw string: exactly `https://<host>/`, with no userinfo, port, query,
-  percent-escape, dot segment, space or control character.
+* A `/connect*` link reports every grammar failure as `invalid_link` (a 0.6 `#p=` fragment included),
+  but keeps `payload_too_large` and `wrong_host` distinct. A 0.6 leg inside a `#j=` link is
+  `legacy_protocol` at the purpose gate.
+* `build_connect_link` refuses a link over 1 536 UTF-8 bytes (`link_too_long`); `parse_link` applies
+  only the 32 768-byte fragment and 24 576-byte payload caps.
+* A low-order X25519 point inside an X-Wing ciphertext is refused (`decapsulation_failed`) instead of
+  yielding an all-zero `ss_X`.
+* A later one-scan message whose ML-DSA-65 key differs from the pinned one is
+  `pinned_pq_signing_key_mismatch`.
+* `undecodable` and `response_too_large` are this client's own relay codes.
 
 ## Licence
 
