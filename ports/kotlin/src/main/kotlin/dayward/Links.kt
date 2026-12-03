@@ -9,6 +9,8 @@ import dayward.internal.*
 const val LINK_HOST = "share.example.com"
 private const val LINK_SCHEME = "https://"
 const val FRAGMENT_PREFIX = "p="
+const val CONNECT_FRAGMENT_PREFIX = "j="
+const val MAX_CONNECT_LINK_UTF8_BYTES = 1536
 const val MAX_FRAGMENT_UTF8_BYTES = 32768
 const val MAX_DECODED_PAYLOAD_BYTES = 24576
 const val MAX_CONTEXT_ID_SCALARS = 128
@@ -33,8 +35,8 @@ enum class LinkKind(val pathPrefix: String, val purpose: JwsPurpose?) {
 
 data class ParsedLink(val kind: LinkKind, val identifier: String, val payload: ByteArray, val url: String) {
     /**
-     * The carried [ProtocolMessage] (`/i/` links) or [SignedConnectLeg] (connect links). Neither is
-     * authenticated: a connect leg's signature still has to be verified, see [SignedConnectLeg].
+     * The carried [ProtocolMessage] (`/i/` links) or [SignedConnectLeg] (connect links; [payload] is
+     * then the compact JWS's UTF-8). Neither is authenticated: a connect leg's signature still has to be verified, see [SignedConnectLeg].
      */
     fun decodePayload(): Any {
         return when (kind) {
@@ -50,13 +52,18 @@ data class ParsedLink(val kind: LinkKind, val identifier: String, val payload: B
     }
     private fun decodeConnect(): SignedConnectLeg {
         val purpose = kind.purpose ?: throw DaywardError("malformed_payload")
-        val jwsStr = try { requireString(asObject(parseJson(payload)), "jws") } catch (e: DaywardError) { throw DaywardError("malformed_payload", e.message) }
+        // Since wire 0.2 the fragment after `j=` IS the compact JWS (TRANSPORT.md §14.2).
+        val jwsStr = String(payload, Charsets.UTF_8)
         // The header is checked before the payload is decoded (PROTOCOL.md §5.3): a leg carried on
         // the wrong path is a failed proof of possession, not a shape problem.
-        val bodyBytes = try { peekPayload(jwsStr, purpose) } catch (e: DaywardError) {
+        val (_, payloadSeg, _) = try { checkHeader(jwsStr, purpose) } catch (e: DaywardError) {
             if (e.code == "invalid_header") throw DaywardError("proof_of_possession_failed", e.message)
             throw e
         }
+        // TRANSPORT.md §14.4: for a connect link the decoded-payload cap bounds the JWS payload segment.
+        if (payloadSeg.length.toLong() * 3 / 4 > MAX_DECODED_PAYLOAD_BYTES) throw DaywardError("payload_too_large", "decoded over cap")
+        val bodyBytes = fromBase64Url(payloadSeg)
+        if (bodyBytes.size > MAX_DECODED_PAYLOAD_BYTES) throw DaywardError("payload_too_large", "decoded over cap")
         val bodyObj = try { asObject(parseJson(bodyBytes)) } catch (e: DaywardError) { throw DaywardError("malformed_payload", e.message) }
         val sessionId: String
         val body: Any
@@ -141,17 +148,23 @@ fun parseLink(url: String, host: String = LINK_HOST, expected: LinkKind? = null)
     if (expected != null && found != expected) throw DaywardError("unsupported_path", "not a ${expected.pathPrefix} link")
     kind = found
     segment = seg!!
-    val collapseInvalidLink = kind != LinkKind.INVITE
+    fun refuse(reason: String): DaywardError = DaywardError(reason, reason)
 
-    fun refuse(reason: String): DaywardError {
-        return DaywardError(if (collapseInvalidLink) "invalid_link" else reason, reason)
-    }
-
-    if (segment.isEmpty()) throw refuse("missing_context_id")
+    if (segment.isEmpty()) throw DaywardError(if (kind == LinkKind.INVITE) "missing_context_id" else "invalid_link", "an empty path segment")
     if (kind == LinkKind.INVITE) {
         if (!CONTEXT_ID_REGEX.matches(segment)) throw DaywardError("invalid_context_id", segment)
     } else {
         if (!UUID_REGEX.matches(segment)) throw DaywardError("invalid_link", "connect segment must be UUID")
+    }
+    if (kind != LinkKind.INVITE) {
+        // Connect links: `#j=<compact JWS>` (wire 0.2). The 0.6 `p=` grammar is refused as
+        // `invalid_link`; any other fragment problem is `invalid_fragment_payload`.
+        if (fragment.startsWith(FRAGMENT_PREFIX)) throw DaywardError("invalid_link", "a Dayward 0.6 p= fragment on a connect path")
+        if (!fragment.startsWith(CONNECT_FRAGMENT_PREFIX)) throw DaywardError("invalid_fragment_payload", "a connect fragment begins with j=")
+        val jws = fragment.substring(CONNECT_FRAGMENT_PREFIX.length)
+        if (jws.isEmpty()) throw DaywardError("invalid_fragment_payload", "empty j= fragment")
+        if (utf8ByteLength(jws) > MAX_FRAGMENT_UTF8_BYTES) throw DaywardError("payload_too_large", "fragment over cap")
+        return ParsedLink(kind, segment, utf8(jws), url)
     }
     if (fragment.isEmpty()) throw refuse("missing_fragment")
     if (!fragment.startsWith(FRAGMENT_PREFIX)) throw refuse("invalid_fragment_payload")
@@ -161,8 +174,7 @@ fun parseLink(url: String, host: String = LINK_HOST, expected: LinkKind? = null)
     val payload: ByteArray = try {
         fromBase64Url(encoded)
     } catch (e: DaywardError) {
-        if (e.code == "unexpected_padding") throw DaywardError(if (collapseInvalidLink) "invalid_link" else "invalid_fragment_payload", e.message)
-        throw DaywardError(if (collapseInvalidLink) "invalid_link" else "invalid_fragment_payload", e.message)
+        throw DaywardError("invalid_fragment_payload", e.message)
     }
     if (payload.size > MAX_DECODED_PAYLOAD_BYTES) throw DaywardError("payload_too_large", "decoded over cap")
     return ParsedLink(kind, segment, payload, url)
@@ -174,11 +186,18 @@ fun buildInviteLink(contextId: String, payload: ByteArray, host: String = LINK_H
     return "https://$host${LinkKind.INVITE.pathPrefix}$contextId#$FRAGMENT_PREFIX${toBase64Url(payload)}"
 }
 
-fun buildConnectLink(kind: LinkKind, sessionId: String, payload: ByteArray, host: String = LINK_HOST): String {
-    if (kind == LinkKind.INVITE) throw DaywardError("unsupported_path")
+/**
+ * `https://<host>/<prefix>/<session_id>#j=<compact JWS>` (TRANSPORT.md §14.2). A connect link is
+ * pasted into chats and shown as a QR, so it MUST stay at or under [MAX_CONNECT_LINK_UTF8_BYTES]
+ * UTF-8 bytes (§14.4): a longer one is refused here (`link_too_long`).
+ */
+fun buildConnectLink(kind: LinkKind, sessionId: String, compactJws: String, host: String = LINK_HOST): String {
+    val purpose = kind.purpose ?: throw DaywardError("unsupported_path")
     if (!UUID_REGEX.matches(sessionId)) throw DaywardError("invalid_link")
-    if (utf8ByteLength(toBase64Url(payload)) > MAX_FRAGMENT_UTF8_BYTES) throw DaywardError("payload_too_large")
-    return "https://$host${kind.pathPrefix}$sessionId#$FRAGMENT_PREFIX${toBase64Url(payload)}"
+    checkHeader(compactJws, purpose)
+    val link = "https://$host${kind.pathPrefix}$sessionId#$CONNECT_FRAGMENT_PREFIX$compactJws"
+    if (utf8ByteLength(link) > MAX_CONNECT_LINK_UTF8_BYTES) throw DaywardError("link_too_long", "a connect link is at most $MAX_CONNECT_LINK_UTF8_BYTES bytes")
+    return link
 }
 
 // Freshness

@@ -4,7 +4,12 @@ import java.io.File
 import dayward.internal.*
 
 fun main(args: Array<String>) {
-    val vectorsDir = if (args.isNotEmpty()) File(args[0]) else defaultVectorsDir()
+    // An explicit argument wins, then DAYWARD_VECTORS, then Spec/vectors found from the working directory.
+    val vectorsDir = when {
+        args.isNotEmpty() -> File(args[0])
+        !System.getenv("DAYWARD_VECTORS").isNullOrEmpty() -> File(System.getenv("DAYWARD_VECTORS"))
+        else -> defaultVectorsDir()
+    }
     if (!vectorsDir.isDirectory) {
         System.err.println("vectors directory not found: $vectorsDir")
         System.err.println("pass the path explicitly: dayward.conformance.MainKt <path-to-Spec/vectors>")

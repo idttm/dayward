@@ -32,10 +32,10 @@ fun oneScanHandler(c: JsonObject, set: VectorSet): Outcome = score(c) {
         kind == "key_confirmation" -> {
             val leg = ConfirmationLeg.fromString(str("leg"))
             val slots = RoleSlots(str("initiator_did"), bytes("initiator_agreement_public_key_b64"), str("responder_did"), bytes("responder_agreement_public_key_b64"))
-            val peer = bytes(if (c.map.containsKey("wrong_peer_agreement_public_key_b64")) "wrong_peer_agreement_public_key_b64" else "peer_agreement_public_key_b64")
-            verifyConfirmationTag(bytes("tag_b64"), leg, str("session_id"), str("binding_hash"), slots, bytes("my_agreement_private_key_b64"), peer)
+            val source = kcKeySource(c, if (c.map.containsKey("wrong_peer_agreement_public_key_b64")) "wrong_peer_agreement_public_key_b64" else "peer_agreement_public_key_b64")
+            verifyConfirmationTag(bytes("tag_b64"), leg, str("session_id"), str("binding_hash"), slots, source)
             if (str("expected") == "accept") {
-                val tag = confirmationTag(leg, str("session_id"), str("binding_hash"), slots, bytes("my_agreement_private_key_b64"), peer)
+                val tag = confirmationTag(leg, str("session_id"), str("binding_hash"), slots, source)
                 equal(toBase64Url(tag), str("tag_b64"))
                 if (c.map.containsKey("check_code")) equal(renderOneScanCheckCode(tag), str("check_code"))
             }

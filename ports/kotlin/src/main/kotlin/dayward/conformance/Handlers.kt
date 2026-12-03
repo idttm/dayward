@@ -58,14 +58,14 @@ fun jwsHandler(caseObj: JsonObject, set: VectorSet): Outcome = score(caseObj) {
     val headerUtf8 = (caseObj.map["protected_header_utf8"] as? JsonString)?.value ?: ""
     equal(purpose.headerJson, headerUtf8, "pinned header")
     val pub = b64url((caseObj.map["public_key_b64"] as? JsonString)?.value ?: "")
+    val pq = (caseObj.map["pq_public_key_b64"] as? JsonString)?.value?.let { b64url(it) }
     val compact = (caseObj.map["compact_jws"] as? JsonString)?.value ?: ""
     val expected = (caseObj.map["expected"] as? JsonString)?.value ?: "accept"
+    val payload = verifyCompact(compact, purpose, pub, pq)
     if (expected == "accept") {
-        val payload = verifyCompact(compact, purpose, pub)
+        equal(purpose.alg, (caseObj.map["alg"] as? JsonString)?.value, "alg")
         val payloadB64 = (caseObj.map["payload_b64"] as? JsonString)?.value
         if (payloadB64 != null) equal(b64urlStr(payload), payloadB64, "payload")
-    } else {
-        verifyCompact(compact, purpose, pub)
     }
 }
 
@@ -115,60 +115,59 @@ fun wireEncodingHandler(caseObj: JsonObject, set: VectorSet): Outcome {
 
 // envelope
 fun envelopeHandler(caseObj: JsonObject, set: VectorSet): Outcome = score(caseObj) {
-    val envelopeJson = (caseObj.map["sealed_envelope_json_utf8"] as? JsonString)?.value ?: throw DaywardError("malformed_payload")
-    val recipientPriv = b64url((caseObj.map["recipient_agreement_private_key_b64"] as? JsonString)?.value ?: "")
-    val senderPub = b64url((caseObj.map["sender_agreement_public_key_b64"] as? JsonString)?.value ?: "")
+    val envelopeJson = requireString(caseObj, "sealed_envelope_json_utf8")
     val pairId = (caseObj.map["pair_id"] as? JsonString)?.value ?: ""
     // The vector may carry an explicit null, which the parser keeps as JsonNull.
-    val expectedRecipientOrNull: String? = when (val v = caseObj.map["expected_recipient_did"]) {
-        is JsonString -> v.value
-        is JsonNull, null -> null
-        else -> null
-    }
+    val expectedRecipientOrNull: String? = (caseObj.map["expected_recipient_did"] as? JsonString)?.value
     val envelope = SealedEnvelope.fromWire(parseJson(envelopeJson))
-    val plaintext = openEnvelope(envelope, recipientPriv, senderPub, pairId, expectedRecipientOrNull)
-    val expected = (caseObj.map["expected"] as? JsonString)?.value ?: "accept"
-    if (expected == "accept") {
-        val ptB64 = (caseObj.map["plaintext_b64"] as? JsonString)?.value ?: ""
-        equal(b64urlStr(plaintext), ptB64, "plaintext")
-        // check intermediates
-        val aad = envelopeAad(envelope.senderDid, envelope.recipientDid)
-        equal(b64urlStr(aad), (caseObj.map["aad_b64"] as? JsonString)?.value, "AAD")
-        val derived = deriveEnvelopeKey(recipientPriv, senderPub, pairId)
-        equal(b64urlStr(derived), (caseObj.map["derived_key_b64"] as? JsonString)?.value, "derived key")
+    val keySource = requireString(caseObj, "key_source")
+    val key: () -> ByteArray
+    val plaintext = when (keySource) {
+        "pair_secret" -> {
+            val secret = PairSecret(b64url(requireString(caseObj, "pair_secret_b64")))
+            key = { deriveEnvelopeKey(secret, pairId) }
+            openEnvelope(envelope, secret, pairId, expectedRecipientOrNull)
+        }
+        "bootstrap_x25519" -> {
+            val recipientPriv = b64url(requireString(caseObj, "recipient_agreement_private_key_b64"))
+            val senderPub = b64url(requireString(caseObj, "sender_agreement_public_key_b64"))
+            key = { deriveBootstrapEnvelopeKey(recipientPriv, senderPub, pairId) }
+            openBootstrapEnvelope(envelope, recipientPriv, senderPub, pairId, expectedRecipientOrNull)
+        }
+        else -> throw DaywardError("conformance_mismatch", "unknown key_source $keySource")
+    }
+    if (requireString(caseObj, "expected") == "accept") {
+        equal(b64urlStr(plaintext), requireString(caseObj, "plaintext_b64"), "plaintext")
+        equal(b64urlStr(envelopeAad(envelope.senderDid, envelope.recipientDid)), requireString(caseObj, "aad_b64"), "AAD")
+        equal(b64urlStr(key()), requireString(caseObj, "derived_key_b64"), "derived key")
     }
 }
 
 // key_confirmation
+/** The key source a key-confirmation case names: `pair_secret_b64`, or the two X25519 keys. */
+fun kcKeySource(c: JsonObject, peerKeyField: String = "peer_agreement_public_key_b64"): ConfirmationKeySource =
+    if (c.map.containsKey("pair_secret_b64")) ConfirmationKeySource.Secret(PairSecret(fromBase64Url(requireString(c, "pair_secret_b64"))))
+    else ConfirmationKeySource.Agreement(fromBase64Url(requireString(c, "my_agreement_private_key_b64")), fromBase64Url(requireString(c, peerKeyField)))
+
 fun keyConfirmationHandler(caseObj: JsonObject, set: VectorSet): Outcome = score(caseObj) {
-    val legStr = (caseObj.map["leg"] as? JsonString)?.value ?: throw DaywardError("malformed_payload")
-    val leg = ConfirmationLeg.fromString(legStr)
-    val label = leg.label
-    equal(label, (caseObj.map["label_utf8"] as? JsonString)?.value, "label")
-    val sessionId = (caseObj.map["session_id"] as? JsonString)?.value ?: ""
-    val bindingHash = (caseObj.map["binding_hash"] as? JsonString)?.value ?: ""
-    val myPriv = b64url((caseObj.map["my_agreement_private_key_b64"] as? JsonString)?.value ?: "")
-    val peerPub = b64url((caseObj.map["peer_agreement_public_key_b64"] as? JsonString)?.value ?: "")
-    val initiatorDid = (caseObj.map["initiator_did"] as? JsonString)?.value ?: ""
-    val initiatorPub = b64url((caseObj.map["initiator_agreement_public_key_b64"] as? JsonString)?.value ?: "")
-    val responderDid = (caseObj.map["responder_did"] as? JsonString)?.value ?: ""
-    val responderPub = b64url((caseObj.map["responder_agreement_public_key_b64"] as? JsonString)?.value ?: "")
-    val tag = b64url((caseObj.map["tag_b64"] as? JsonString)?.value ?: "")
-    // Build slots lazily: some reject cases put invalid value in slot, so failure must happen inside verify
-    fun slots() = RoleSlots(initiatorDid, initiatorPub, responderDid, responderPub)
-    // verify path
-    fun verify() {
-        verifyConfirmationTag(tag, leg, sessionId, bindingHash, slots(), myPriv, peerPub)
-    }
-    val expected = (caseObj.map["expected"] as? JsonString)?.value ?: "accept"
-    if (expected == "accept") {
-        // check transcript, confirmation_key, tag
-        equal(b64urlStr(confirmationTranscript(leg, sessionId, bindingHash, slots())), (caseObj.map["transcript_b64"] as? JsonString)?.value, "transcript")
-        equal(b64urlStr(confirmationKey(myPriv, peerPub, sessionId)), (caseObj.map["confirmation_key_b64"] as? JsonString)?.value, "confirmation key")
-        equal(b64urlStr(confirmationTag(leg, sessionId, bindingHash, slots(), myPriv, peerPub)), (caseObj.map["tag_b64"] as? JsonString)?.value, "tag")
-        verify()
-    } else {
-        verify()
+    val leg = ConfirmationLeg.fromString(requireString(caseObj, "leg"))
+    equal(leg.label, (caseObj.map["label_utf8"] as? JsonString)?.value, "label")
+    val sessionId = requireString(caseObj, "session_id")
+    val bindingHash = requireString(caseObj, "binding_hash")
+    val tag = b64url(requireString(caseObj, "tag_b64"))
+    val source = kcKeySource(caseObj)
+    // Built lazily: some reject cases put an invalid value in a slot, so the failure happens inside verify.
+    fun slots() = RoleSlots(requireString(caseObj, "initiator_did"), b64url(requireString(caseObj, "initiator_agreement_public_key_b64")),
+        requireString(caseObj, "responder_did"), b64url(requireString(caseObj, "responder_agreement_public_key_b64")))
+    verifyConfirmationTag(tag, leg, sessionId, bindingHash, slots(), source)
+    if (requireString(caseObj, "expected") == "accept") {
+        equal(b64urlStr(confirmationTranscript(leg, sessionId, bindingHash, slots())), requireString(caseObj, "transcript_b64"), "transcript")
+        equal(b64urlStr(confirmationTag(leg, sessionId, bindingHash, slots(), source)), requireString(caseObj, "tag_b64"), "tag")
+        if (source is ConfirmationKeySource.Secret) {
+            equal(PAIR_SECRET_SALT, requireString(caseObj, "hkdf_salt_utf8"), "HKDF salt")
+            equal(b64urlStr(pairSecretConfirmationInfo(sessionId)), requireString(caseObj, "hkdf_info_b64"), "HKDF info")
+            equal(b64urlStr(confirmationKey(source.pairSecret, sessionId)), requireString(caseObj, "confirmation_key_b64"), "confirmation key")
+        }
     }
 }
 
@@ -188,7 +187,11 @@ fun linksHandler(caseObj: JsonObject, set: VectorSet): Outcome {
             val actualType = parsed.kind.payloadType
             equal(actualType, expectedPayloadType, "payload_type")
         }
-        equal(b64urlStr(parsed.payload), payloadB64, "fragment payload bytes")
+        if (parsed.kind == LinkKind.INVITE) {
+            equal(b64urlStr(parsed.payload), payloadB64, "fragment payload bytes")
+        } else {
+            checkConnectLinkCase(caseObj, parsed, decoded as SignedConnectLeg, url, host)
+        }
         val sigRepro = (caseObj.map["signature_reproducibility"] as? JsonString)?.value
         if (sigRepro == "full") {
             // only an invite link carries no signature and can be rebuilt byte for byte
@@ -291,26 +294,13 @@ fun timestampsHandler(c: JsonObject, set: VectorSet): Outcome = score(c) {
     }
 }
 
-/** `mailbox_address.json`: the secret long-term mailbox address of an active pair (TRANSPORT.md §13.11). */
+/** `mailbox_address.json`: the long-term mailbox address from a given PairSecret (TRANSPORT.md §13.11). */
 fun mailboxAddressHandler(c: JsonObject, set: VectorSet): Outcome = score(c) {
     val pairId = requireString(c, "pair_id")
-    val address = when (val kind = requireString(c, "kind")) {
-        "key_agreement" -> deriveMailboxAddress(
-            b64url(requireString(c, "my_agreement_private_key_b64")),
-            b64url(requireString(c, "peer_agreement_public_key_b64")),
-            pairId
-        )
-        "shared_secret" -> mailboxAddressFromSharedSecret(b64url(requireString(c, "shared_secret_b64")), pairId)
-        else -> throw DaywardError("conformance_mismatch", "unhandled mailbox_address kind $kind")
-    }
+    val address = deriveMailboxAddress(PairSecret(b64url(requireString(c, "pair_secret_b64"))), pairId)
     if (requireString(c, "expected") == "accept") {
         expectEqual(address, requireString(c, "mailbox_address"), "mailbox address")
         expectEqual(MAILBOX_ADDRESS_INFO_PREFIX + pairId, requireString(c, "hkdf_info_utf8"), "HKDF info")
-        expectEqual(
-            mailboxAddressFromSharedSecret(b64url(requireString(c, "shared_secret_b64")), pairId),
-            address,
-            "address from the stated shared secret"
-        )
     }
 }
 
@@ -327,5 +317,109 @@ val HANDLERS: Map<String, CaseHandler> = mapOf(
     "envelope" to ::envelopeHandler,
     "key_confirmation" to ::keyConfirmationHandler,
     "links" to ::linksHandler,
-    "relay_http" to ::relayHttpHandler
+    "relay_http" to ::relayHttpHandler,
+    "pair_secret" to ::pairSecretHandler,
+    "pq_carrier" to ::pqCarrierHandler,
+    "pq_keys" to ::pqKeysHandler
 )
+
+/** The `/connect*` accept cases of links.json: the JWS verbatim, the link size, PoP, and the leg's real PQ carrier. */
+private fun checkConnectLinkCase(c: JsonObject, parsed: ParsedLink, leg: SignedConnectLeg, url: String, host: String) {
+    equal(leg.jws, requireString(c, "payload_jws"), "payload_jws")
+    val size = utf8ByteLength(url)
+    equal(size, (c.map["url_utf8_bytes"] as JsonNumber).bd.toInt(), "url_utf8_bytes")
+    check(size <= MAX_CONNECT_LINK_UTF8_BYTES, "connect link over $MAX_CONNECT_LINK_UTF8_BYTES bytes")
+    // Proof of possession over the real signature (verify-only).
+    when (parsed.kind) {
+        LinkKind.CONNECT_REQUEST -> verifyConnectRequestPossession(leg.jws)
+        LinkKind.CONNECT_ACCEPT -> {
+            val accept = verifyConnectAcceptPossession(leg.jws)
+            val carrier = carrierOf(c, accept.pqCarrierCapability, accept.pqCarrierHash)
+            verifyConnectAcceptCarrier(carrier, accept)
+        }
+        LinkKind.CONNECT_ACK -> {
+            val ack = verifyConnectAckPossession(leg.jws)
+            val carrier = carrierOf(c, ack.pqCarrierCapability, ack.pqCarrierHash)
+            // The case does not carry leg 1's commitment (shared resolution 17): use the carrier's own key.
+            val own = ConnectAckCarrier.fromWire(asObject(parseJson(peekPayload(carrier, JwsPurpose.CONNECT_ACK_CARRIER))))
+            verifyConnectAckCarrier(carrier, ack, pqSigningKeyCommitment(own.pqSigningPublicKey))
+        }
+        else -> {}
+    }
+    // The link is rebuilt byte for byte from the JWS (the JWS itself is verify-only).
+    equal(buildConnectLink(parsed.kind, parsed.identifier, leg.jws, host), url, "rebuilt connect link")
+}
+
+private fun carrierOf(c: JsonObject, capability: ByteArray, linkHash: ByteArray): String {
+    val bytes = fromBase64Url(requireString(c, "carrier_b64u"))
+    equal(bytes.size, (c.map["carrier_bytes"] as JsonNumber).bd.toInt(), "carrier_bytes")
+    equal(toHexLower(pqCarrierHash(bytes)), requireString(c, "carrier_hash_hex"), "carrier hash")
+    equal(toHexLower(linkHash), requireString(c, "carrier_hash_hex"), "the link's pq_carrier_hash")
+    equal(toHexLower(pqCarrierHash(bytes)), requireString(c, "carrier_message_id"), "carrier message id")
+    equal(pqCarrierMailbox(capability), requireString(c, "carrier_mailbox"), "carrier mailbox")
+    val jws = String(bytes, Charsets.UTF_8)
+    equal(selectPqCarrier(listOf(jws), linkHash), jws, "selection by hash")
+    return jws
+}
+
+/** `pair_secret.json`: the hybrid PairSecret from Z, ss and the transcript (PROTOCOL.md §8.9). */
+fun pairSecretHandler(c: JsonObject, set: VectorSet): Outcome = score(c) {
+    val transcript = fromHex(requireString(c, "transcript_hex"))
+    val secret = PairSecret.derive(fromHex(requireString(c, "z_hex")), fromHex(requireString(c, "ss_hex")), requireString(c, "pair_id"), transcript)
+    if (requireString(c, "expected") == "accept") {
+        val fields = (c.map["transcript_fields"] as JsonArray).list.map { fromHex(requireString(asObject(it), "hex")) }
+        equal(toHexLower(lp32(fields)), requireString(c, "transcript_hex"), "transcript from its fields")
+        val label = String(fields[0], Charsets.UTF_8)
+        val wantLabel = if (fields.size == 14) PAIR_SECRET_CONNECT_TRANSCRIPT_LABEL else PAIR_SECRET_TRANSCRIPT_LABEL
+        equal(label, wantLabel, "transcript label")
+        // Rebuild the transcript from typed parties, so the field order is the port's, not the vector's.
+        val parties = PairSecretParties(String(fields[1], Charsets.UTF_8), fields[2], fields[3], String(fields[5], Charsets.UTF_8), fields[6], fields[7], fields[8])
+        equal(toHexLower(parties.initiatorPqSigningKeyCommitment), toHexLower(fields[4]), "commitment field")
+        val carriers = if (fields.size == 14) ConnectCarrierBinding(fields[10], fields[11], fields[12], fields[13]) else null
+        equal(toHexLower(parties.transcript(fields[9], carriers)), requireString(c, "transcript_hex"), "transcript from parties")
+        equal(toHexLower(sha256Bytes(transcript)), requireString(c, "transcript_sha256_hex"), "transcript SHA-256")
+        equal(PAIR_SECRET_SALT, requireString(c, "hkdf_salt_utf8"), "HKDF salt")
+        equal(toHexLower(PairSecret.info(requireString(c, "pair_id"), transcript)), requireString(c, "hkdf_info_hex"), "HKDF info")
+        equal(toHexLower(secret.rawRepresentation), requireString(c, "pair_secret_hex"), "PairSecret")
+    }
+}
+
+private fun sha256Bytes(b: ByteArray): ByteArray = java.security.MessageDigest.getInstance("SHA-256").digest(b)
+
+/** `pq_carrier.json`: the carrier mailbox and selection by hash (TRANSPORT.md §13.12). */
+fun pqCarrierHandler(c: JsonObject, set: VectorSet): Outcome = score(c) {
+    if (c.map.containsKey("capability_hex")) {
+        val mailbox = pqCarrierMailbox(fromHex(requireString(c, "capability_hex")))
+        if (requireString(c, "expected") == "accept") equal(mailbox, requireString(c, "mailbox"), "carrier mailbox")
+        return@score
+    }
+    val candidates = (c.map["candidates"] as JsonArray).list.map { v ->
+        val o = asObject(v)
+        if (o.map.containsKey("hex")) fromHex(requireString(o, "hex"))
+        else utf8(requireString(o, "repeat_unit_utf8").repeat((o.map["repeat_count"] as JsonNumber).bd.toInt()))
+    }
+    val index = selectPqCarrierIndex(candidates, fromHex(requireString(c, "expected_hash_hex")))
+    if (requireString(c, "expected") == "accept") equal(index, (c.map["selected_index"] as JsonNumber).bd.toInt(), "selected index")
+}
+
+/** `pq_keys.json`: ML-DSA-65 and X-Wing keygen from seeds, X-Wing decapsulation, one composite signature. */
+fun pqKeysHandler(c: JsonObject, set: VectorSet): Outcome = score(c) {
+    when (val kind = requireString(c, "kind")) {
+        "mldsa65_keygen" -> equal(toHexLower(MlDsa65.publicKeyFromSeed(fromHex(requireString(c, "seed_hex")))), requireString(c, "public_key_hex"), "ML-DSA-65 public key")
+        "xwing_keygen" -> equal(toHexLower(XWing.publicKeyFromSeed(fromHex(requireString(c, "seed_hex")))), requireString(c, "public_key_hex"), "X-Wing public key")
+        "xwing_decapsulate" -> equal(toHexLower(XWing.decapsulate(fromHex(requireString(c, "seed_hex")), fromHex(requireString(c, "ciphertext_hex")))), requireString(c, "shared_secret_hex"), "X-Wing shared secret")
+        "composite_signature" -> {
+            val key = CompositeSigningKey(fromHex(requireString(c, "ed25519_seed_hex")), fromHex(requireString(c, "mldsa65_seed_hex")))
+            equal(toHexLower(key.ed25519PublicKey), requireString(c, "ed25519_public_key_hex"), "Ed25519 public key")
+            equal(toHexLower(key.mldsaPublicKey), requireString(c, "mldsa65_public_key_hex"), "ML-DSA-65 public key")
+            equal(COMPOSITE_LABEL, requireString(c, "label_utf8"), "label")
+            equal(toHexLower(utf8(COMPOSITE_LABEL)), requireString(c, "mldsa65_context_hex"), "ML-DSA context")
+            val signingInput = utf8(requireString(c, "signing_input_utf8"))
+            equal(toHexLower(compositeMessage(key.ed25519PublicKey, key.mldsaPublicKey, signingInput)), requireString(c, "m_prime_hex"), "M'")
+            key.verifyingKey.verify(signingInput, fromHex(requireString(c, "signature_hex")))
+            // A fresh signature of ours verifies under the same key (hedged: never byte-equal).
+            key.verifyingKey.verify(signingInput, key.sign(signingInput))
+        }
+        else -> throw DaywardError("conformance_mismatch", "unknown pq_keys kind $kind")
+    }
+}
