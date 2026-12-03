@@ -1,183 +1,112 @@
-import { deepStrictEqual, strictEqual, throws } from 'node:assert/strict';
+import { deepStrictEqual, notStrictEqual, ok, strictEqual, throws } from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 
 import {
-  Ed25519PrivateKey,
-  Ed25519PublicKey,
+  CompositeSigningKey,
   Instant,
-  X25519PrivateKey,
+  MlDsa65PrivateKey,
+  PairIdentity,
+  PairSecret,
   buildConnectLink,
   checkFreshness,
   compactJwsHash,
-  computeTag,
   decodeProtocolMessage,
+  deriveMailboxAddress,
   derivePairIdChecked,
+  fetchConnectCarrierCandidates,
+  completeConnectAsResponder,
+  makeConnectAccept,
+  makeConnectAck,
+  makeConnectRequest,
   makeProposal,
   makeTimeSlot,
   openSigned,
   parseConnectLink,
+  postConnectCarrier,
   protocolMessageBytes,
-  roleKeyedInputs,
   seal,
-  signConnectAccept,
-  signConnectAck,
   signConnectRequest,
-  verifyTag,
-  type Did,
-  type PartyIdentity,
+  CompositeVerifyingKey,
+  type CarrierRelay,
   type ProtocolMessage,
 } from '../src/index.ts';
 
 /**
- * The whole of L1 end to end: three connect legs carried as links, then a sealed message.
- *
- * This is also the worked example in the README, kept here so it cannot rot.
+ * Wire 0.2 end to end: three EdDSA connect legs carried as links, two composite-signed PQ
+ * carriers carried through a relay mailbox, the hybrid PairSecret on both sides, then a sealed
+ * message under it. This is also the worked example in the README, kept here so it cannot rot.
  */
 
-function newIdentity(): {
-  signing: Ed25519PrivateKey;
-  agreement: X25519PrivateKey;
-  did: Did;
-  party: PartyIdentity;
-} {
-  const signing = Ed25519PrivateKey.generate();
-  const agreement = X25519PrivateKey.generate();
-  const did = signing.toDid();
-  return { signing, agreement, did, party: { did, agreementPublicKey: agreement.publicKey } };
+/** A relay mailbox in memory: append-only, deduplicated by messageId, like the real one. */
+class MemoryRelay implements CarrierRelay {
+  readonly boxes = new Map<string, { messageId: string; body: string }[]>();
+  async append(mailbox: string, m: { readonly messageId: string; readonly body: string }): Promise<unknown> {
+    const box = this.boxes.get(mailbox) ?? [];
+    if (!box.some((x) => x.messageId === m.messageId)) box.push({ messageId: m.messageId, body: m.body });
+    this.boxes.set(mailbox, box);
+    return {};
+  }
+  async list(mailbox: string): Promise<{ readonly messages: readonly { readonly body: string }[] }> {
+    return { messages: this.boxes.get(mailbox) ?? [] };
+  }
+}
+
+const code = (c: string) => (e: { code?: string }) => e.code === c;
+
+/** Legs 1 and 2 as links, the accept carrier posted; returns everything leg 3 needs. */
+async function throughLeg2(relay: MemoryRelay) {
+  const now = Instant.now();
+  const sessionId = randomUUID();
+  const a = PairIdentity.generate();
+  const b = PairIdentity.generate();
+
+  const request = makeConnectRequest({ initiator: a, displayName: 'Alex', sentAt: now, sessionId });
+  const leg1Link = buildConnectLink('request', request.compactJws, sessionId);
+  const seenByB = parseConnectLink(leg1Link, 'request');
+  checkFreshness(seenByB.value.sentAt, now);
+  strictEqual(seenByB.value.displayName, 'Alex');
+
+  const accepted = makeConnectAccept({ receivedRequest: seenByB, responder: b, displayName: 'Bailey', sentAt: now });
+  await postConnectCarrier(relay, accepted.carrier);
+  const leg2Link = buildConnectLink('accept', accepted.accept.compactJws, sessionId);
+  const seenByA = parseConnectLink(leg2Link, 'accept');
+  return { now, sessionId, a, b, request, seenByB, accepted, seenByA };
 }
 
 describe('a complete pairing', () => {
-  it('three legs, then an end-to-end-encrypted message', () => {
-    const now = Instant.now();
-    const sessionId = randomUUID();
+  it('three legs, two carriers, one PairSecret, then an end-to-end-encrypted message', async () => {
+    const relay = new MemoryRelay();
+    const { now, sessionId, a, b, request, seenByB, accepted, seenByA } = await throughLeg2(relay);
 
-    // ─── A, the initiator, mints a per-relationship identity and leg 1 ───
-    const a = newIdentity();
-    const leg1 = signConnectRequest(
-      {
-        displayName: 'Alex',
-        signingDid: a.did,
-        agreementPublicKey: a.agreement.publicKey,
-        sentAt: now,
-        sessionId,
-      },
-      a.signing,
-    );
-    const leg1Link = buildConnectLink('request', leg1, sessionId);
-    // A persists what it sent. `request_hash` is over the EXACT transmitted compact string.
-    const aRequestHash = compactJwsHash(leg1.jws);
+    // ─── A fetches the accept carrier named by leg 2, encapsulates, and sends leg 3 ───
+    const acceptCandidates = await fetchConnectCarrierCandidates(relay, seenByA.value.pqCarrierCapability);
+    const acked = makeConnectAck({ sentRequest: request, receivedAccept: seenByA, acceptCarrierCandidates: acceptCandidates, initiator: a });
+    await postConnectCarrier(relay, acked.carrier);
+    const leg3Link = buildConnectLink('ack', acked.ack.compactJws, sessionId);
 
-    // ─── B receives the link from a human, checks it, and answers ───
-    const seenByB = parseConnectLink(leg1Link, 'request');
-    checkFreshness(seenByB.value.sentAt, now);
-    // A human sees `display_name` and acts. NOTHING is persisted before that.
-    strictEqual(seenByB.value.displayName, 'Alex');
-
-    const b = newIdentity();
-    const bPeer: PartyIdentity = {
-      did: seenByB.value.signingDid,
-      agreementPublicKey: seenByB.value.agreementPublicKey,
-    };
-    const bRequestHash = compactJwsHash(seenByB.compactJws);
-    strictEqual(bRequestHash, aRequestHash, 'both sides digest the same bytes');
-
-    const leg2Tag = computeTag(
-      roleKeyedInputs({
-        leg: 'accept',
-        sessionId,
-        bindingHash: bRequestHash,
-        myRole: 'responder', // B sent leg 2, so B is the responder — forever, on both devices
-        me: b.party,
-        peer: bPeer,
-        myAgreementPrivateKey: b.agreement,
-      }),
-    );
-
-    const leg2 = signConnectAccept(
-      {
-        displayName: 'Bailey',
-        signingDid: b.did,
-        agreementPublicKey: b.agreement.publicKey,
-        sentAt: now,
-        sessionId,
-        requestHash: bRequestHash,
-        keyConfirmation: leg2Tag,
-      },
-      b.signing,
-    );
-    const leg2Link = buildConnectLink('accept', leg2, sessionId);
-
-    // ─── A verifies leg 2 and goes active ───
-    const seenByA = parseConnectLink(leg2Link, 'accept');
-    checkFreshness(seenByA.value.sentAt, now);
-    // The cheap gate FIRST: a hash mismatch is "you pasted the wrong link", not an alarm.
-    strictEqual(seenByA.value.requestHash, aRequestHash);
-    const aPeer: PartyIdentity = {
-      did: seenByA.value.signingDid,
-      agreementPublicKey: seenByA.value.agreementPublicKey,
-    };
-    verifyTag(
-      roleKeyedInputs({
-        leg: 'accept',
-        sessionId,
-        bindingHash: aRequestHash, // from A's OWN stored row, not from the message
-        myRole: 'initiator',
-        me: a.party,
-        peer: aPeer,
-        myAgreementPrivateKey: a.agreement,
-      }),
-      seenByA.value.keyConfirmation,
-    );
-
-    const pairId = derivePairIdChecked(a.did, aPeer.did);
-    strictEqual(pairId, derivePairIdChecked(bPeer.did, b.did), 'both sides derive the same mailbox');
-
-    // ─── Leg 3 ───
-    const aAcceptHash = compactJwsHash(seenByA.compactJws);
-    const leg3Tag = computeTag(
-      roleKeyedInputs({
-        leg: 'ack',
-        sessionId,
-        bindingHash: aAcceptHash,
-        myRole: 'initiator',
-        me: a.party,
-        peer: aPeer,
-        myAgreementPrivateKey: a.agreement,
-      }),
-    );
-    const leg3 = signConnectAck(
-      { sessionId, signingDid: a.did, acceptHash: aAcceptHash, keyConfirmation: leg3Tag },
-      a.signing,
-    );
-    const leg3Link = buildConnectLink('ack', leg3, sessionId);
-
+    // ─── B verifies leg 3 and its carrier, decapsulates, and derives the same secret ───
     const ackSeenByB = parseConnectLink(leg3Link, 'ack');
-    // Not merely "some valid DID" — the specific peer DID B recorded for this row.
-    strictEqual(ackSeenByB.value.signingDid, bPeer.did);
-    strictEqual(ackSeenByB.value.acceptHash, compactJwsHash(leg2.jws));
-    verifyTag(
-      roleKeyedInputs({
-        leg: 'ack',
-        sessionId,
-        bindingHash: compactJwsHash(leg2.jws),
-        myRole: 'responder',
-        me: b.party,
-        peer: bPeer, // the peer identity on B's ROW, never anything echoed from the ack
-        myAgreementPrivateKey: b.agreement,
-      }),
-      ackSeenByB.value.keyConfirmation,
-    );
+    const ackCandidates = await fetchConnectCarrierCandidates(relay, ackSeenByB.value.pqCarrierCapability);
+    const done = completeConnectAsResponder({
+      receivedRequest: seenByB,
+      sentAccept: accepted.accept,
+      receivedAck: ackSeenByB,
+      ackCarrierCandidates: ackCandidates,
+      responder: b,
+    });
 
-    // ─── Both active. A sends B a proposal. ───
-    const start = Instant.parse('2026-08-02T12:00:00Z');
+    deepStrictEqual(done.pairSecret.bytes, acked.pairSecret.bytes, 'both sides hold the same PairSecret');
+    strictEqual(done.pairId, acked.pairId);
+    strictEqual(done.pairId, derivePairIdChecked(a.did, b.did));
+    strictEqual(deriveMailboxAddress(done.pairSecret, done.pairId), deriveMailboxAddress(acked.pairSecret, acked.pairId));
+    strictEqual(done.peer.did, a.did);
+    deepStrictEqual(done.peer.pqSigningPublicKey, a.pqSigningPublicKey, 'B pinned A\'s ML-DSA key');
+    deepStrictEqual(acked.peer.pqSigningPublicKey, b.pqSigningPublicKey, 'A pinned B\'s ML-DSA key');
+
+    // ─── Both active. A sends B a proposal, sealed under the PairSecret. ───
     const message: ProtocolMessage = {
-      header: {
-        protocolVersion: '0.1',
-        contextId: 'ctx-demo-0001',
-        messageId: randomUUID(),
-        sentAt: now,
-      },
+      header: { protocolVersion: '0.2', contextId: 'ctx-demo-0001', messageId: randomUUID(), sentAt: now },
       intent: 'meet.invite.v1',
       body: {
         bodyType: 'proposal',
@@ -185,68 +114,116 @@ describe('a complete pairing', () => {
           proposalId: 'p-1',
           title: 'Coffee',
           location: 'Kyiv',
-          slots: [makeTimeSlot(start, Instant.parse('2026-08-02T13:00:00Z'))],
+          slots: [makeTimeSlot(Instant.parse('2026-08-02T12:00:00Z'), Instant.parse('2026-08-02T13:00:00Z'))],
         }),
       },
     };
-
     const compact = seal({
       plaintext: Buffer.from(protocolMessageBytes(message), 'utf8'),
-      myAgreementPrivateKey: a.agreement,
-      mySigningPrivateKey: a.signing,
-      peerAgreementPublicKey: aPeer.agreementPublicKey,
+      mySigningKey: a.signing,
       senderDid: a.did,
-      recipientDid: aPeer.did,
-      pairId,
+      recipientDid: b.did,
+      pairId: acked.pairId,
+      pairSecret: acked.pairSecret,
     });
-
     const plaintext = openSigned({
       compactJws: compact,
-      myAgreementPrivateKey: b.agreement,
-      peerAgreementPublicKey: bPeer.agreementPublicKey,
-      peerSigningPublicKey: Ed25519PublicKey.fromDid(bPeer.did),
-      pairId,
+      peerSigningKey: CompositeVerifyingKey.fromDid(done.peer.did, done.peer.pqSigningPublicKey),
+      pairSecret: done.pairSecret,
+      pairId: done.pairId,
       expectedRecipientDid: b.did,
     });
-
     const received = decodeProtocolMessage(plaintext);
-    deepStrictEqual(received.header.contextId, 'ctx-demo-0001');
+    strictEqual(received.header.contextId, 'ctx-demo-0001');
     strictEqual(received.body.bodyType, 'proposal');
   });
 
-  it('an envelope re-signed by a third party fails the sender binding', () => {
-    const a = newIdentity();
-    const b = newIdentity();
-    const pairId = derivePairIdChecked(a.did, b.did);
-    const compact = seal({
-      plaintext: Buffer.from('hello'),
-      myAgreementPrivateKey: a.agreement,
-      mySigningPrivateKey: a.signing,
-      peerAgreementPublicKey: b.agreement.publicKey,
-      senderDid: a.did,
-      recipientDid: b.did,
-      pairId,
+  it('the carrier is selected by hash: junk in the mailbox before it does not matter', async () => {
+    const relay = new MemoryRelay();
+    const { a, request, seenByA, accepted } = await throughLeg2(relay);
+    const candidates = ['{"jws":"junk"}', 'x'.repeat(20_000), accepted.carrier.body];
+    makeConnectAck({ sentRequest: request, receivedAccept: seenByA, acceptCarrierCandidates: candidates, initiator: a });
+  });
+
+  it('refuses a missing, an altered or an oversized carrier', async () => {
+    const relay = new MemoryRelay();
+    const { a, request, seenByA, accepted } = await throughLeg2(relay);
+    const ack = (candidates: string[]) =>
+      makeConnectAck({ sentRequest: request, receivedAccept: seenByA, acceptCarrierCandidates: candidates, initiator: a });
+    throws(() => ack([]), code('carrier_missing'));
+    const body = accepted.carrier.body;
+    const altered = body.slice(0, -2) + (body.endsWith('AA') ? 'BA' : 'AA');
+    throws(() => ack([altered]), code('carrier_hash_mismatch'));
+    throws(() => ack(['A'.repeat(16_385)]), code('carrier_too_large'));
+  });
+
+  it('refuses an ack carrier whose ML-DSA key does not match the leg-1 commitment', async () => {
+    const relay = new MemoryRelay();
+    const { a, b, request, seenByB, accepted, seenByA } = await throughLeg2(relay);
+    // Same DID, same X25519 and X-Wing keys, a DIFFERENT ML-DSA-65 key than leg 1 committed to.
+    const impostor = new PairIdentity(new CompositeSigningKey(a.signing.ed25519, MlDsa65PrivateKey.generate()), a.agreement, a.kem);
+    const acked = makeConnectAck({
+      sentRequest: request,
+      receivedAccept: seenByA,
+      acceptCarrierCandidates: [accepted.carrier.body],
+      initiator: impostor,
     });
-
-    // Mallory strips the signature and re-signs the IDENTICAL SealedEnvelope bytes. The
-    // signature is genuinely valid; `sender_did` still names Alice.
-    const mallory = Ed25519PrivateKey.generate();
-    const [, payload] = compact.split('.') as [string, string, string];
-    const reSigned = `${compact.split('.')[0] as string}.${payload}.${Buffer.from(
-      mallory.sign(Buffer.from(`${compact.split('.')[0] as string}.${payload}`, 'ascii')),
-    ).toString('base64url')}`;
-
     throws(
       () =>
-        openSigned({
-          compactJws: reSigned,
-          myAgreementPrivateKey: b.agreement,
-          peerAgreementPublicKey: a.agreement.publicKey,
-          peerSigningPublicKey: mallory.publicKey,
-          pairId,
-          expectedRecipientDid: b.did,
+        completeConnectAsResponder({
+          receivedRequest: seenByB,
+          sentAccept: accepted.accept,
+          receivedAck: acked.ack,
+          ackCarrierCandidates: [acked.carrier.body],
+          responder: b,
         }),
-      (e: { code?: string }) => e.code === 'sender_binding_mismatch',
+      code('pq_signing_key_commitment_mismatch'),
+    );
+  });
+
+  it('refuses an accept that answers another request', async () => {
+    const relay = new MemoryRelay();
+    const { now, sessionId, a, seenByA, accepted } = await throughLeg2(relay);
+    const other = makeConnectRequest({ initiator: a, displayName: 'Alex (again)', sentAt: now, sessionId });
+    notStrictEqual(compactJwsHash(other.compactJws), seenByA.value.requestHash);
+    throws(
+      () => makeConnectAck({ sentRequest: other, receivedAccept: seenByA, acceptCarrierCandidates: [accepted.carrier.body], initiator: a }),
+      code('request_hash_mismatch'),
+    );
+  });
+
+  it('connect links stay under 1536 bytes, even with a 256-character name', () => {
+    const a = PairIdentity.generate();
+    const b = PairIdentity.generate();
+    const sessionId = randomUUID();
+    const name = 'n'.repeat(256);
+    const request = makeConnectRequest({ initiator: a, displayName: name, sentAt: Instant.now(), sessionId });
+    const accepted = makeConnectAccept({ receivedRequest: request, responder: b, displayName: name, sentAt: Instant.now() });
+    const acked = makeConnectAck({ sentRequest: request, receivedAccept: accepted.accept, acceptCarrierCandidates: [accepted.carrier.body], initiator: a });
+    for (const [leg, jws] of [['request', request.compactJws], ['accept', accepted.accept.compactJws], ['ack', acked.ack.compactJws]] as const) {
+      const link = buildConnectLink(leg, jws, sessionId);
+      ok(Buffer.byteLength(link, 'utf8') <= 1536, `${leg} link is ${Buffer.byteLength(link, 'utf8')} bytes`);
+      ok(link.includes('#j=ey'), 'the fragment is the compact JWS itself');
+    }
+    // The ML-DSA keys and the KEM material ride the carriers, which are far larger than a link.
+    ok(accepted.carrier.body.length > 4096);
+  });
+
+  it('an envelope re-signed by a third party fails the sender binding', () => {
+    const a = PairIdentity.generate();
+    const b = PairIdentity.generate();
+    const pairId = derivePairIdChecked(a.did, b.did);
+    const pairSecret = makeSecret();
+    const compact = seal({ plaintext: Buffer.from('hello'), mySigningKey: a.signing, senderDid: a.did, recipientDid: b.did, pairId, pairSecret });
+
+    // Mallory re-signs the IDENTICAL SealedEnvelope bytes with her own composite key. The
+    // signature is genuinely valid; `sender_did` still names Alice.
+    const mallory = PairIdentity.generate();
+    const [header, payload] = compact.split('.') as [string, string, string];
+    const reSigned = `${header}.${payload}.${Buffer.from(mallory.signing.sign(Buffer.from(`${header}.${payload}`, 'ascii'))).toString('base64url')}`;
+    throws(
+      () => openSigned({ compactJws: reSigned, peerSigningKey: mallory.signing.publicKey, pairSecret, pairId, expectedRecipientDid: b.did }),
+      code('sender_binding_mismatch'),
     );
   });
 
@@ -254,19 +231,13 @@ describe('a complete pairing', () => {
     const now = Instant.fromEpochSeconds(1_800_000_000);
     checkFreshness(Instant.fromEpochSeconds(now.epochSeconds - 72 * 3600), now);
     checkFreshness(Instant.fromEpochSeconds(now.epochSeconds + 300), now);
-    throws(
-      () => checkFreshness(Instant.fromEpochSeconds(now.epochSeconds - 72 * 3600 - 1), now),
-      (e: { code?: string }) => e.code === 'link_expired',
-    );
-    throws(
-      () => checkFreshness(Instant.fromEpochSeconds(now.epochSeconds + 301), now),
-      (e: { code?: string }) => e.code === 'link_from_the_future',
-    );
+    throws(() => checkFreshness(Instant.fromEpochSeconds(now.epochSeconds - 72 * 3600 - 1), now), code('link_expired'));
+    throws(() => checkFreshness(Instant.fromEpochSeconds(now.epochSeconds + 301), now), code('link_from_the_future'));
   });
 
   it('a signer refuses to claim a DID it does not hold', () => {
-    const a = newIdentity();
-    const b = newIdentity();
+    const a = PairIdentity.generate();
+    const b = PairIdentity.generate();
     throws(
       () =>
         signConnectRequest(
@@ -276,10 +247,16 @@ describe('a complete pairing', () => {
             agreementPublicKey: a.agreement.publicKey,
             sentAt: Instant.now(),
             sessionId: randomUUID(),
+            initiatorPqSigningKeyCommitment: a.pqSigningKeyCommitment,
           },
-          a.signing,
+          a.signing.ed25519,
         ),
-      (e: { code?: string }) => e.code === 'sender_binding_mismatch',
+      code('sender_binding_mismatch'),
     );
   });
 });
+
+function makeSecret(): PairSecret {
+  // Any non-zero 32 bytes: the envelope only needs both sides to hold the same secret.
+  return PairSecret.fromBytes(Uint8Array.from({ length: 32 }, (_, i) => i + 1));
+}

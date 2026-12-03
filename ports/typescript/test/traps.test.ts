@@ -11,6 +11,7 @@ import {
   confirmationKey,
   deriveMessageKey,
   roleKeyedInputs,
+  PairSecret,
   verifyTag,
   type Did,
   type PartyIdentity,
@@ -105,7 +106,7 @@ describe('key-confirmation transcript slots are keyed by ROLE, never by sender',
     myRole: 'responder',
     me: bob,
     peer: alice,
-    myAgreementPrivateKey: bobPriv,
+    key: bobPriv,
   });
 
   const aliceVerifiesLeg2 = roleKeyedInputs({
@@ -115,7 +116,7 @@ describe('key-confirmation transcript slots are keyed by ROLE, never by sender',
     myRole: 'initiator',
     me: alice,
     peer: bob,
-    myAgreementPrivateKey: alicePriv,
+    key: alicePriv,
   });
 
   it('both sides compute the identical tag for leg 2 — this is the honest two-party path', () => {
@@ -143,7 +144,7 @@ describe('key-confirmation transcript slots are keyed by ROLE, never by sender',
       myRole: 'initiator',
       me: alice,
       peer: mallory, // <- the DID echoed out of the message, not the one on record
-      myAgreementPrivateKey: alicePriv,
+      key: alicePriv,
     });
 
     throws(
@@ -166,8 +167,13 @@ describe('key-confirmation transcript slots are keyed by ROLE, never by sender',
   });
 
   it('the leg-2 tag does not verify as a leg-3 tag', () => {
+    // Wire 0.2: leg 3 is keyed from the PairSecret, so the X25519 key cannot even be offered...
     const asAck = { ...aliceVerifiesLeg2, leg: 'ack' as const };
-    throws(() => verifyTag(asAck, computeTag(bobProducesLeg2)), (e: { code?: string }) => e.code === 'tag_mismatch');
+    throws(() => verifyTag(asAck, computeTag(bobProducesLeg2)), (e: { code?: string }) => e.code === 'leg_requires_pair_secret');
+    // ...and under any PairSecret the leg-2 tag is still not a leg-3 tag.
+    const underSecret = roleKeyedInputs({ leg: 'ack', sessionId, bindingHash, myRole: 'responder', me: bob, peer: alice,
+      key: PairSecret.fromBytes(new Uint8Array(32).fill(3)) });
+    throws(() => verifyTag(underSecret, computeTag(bobProducesLeg2)), (e: { code?: string }) => e.code === 'tag_mismatch');
   });
 
   it('K_conf is never the message key, even for the same pair of agreement keys', () => {
