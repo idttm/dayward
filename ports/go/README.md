@@ -1,19 +1,22 @@
 # Dayward for Go
 
-A Go implementation of the Dayward protocol, version 0.1: identities, sealed envelopes, the
-three-leg connect handshake, one-scan pairing, messages, link carriage and the relay client. It
-runs all twelve shared vector sets (286 cases).
+A Go implementation of the Dayward protocol, **wire 0.2** (Dayward 0.7, hybrid post-quantum):
+identities, composite ML-DSA-65 + Ed25519 signatures, the X-Wing PairSecret, sealed envelopes,
+the three-leg connect handshake with its PQ carriers, one-scan pairing with the QR commitment,
+messages, link carriage and the relay client. It runs all fifteen shared vector sets (330 cases).
+A Dayward 0.6 (wire 0.1) JWS or QR is refused with `legacy_protocol`, never served.
 
 This is a library, not an application. Passing the vectors does not certify application state,
 human consent, a user interface or a deployed relay. It has had no independent security audit.
 
 ## Requirements and install
 
-Go **1.25+**. The module lives in a subdirectory of the repository, so its version tags carry the
-`ports/go/` prefix (`ports/go/v0.6.0`). You write the version without it:
+Go **1.27+**: ML-DSA-65 is the standard library's `crypto/mldsa`, which first ships in Go 1.27.
+The module lives in a subdirectory of the repository, so its version tags carry the `ports/go/`
+prefix (`ports/go/v0.7.0`). You write the version without it:
 
 ```sh
-go get github.com/idttm/dayward/ports/go@v0.6.0
+go get github.com/idttm/dayward/ports/go@v0.7.0
 ```
 
 To use a checkout instead:
@@ -30,120 +33,103 @@ go mod edit -replace github.com/idttm/dayward/ports/go=../path/to/dayward/ports/
 They are separate on purpose. The relay API is camelCase with integer timestamps and nothing
 signed; the protocol wire is snake_case, sorted, canonical bytes.
 
-The only dependency outside the standard library is `golang.org/x/crypto`, for ChaCha20-Poly1305
-and X25519 (`golang.org/x/sys` comes with it).
+The post-quantum primitives are the standard library: `crypto/mldsa` (ML-DSA-65, with the
+`dayward-composite-v1` context), `crypto/mlkem` (ML-KEM-768), `crypto/ecdh` (X25519),
+`crypto/sha3` and `crypto/hkdf`. X-Wing (draft-connolly-cfrg-xwing-kem-09) is the draft's combiner
+written out in [`pq.go`](pq.go) over those, because the standard library keeps its own X-Wing
+inside `crypto/hpke`; the tests check it against `crypto/hpke`'s X-Wing vectors and keys. The only
+dependency outside the standard library is `golang.org/x/crypto`, for ChaCha20-Poly1305
+(`golang.org/x/sys` comes with it).
 
 ## Example
 
-Seal a message, carry it through a relay, open it. The relay mailbox of an active pair is the
-derived **mailbox address**
+Seal a message to a connected peer, carry it through a relay, open it. The pair comes from the
+connect handshake: `MakeConnectAck` on the initiator's side and `CompleteConnectAsResponder` on
+the responder's each return a `ConnectEstablishedPair` holding the `pairId`, the **PairSecret**
+(X25519 and X-Wing combined, PROTOCOL.md §8.9), the derived **mailbox address**
 ([TRANSPORT.md §13.11](../../Spec/TRANSPORT.md#1311-the-long-term-mailbox-address--derived-from-the-shared-secret-not-from-the-pairid)),
-never the bare `pairId`, which anyone who saw both DIDs can compute. There is no public relay;
-`relay.example.com` stands for yours.
+and the peer's pinned keys. The mailbox is never the bare `pairId`, which anyone who saw both
+DIDs can compute. There is no public relay; `relay.example.com` stands for yours.
 
 ```go
-package main
+// alice, bob: *dayward.PairIdentity; alicePair, bobPair: *dayward.ConnectEstablishedPair,
+// persisted by each side at the end of the connect handshake.
 
-import (
-	"context"
-	"crypto/rand"
-	"fmt"
-	"log"
+// Alice seals under the PairSecret and signs with her composite key.
+sealed, err := dayward.Seal([]byte("hello"), dayward.SealOptions{
+	PairID:       alicePair.PairID,
+	SenderDID:    alice.DID,
+	RecipientDID: alicePair.PeerDID,
+	PairSecret:   &alicePair.PairSecret,
+})
+if err != nil {
+	log.Fatal(err)
+}
+signed, err := dayward.SignEnvelope(sealed, alice.CompositeSigningKey())
+if err != nil {
+	log.Fatal(err)
+}
+body, err := signed.MarshalJSON() // {"jws":"…"}
+if err != nil {
+	log.Fatal(err)
+}
+client, err := relay.NewClient("https://relay.example.com")
+if err != nil {
+	log.Fatal(err)
+}
+// Keep the message id and reuse it when the same send is retried.
+if _, err := client.Append(ctx, alicePair.MailboxAddress, rand.Text(), string(body)); err != nil {
+	log.Fatal(err)
+}
 
-	dayward "github.com/idttm/dayward/ports/go"
-	"github.com/idttm/dayward/ports/go/relay"
-)
-
-func main() {
-	ctx := context.Background()
-
-	// Each side generates a fresh identity for this one relationship and learns
-	// the other's public half from the connect handshake.
-	alice, err := dayward.NewPairIdentity()
-	if err != nil {
-		log.Fatal(err)
+// Bob derived the same mailbox from the same PairSecret, and reads it.
+page, err := client.List(ctx, bobPair.MailboxAddress, 0, 0)
+if err != nil {
+	log.Fatal(err)
+}
+peerKey, _ := bobPair.PeerVerifyingKey() // Alice's DID + her PINNED ML-DSA-65 key
+for _, message := range page.Messages {
+	var received dayward.SignedEnvelope
+	if err := received.UnmarshalJSON([]byte(message.Body)); err != nil {
+		continue // anyone holding the mailbox id can write to it
 	}
-	bob, err := dayward.NewPairIdentity()
-	if err != nil {
-		log.Fatal(err)
-	}
-	pairID, err := dayward.DerivePairIDChecked(alice.DID, bob.DID)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// Alice seals and signs.
-	sealed, err := dayward.Seal([]byte("hello"), dayward.SealOptions{
-		PairID:                 pairID,
-		SenderDID:              alice.DID,
-		RecipientDID:           bob.DID,
-		MyAgreementPrivateKey:  alice.AgreementPrivateKey,
-		PeerAgreementPublicKey: bob.AgreementPublicKey,
+	_, plaintext, err := dayward.OpenSigned(&received, peerKey, dayward.OpenOptions{
+		PairID:               bobPair.PairID,
+		PairSecret:           &bobPair.PairSecret,
+		ExpectedRecipientDID: bob.DID,
 	})
 	if err != nil {
-		log.Fatal(err)
+		continue
 	}
-	signed, err := dayward.SignEnvelope(sealed, alice.SigningPrivateKey)
-	if err != nil {
-		log.Fatal(err)
-	}
-	body, err := signed.MarshalJSON() // {"jws":"…"}
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// The mailbox is the derived address, never the bare pairId.
-	mailbox, err := dayward.MailboxAddress(alice.AgreementPrivateKey, bob.AgreementPublicKey, pairID)
-	if err != nil {
-		log.Fatal(err)
-	}
-	client, err := relay.NewClient("https://relay.example.com")
-	if err != nil {
-		log.Fatal(err)
-	}
-	// Keep the message id and reuse it when the same send is retried.
-	if _, err := client.Append(ctx, mailbox, rand.Text(), string(body)); err != nil {
-		log.Fatal(err)
-	}
-
-	// Bob derives the same mailbox from his own private key, and reads it.
-	page, err := client.List(ctx, mailbox, 0, 0)
-	if err != nil {
-		log.Fatal(err)
-	}
-	for _, message := range page.Messages {
-		var received dayward.SignedEnvelope
-		if err := received.UnmarshalJSON([]byte(message.Body)); err != nil {
-			continue // anyone holding the mailbox id can write to it
-		}
-		// Both of Alice's keys come from Bob's own record of the pair.
-		_, plaintext, err := dayward.OpenSigned(&received, alice.SigningPublicKey(), dayward.OpenOptions{
-			PairID:                 pairID,
-			MyAgreementPrivateKey:  bob.AgreementPrivateKey,
-			PeerAgreementPublicKey: alice.AgreementPublicKey,
-			ExpectedRecipientDID:   bob.DID,
-		})
-		if err != nil {
-			continue
-		}
-		fmt.Println(string(plaintext))
-	}
+	fmt.Println(string(plaintext))
 }
 ```
 
 The same code is compiled by `go test` as [`relay/example_test.go`](relay/example_test.go). The
-whole connect handshake, with key confirmation, is the runnable example in
+whole connect handshake, with both PQ carriers on an in-memory relay, is the runnable example in
 [`example_test.go`](example_test.go).
+
+The connect flow, in the order the spec runs it (each function is pure; your code does the relay
+IO, the persistence and the human confirmation between them):
+
+| Step | Who | Call | Then |
+|---|---|---|---|
+| leg 1 | initiator | `MakeConnectRequest` | share `BuildConnectLink(ConnectLegRequest, …)` |
+| leg 2 | responder | `MakeConnectAccept` | POST `CarrierBytes` to `CarrierMailbox` with `CarrierMessageID`, then share the link |
+| leg 3 | initiator | `MakeConnectAck(sentRequest, receivedAccept, carrierMailboxBodies, …)` | POST the ack carrier, persist `Pair`, then share the link |
+| done | responder | `CompleteConnectAsResponder(…, ackCarrierMailboxBodies, …)` | persist the returned pair |
 
 ## API map
 
 | Area | Entry points |
 |---|---|
-| Identity | `NewPairIdentity`, `EncodeDIDKey`, `DecodeDIDKey`, `DerivePairIDChecked`, `MailboxAddress` |
-| Signatures | `SignJWS`, `VerifyJWS`, `Purpose*`, `JWSDigest` |
-| Envelopes | `Seal`, `SignEnvelope`, `OpenSigned` |
-| Connect | `SignConnectLeg`, `VerifyConnect*JWS`, `LinkConfig.VerifyConnect*Link`, `Transcript.Tag`, `Transcript.VerifyTag`, `CheckFreshness` |
-| One-scan | `EncodeOneScanQR`, `DecodeOneScanQR`, `DecodeOneScan*`, `SealOneScanFirstContact`, `OneScanFirstContactMessage.Open`, `OneScanMailbox`, `OneScanCheckCode` |
+| Identity | `NewPairIdentity`, `RestorePairIdentity`, `PairIdentity.CompositeSigningKey`, `EncodeDIDKey`, `DecodeDIDKey`, `DerivePairIDChecked` |
+| Post-quantum | `NewMLDSA65PrivateKey`, `PQSigningKeyCommitment`, `NewXWingPrivateKey`, `XWingEncapsulate`, `XWingPrivateKey.Decapsulate`, `CompositeMessage` |
+| PairSecret | `PairSecretParties.Transcript`, `DeriveAsInitiator`, `DeriveAsResponder`, `DerivePairSecret`, `PairSecret.MailboxAddress`, `MailboxAddressFromPairSecret` |
+| Signatures | `SignJWS`, `VerifyJWS`, `Purpose*`, `JWSDigest` (composite for envelope, mandate and both carriers; EdDSA `-v2` for the three connect legs) |
+| Envelopes | `Seal`, `SignEnvelope`, `OpenSigned` (`PairSecret` for a pair, X25519 bootstrap only for one-scan first contact) |
+| Connect | `MakeConnectRequest`, `MakeConnectAccept`, `MakeConnectAck`, `CompleteConnectAsResponder`, `PQCarrierMailbox`, `SelectPQCarrier`, `VerifyAcceptCarrier`, `VerifyAckCarrier`, `VerifyConnect*JWS`, `LinkConfig.VerifyConnect*Link`, `CheckFreshness` |
+| One-scan | `EncodeOneScanQR`, `DecodeOneScanQR`, `DecodeOneScan*`, `SealOneScanFirstContact`, `OpenOneScanDeposit`, `OneScanFirstContactMessage.OpenCommitted` / `OpenPinned`, `OneScanPairSecretParties`, `Transcript.TagWithPairSecret`, `OneScanMailbox`, `OneScanCheckCode` |
 | Messages | `DecodeProtocolMessage`, `ProtocolMessage.CanonicalJSON` |
 | Links | `LinkConfig` (set `Host` to your own link host), `BuildInviteLink`, `ParseInviteLink`, `BuildConnectLink` |
 | Relay | `relay.NewClient`, `Client.Append`, `Client.List`, `relay.NextCursor`, `relay.GapAhead`, `relay.Classify` |
@@ -164,7 +150,11 @@ Four rules to know:
 * **Verify connect legs with the `Verify…Link` methods.** `ParseConnectLink` alone checks neither
   the signature nor that the signed `session_id` equals the link's path segment.
 * **In one-scan, take the peer's agreement key from the signed deposit inside**, never from
-  `SenderAgreementPublicKey` beside the envelope. That field is unsigned.
+  `SenderAgreementPublicKey` beside the envelope. That field is unsigned. The scanner opens the
+  shower's first message with `OpenCommitted` (the ML-DSA-65 key must hash to the QR's
+  commitment) and pins the key it returns; every later message goes through `OpenPinned`.
+* **Post the carrier before you share the link.** A leg-2 or leg-3 link whose carrier is not on
+  the relay strands the other side with `carrier_missing`.
 * **`List` asks again with fewer rows** when a page is over its 8 MiB ceiling. A larger response
   than that, even for one row, is `relay.ErrResponseTooLarge`; a cut-off body is never parsed. The
   timeout (`relay.WithTimeout`, 30 seconds by default) is per HTTP exchange, so one `List` call can
@@ -198,7 +188,7 @@ vector by design; the run prints it, and
 
 * **Consent and delegation.** No `Mandate`, `ConsentGrant` or revocation type. The `mandate` JWS
   purpose exists, so you can sign and verify one, but nothing here models it.
-  [MESSAGES.md §12](../../Spec/MESSAGES.md) gives it no wire carriage in version 0.1.
+  [MESSAGES.md §12](../../Spec/MESSAGES.md) gives it no wire carriage in version 0.2.
 * **The negotiation state machine and the task lifecycle** (MESSAGES.md §10.6, §11).
 * **Everything a receiver must enforce with storage.** Each of these is a MUST for your code:
   * dedupe on `(pair_id, header.message_id)` before any side effect;

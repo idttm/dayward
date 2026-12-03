@@ -2,12 +2,14 @@ package dayward
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 
 	"golang.org/x/crypto/curve25519"
 )
 
-// PairIdentity is the two keypairs one relationship uses (PROTOCOL.md §3.1).
+// PairIdentity is the keypairs one relationship uses (PROTOCOL.md §3.1, §3.6):
+// Ed25519 + X25519, and since wire 0.2 ML-DSA-65 + X-Wing.
 //
 // Ed25519 cannot do key agreement, which is why there are two keys and not one.
 // The agreement key has NO did:key form and must never be given one — nothing
@@ -35,6 +37,66 @@ type PairIdentity struct {
 	AgreementPrivateKey []byte
 	// AgreementPublicKey travels on the wire as raw 32 bytes, standard base64.
 	AgreementPublicKey []byte
+	// PQSigningKey is the ML-DSA-65 key (wire 0.2, PROTOCOL.md §3.6): the
+	// second half of every composite signature. Its 32-byte seed
+	// (PQSigningKey.Bytes()) is the persisted form. The DID does not change:
+	// the public key is advertised under a composite signature and pinned by
+	// the peer.
+	PQSigningKey *mldsa.PrivateKey
+	// KEMKey is the X-Wing key, used once per pairing when this side is the
+	// responder. Its 32-byte seed (KEMKey.Seed()) is the persisted form.
+	KEMKey *XWingPrivateKey
+}
+
+// CompositeSigningKey returns the Ed25519 + ML-DSA-65 signing key.
+func (p *PairIdentity) CompositeSigningKey() CompositeSigningKey {
+	return CompositeSigningKey{Ed25519: p.SigningPrivateKey, MLDSA65: p.PQSigningKey}
+}
+
+// PQSigningPublicKey returns the 1952-byte ML-DSA-65 public key.
+func (p *PairIdentity) PQSigningPublicKey() []byte { return p.PQSigningKey.PublicKey().Bytes() }
+
+// PQSigningKeyCommitment is SHA-256 of PQSigningPublicKey (what leg 1 and the
+// one-scan QR carry).
+func (p *PairIdentity) PQSigningKeyCommitment() []byte {
+	return PQSigningKeyCommitment(p.PQSigningPublicKey())
+}
+
+// KEMPublicKey returns the 1216-byte X-Wing public key.
+func (p *PairIdentity) KEMPublicKey() []byte { return p.KEMKey.PublicKey() }
+
+// RestorePairIdentity rebuilds an identity from its persisted form: the 32-byte
+// Ed25519 seed, the 32-byte X25519 private key, the 32-byte ML-DSA-65 seed and
+// the 32-byte X-Wing seed.
+func RestorePairIdentity(ed25519Seed, agreementPrivateKey, pqSigningSeed, kemSeed []byte) (*PairIdentity, error) {
+	if len(ed25519Seed) != ed25519.SeedSize {
+		return nil, fail(ReasonInvalidKeyLength, "an Ed25519 seed is 32 bytes")
+	}
+	priv := ed25519.NewKeyFromSeed(ed25519Seed)
+	did, err := EncodeDIDKey(priv.Public().(ed25519.PublicKey))
+	if err != nil {
+		return nil, err
+	}
+	agreementPublic, err := AgreementPublicKey(agreementPrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	pq, err := NewMLDSA65PrivateKey(pqSigningSeed)
+	if err != nil {
+		return nil, err
+	}
+	kem, err := NewXWingPrivateKey(kemSeed)
+	if err != nil {
+		return nil, err
+	}
+	return &PairIdentity{
+		SigningPrivateKey:   priv,
+		DID:                 did,
+		AgreementPrivateKey: append([]byte(nil), agreementPrivateKey...),
+		AgreementPublicKey:  agreementPublic,
+		PQSigningKey:        pq,
+		KEMKey:              kem,
+	}, nil
 }
 
 // SigningPublicKey returns the Ed25519 public half.
@@ -65,10 +127,20 @@ func NewPairIdentity() (*PairIdentity, error) {
 	if err != nil {
 		return nil, failCause(ReasonMalformedAgreementKey, "deriving the X25519 public key failed", err)
 	}
+	pq, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return nil, failCause(ReasonInvalidKeyLength, "generating an ML-DSA-65 key failed", err)
+	}
+	kem, err := GenerateXWingPrivateKey()
+	if err != nil {
+		return nil, err
+	}
 	return &PairIdentity{
 		SigningPrivateKey:   priv,
 		DID:                 did,
 		AgreementPrivateKey: agreementPrivate,
 		AgreementPublicKey:  agreementPublic,
+		PQSigningKey:        pq,
+		KEMKey:              kem,
 	}, nil
 }

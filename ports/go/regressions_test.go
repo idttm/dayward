@@ -75,12 +75,12 @@ func TestMemberNamesMatchExactly(t *testing.T) {
 
 	// Nested structs and slices of structs, as well as the top level.
 	body := strings.Replace(proposalJSON, `"start"`, `"START":"1999-01-01T00:00:00Z","start"`, 1)
-	message := strings.Replace(string(messageJSON("0.1", "ctx-1", "proposal", body)), `"message_id"`, `"Context_Id":"other","message_id"`, 1)
+	message := strings.Replace(string(messageJSON("0.2", "ctx-1", "proposal", body)), `"message_id"`, `"Context_Id":"other","message_id"`, 1)
 	decoded, err := dayward.DecodeProtocolMessage([]byte(message))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := dayward.DecodeProtocolMessage(messageJSON("0.1", "ctx-1", "proposal", proposalJSON))
+	want, err := dayward.DecodeProtocolMessage(messageJSON("0.2", "ctx-1", "proposal", proposalJSON))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,22 +92,24 @@ func TestMemberNamesMatchExactly(t *testing.T) {
 }
 
 func TestProtocolVersionIsEnforced(t *testing.T) {
-	for _, version := range []string{"0.2", "0.1.0", "", "1"} {
+	// "0.1" is a Dayward 0.6 message (MESSAGES.md §5): refused, not upgraded.
+	for _, version := range []string{"0.1", "0.3", "0.2.0", "", "1"} {
 		_, err := dayward.DecodeProtocolMessage(messageJSON(version, "ctx-1", "proposal", proposalJSON))
 		if !errors.Is(err, dayward.ErrUnsupportedProtocolVersion) {
 			t.Fatalf("version %q: got %v", version, err)
 		}
 	}
 	// Before the body is interpreted at all.
-	_, err := dayward.DecodeProtocolMessage(messageJSON("0.2", "ctx-1", "proposal", `{"unknown":1}`))
+	_, err := dayward.DecodeProtocolMessage(messageJSON("0.1", "ctx-1", "proposal", `{"unknown":1}`))
 	if dayward.ReasonOf(err) != "unsupported_protocol_version" {
 		t.Fatalf("got %v", err)
 	}
 	// Before body_type and intent: a later version may carry values of either
 	// that this build does not know.
 	for version, want := range map[string]dayward.Reason{
-		"0.2": dayward.ReasonUnsupportedProtocolVersion,
-		"0.1": dayward.ReasonUnknownBodyType,
+		"0.1": dayward.ReasonUnsupportedProtocolVersion,
+		"0.3": dayward.ReasonUnsupportedProtocolVersion,
+		"0.2": dayward.ReasonUnknownBodyType,
 	} {
 		later := messageJSON(version, "ctx-1", "poll", `{}`)
 		for name, input := range map[string][]byte{
@@ -120,11 +122,11 @@ func TestProtocolVersionIsEnforced(t *testing.T) {
 			}
 		}
 	}
-	intent := bytes.Replace(messageJSON("0.2", "ctx-1", "proposal", proposalJSON), []byte("meet.invite.v1"), []byte("meet.poll.v2"), 1)
+	intent := bytes.Replace(messageJSON("0.3", "ctx-1", "proposal", proposalJSON), []byte("meet.invite.v1"), []byte("meet.poll.v2"), 1)
 	if _, err := dayward.DecodeProtocolMessage(intent); !errors.Is(err, dayward.ErrUnsupportedProtocolVersion) {
 		t.Fatalf("unknown intent: got %v", err)
 	}
-	if _, err := dayward.DecodeProtocolMessage(messageJSON("0.1", "ctx-1", "proposal", proposalJSON)); err != nil {
+	if _, err := dayward.DecodeProtocolMessage(messageJSON("0.2", "ctx-1", "proposal", proposalJSON)); err != nil {
 		t.Fatal(err)
 	}
 	// A bare header carries no version rule.
@@ -137,13 +139,13 @@ func TestProtocolVersionIsEnforced(t *testing.T) {
 // TestHeaderIDsAndProposalIDAreUnrestricted: MESSAGES.md §9.2 and §10.2.
 func TestHeaderIDsAndProposalIDAreUnrestricted(t *testing.T) {
 	for _, id := range []string{"", " ", strings.Repeat("c", 129), strings.Repeat("c", 5000), "Кава"} {
-		m, err := dayward.DecodeProtocolMessage(messageJSON("0.1", id, "proposal", proposalJSON))
+		m, err := dayward.DecodeProtocolMessage(messageJSON("0.2", id, "proposal", proposalJSON))
 		if err != nil || m.Header.ContextID != id {
 			t.Fatalf("context_id of %d bytes: %v", len(id), err)
 		}
 	}
 	withID := func(id string) []byte {
-		return messageJSON("0.1", "ctx-1", "proposal", strings.Replace(proposalJSON, `"p-1"`, `"`+id+`"`, 1))
+		return messageJSON("0.2", "ctx-1", "proposal", strings.Replace(proposalJSON, `"p-1"`, `"`+id+`"`, 1))
 	}
 	if _, err := dayward.DecodeProtocolMessage(withID(" ")); err != nil {
 		t.Fatalf("proposal_id is checked for emptiness only, with no trim: %v", err)
@@ -157,7 +159,7 @@ func TestHeaderIDsAndProposalIDAreUnrestricted(t *testing.T) {
 // seen-set keyed on the decoded nonce misses a replay.
 func TestNonceIsLowercaseOnceDecoded(t *testing.T) {
 	const upper, lower = "ABCDEF0123456789ABCDEF0123456789", "abcdef0123456789abcdef0123456789"
-	m, err := dayward.DecodeProtocolMessage(messageJSON("0.1", "ctx-1", "finalize",
+	m, err := dayward.DecodeProtocolMessage(messageJSON("0.2", "ctx-1", "finalize",
 		`{"nonce":"`+upper+`","proposal_id":"p-1","slot":`+slotJSON+`}`))
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +167,7 @@ func TestNonceIsLowercaseOnceDecoded(t *testing.T) {
 	if got := m.Body.(*dayward.FinalizeBody).Nonce; got != lower {
 		t.Fatalf("finalize nonce %q", got)
 	}
-	m, err = dayward.DecodeProtocolMessage(messageJSON("0.1", "ctx-1", "outcome",
+	m, err = dayward.DecodeProtocolMessage(messageJSON("0.2", "ctx-1", "outcome",
 		`{"nonce":"`+upper+`","outcome":"finalized","slot":`+slotJSON+`}`))
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +179,7 @@ func TestNonceIsLowercaseOnceDecoded(t *testing.T) {
 
 func TestRoundIsAnExactInteger(t *testing.T) {
 	counter := func(round string) []byte {
-		return messageJSON("0.1", "ctx-1", "counter", strings.Replace(proposalJSON, `"slots"`, `"round":`+round+`,"slots"`, 1))
+		return messageJSON("0.2", "ctx-1", "counter", strings.Replace(proposalJSON, `"slots"`, `"round":`+round+`,"slots"`, 1))
 	}
 	for _, round := range []string{"1", "1.0", "1e0", "10e-1"} {
 		if _, err := dayward.DecodeProtocolMessage(counter(round)); err != nil {
@@ -237,7 +239,7 @@ func TestStrictJSONRefusesMalformedText(t *testing.T) {
 }
 
 func inviteLink(origin, path string) string {
-	return origin + path + "#p=" + base64.RawURLEncoding.EncodeToString(messageJSON("0.1", "ctx-1", "proposal", proposalJSON))
+	return origin + path + "#p=" + base64.RawURLEncoding.EncodeToString(messageJSON("0.2", "ctx-1", "proposal", proposalJSON))
 }
 
 // TestLinkGrammarIsCheckedOnTheRawString: no URL normalisation may turn a link

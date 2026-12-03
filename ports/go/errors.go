@@ -43,7 +43,7 @@ const (
 	ReasonInvalidSlot         Reason = "invalid_slot"
 	ReasonInvalidNonce        Reason = "invalid_nonce"
 	ReasonInvalidRound        Reason = "invalid_round"
-	// ReasonUnsupportedProtocolVersion: header.protocol_version is not "0.1"
+	// ReasonUnsupportedProtocolVersion: header.protocol_version is not "0.2"
 	// (MESSAGES.md §9.6).
 	ReasonUnsupportedProtocolVersion Reason = "unsupported_protocol_version"
 	// ReasonUnpairKindMismatch is UnpairNotice's own (unpair.go): its body's
@@ -124,6 +124,44 @@ const (
 	ReasonContextIDMismatch Reason = "context_id_mismatch"
 	ReasonLinkExpired       Reason = "link_expired"
 	ReasonLinkFromFuture    Reason = "link_from_future"
+)
+
+// Reasons of wire 0.2's hybrid post-quantum layer (PROTOCOL.md §3.6, §5,
+// §8.9, §8.10; TRANSPORT.md §13.10–§13.12).
+const (
+	// ReasonLegacyProtocol: one of the five exact Dayward 0.6 JWS headers, or a
+	// 0.6 one-scan QR. A refusal, never a fallback; distinct so an app can say
+	// "the other phone must update".
+	ReasonLegacyProtocol                 Reason = "legacy_protocol"
+	ReasonInvalidPQSigningKey            Reason = "invalid_pq_signing_key"
+	ReasonInvalidKEMPublicKey            Reason = "invalid_kem_public_key"
+	ReasonInvalidKEMCiphertext           Reason = "invalid_kem_ciphertext"
+	ReasonInvalidPQSigningKeyCommitment  Reason = "invalid_pq_signing_key_commitment"
+	ReasonPQSigningKeyCommitmentMismatch Reason = "pq_signing_key_commitment_mismatch"
+	ReasonPinnedPQSigningKeyMismatch     Reason = "pinned_pq_signing_key_mismatch"
+	ReasonDecapsulationFailed            Reason = "decapsulation_failed"
+	ReasonDegeneratePairSecret           Reason = "degenerate_pair_secret"
+	ReasonInvalidPairSecretLength        Reason = "invalid_pair_secret_length"
+	ReasonLegRequiresPairSecret          Reason = "leg_requires_pair_secret"
+	ReasonLegRequiresAgreementKeys       Reason = "leg_requires_agreement_keys"
+	ReasonInvalidPQCarrierCapability     Reason = "invalid_pq_carrier_capability"
+	ReasonInvalidPQCarrierHash           Reason = "invalid_pq_carrier_hash"
+	ReasonCarrierMissing                 Reason = "carrier_missing"
+	ReasonCarrierTooLarge                Reason = "carrier_too_large"
+	ReasonCarrierHashMismatch            Reason = "carrier_hash_mismatch"
+	ReasonCarrierSignerMismatch          Reason = "carrier_signer_mismatch"
+	ReasonCarrierBindingMismatch         Reason = "carrier_binding_mismatch"
+	ReasonPeerMismatch                   Reason = "peer_mismatch"
+	ReasonRequestHashMismatch            Reason = "request_hash_mismatch"
+	ReasonAcceptHashMismatch             Reason = "accept_hash_mismatch"
+	ReasonLinkTooLong                    Reason = "link_too_long"
+	// ReasonNotOwnMessage: a connect-flow call was handed a "sent" leg that
+	// this identity did not sign.
+	ReasonNotOwnMessage Reason = "not_own_message"
+	// ReasonKeyConfirmationMismatch is the tag refusal one_scan_receipt.json
+	// names for the .oneScanReceipt leg; every other leg reports tag_mismatch
+	// (shared resolution 4: follow each vector set as written).
+	ReasonKeyConfirmationMismatch Reason = "key_confirmation_mismatch"
 )
 
 // Error is the error type every failure in this package carries. Detail is for
@@ -242,4 +280,15 @@ var (
 	ErrContextIDMismatch      = &Error{Reason: ReasonContextIDMismatch}
 	ErrLinkExpired            = &Error{Reason: ReasonLinkExpired}
 	ErrLinkFromFuture         = &Error{Reason: ReasonLinkFromFuture}
+
+	ErrLegacyProtocol                 = &Error{Reason: ReasonLegacyProtocol}
+	ErrPQSigningKeyCommitmentMismatch = &Error{Reason: ReasonPQSigningKeyCommitmentMismatch}
+	ErrPinnedPQSigningKeyMismatch     = &Error{Reason: ReasonPinnedPQSigningKeyMismatch}
+	ErrDecapsulationFailed            = &Error{Reason: ReasonDecapsulationFailed}
+	ErrCarrierMissing                 = &Error{Reason: ReasonCarrierMissing}
+	ErrCarrierTooLarge                = &Error{Reason: ReasonCarrierTooLarge}
+	ErrCarrierHashMismatch            = &Error{Reason: ReasonCarrierHashMismatch}
+	ErrCarrierSignerMismatch          = &Error{Reason: ReasonCarrierSignerMismatch}
+	ErrCarrierBindingMismatch         = &Error{Reason: ReasonCarrierBindingMismatch}
+	ErrLinkTooLong                    = &Error{Reason: ReasonLinkTooLong}
 )

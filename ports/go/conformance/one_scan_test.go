@@ -64,6 +64,14 @@ func runOneScan(t *testing.T, _ *Set, c *Case) {
 		tr := dayward.Transcript{Leg: leg, SessionID: c.Str(t, "session_id"), BindingHash: c.Str(t, "binding_hash"),
 			Initiator: dayward.PartyIdentity{DID: c.Str(t, "initiator_did"), AgreementPublicKey: c.B64(t, "initiator_agreement_public_key_b64")},
 			Responder: dayward.PartyIdentity{DID: c.Str(t, "responder_did"), AgreementPublicKey: c.B64(t, "responder_agreement_public_key_b64")}}
+		if leg.UsesPairSecret() {
+			// .oneScanClaim is keyed from the PairSecret (wire 0.2).
+			var ps dayward.PairSecret
+			if ps, err = dayward.NewPairSecret(c.B64(t, "pair_secret_b64")); err == nil {
+				err = tr.VerifyTagWithPairSecret(ps, c.B64(t, "tag_b64"))
+			}
+			break
+		}
 		peer := c.B64(t, "peer_agreement_public_key_b64")
 		if c.Has("wrong_peer_agreement_public_key_b64") {
 			peer = c.B64(t, "wrong_peer_agreement_public_key_b64")

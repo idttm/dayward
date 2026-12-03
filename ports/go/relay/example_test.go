@@ -15,33 +15,24 @@ import (
 func Example() {
 	ctx := context.Background()
 
-	// Each side generates a fresh identity for this one relationship and learns
-	// the other's public half from the connect handshake.
-	alice, err := dayward.NewPairIdentity()
-	if err != nil {
-		log.Fatal(err)
-	}
-	bob, err := dayward.NewPairIdentity()
-	if err != nil {
-		log.Fatal(err)
-	}
-	pairID, err := dayward.DerivePairIDChecked(alice.DID, bob.DID)
-	if err != nil {
-		log.Fatal(err)
-	}
+	// Each side ran the connect handshake (dayward.MakeConnectAck on Alice's
+	// side, dayward.CompleteConnectAsResponder on Bob's) and persisted the
+	// resulting pair: pairId, PairSecret, mailbox and the peer's pinned keys.
+	var alice *dayward.PairIdentity
+	var alicePair, bobPair *dayward.ConnectEstablishedPair
+	var bob *dayward.PairIdentity
 
-	// Alice seals and signs.
+	// Alice seals under the PairSecret and signs with her composite key.
 	sealed, err := dayward.Seal([]byte("hello"), dayward.SealOptions{
-		PairID:                 pairID,
-		SenderDID:              alice.DID,
-		RecipientDID:           bob.DID,
-		MyAgreementPrivateKey:  alice.AgreementPrivateKey,
-		PeerAgreementPublicKey: bob.AgreementPublicKey,
+		PairID:       alicePair.PairID,
+		SenderDID:    alice.DID,
+		RecipientDID: alicePair.PeerDID,
+		PairSecret:   &alicePair.PairSecret,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	signed, err := dayward.SignEnvelope(sealed, alice.SigningPrivateKey)
+	signed, err := dayward.SignEnvelope(sealed, alice.CompositeSigningKey())
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -50,11 +41,8 @@ func Example() {
 		log.Fatal(err)
 	}
 
-	// The mailbox is the derived address, never the bare pairId.
-	mailbox, err := dayward.MailboxAddress(alice.AgreementPrivateKey, bob.AgreementPublicKey, pairID)
-	if err != nil {
-		log.Fatal(err)
-	}
+	// The mailbox is derived from the PairSecret, never the bare pairId.
+	mailbox := alicePair.MailboxAddress
 	client, err := relay.NewClient("https://relay.example.com")
 	if err != nil {
 		log.Fatal(err)
@@ -64,8 +52,8 @@ func Example() {
 		log.Fatal(err)
 	}
 
-	// Bob derives the same mailbox from his own private key, and reads it.
-	page, err := client.List(ctx, mailbox, 0, 0)
+	// Bob derived the same mailbox from the same PairSecret, and reads it.
+	page, err := client.List(ctx, bobPair.MailboxAddress, 0, 0)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -74,12 +62,15 @@ func Example() {
 		if err := received.UnmarshalJSON([]byte(message.Body)); err != nil {
 			continue // anyone holding the mailbox id can write to it
 		}
-		// Both of Alice's keys come from Bob's own record of the pair.
-		_, plaintext, err := dayward.OpenSigned(&received, alice.SigningPublicKey(), dayward.OpenOptions{
-			PairID:                 pairID,
-			MyAgreementPrivateKey:  bob.AgreementPrivateKey,
-			PeerAgreementPublicKey: alice.AgreementPublicKey,
-			ExpectedRecipientDID:   bob.DID,
+		// Alice's DID and pinned ML-DSA-65 key come from Bob's own record.
+		peerKey, err := bobPair.PeerVerifyingKey()
+		if err != nil {
+			log.Fatal(err)
+		}
+		_, plaintext, err := dayward.OpenSigned(&received, peerKey, dayward.OpenOptions{
+			PairID:               bobPair.PairID,
+			PairSecret:           &bobPair.PairSecret,
+			ExpectedRecipientDID: bob.DID,
 		})
 		if err != nil {
 			continue

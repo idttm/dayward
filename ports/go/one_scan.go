@@ -4,10 +4,10 @@ package dayward
 // authenticate its receipt before showing digits, and persist consent separately.
 import (
 	"crypto/ecdh"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -18,8 +18,11 @@ type OneScanInvite struct {
 	Capability                  string
 	InitiatorDID                string
 	InitiatorAgreementPublicKey []byte
-	SessionID                   string
-	ExpiresAt                   Time
+	// InitiatorPQSigningKeyCommitment is SHA-256 of the shower's ML-DSA-65
+	// key (32 bytes): since wire 0.2 the only PQ material in the QR.
+	InitiatorPQSigningKeyCommitment []byte
+	SessionID                       string
+	ExpiresAt                       Time
 }
 
 func (v *OneScanInvite) Validate() error {
@@ -35,6 +38,9 @@ func (v *OneScanInvite) Validate() error {
 	if err := ValidateAgreementPublicKey(v.InitiatorAgreementPublicKey); err != nil {
 		return failCause(Reason("invalid_agreement_key"), "invalid agreement key", err)
 	}
+	if len(v.InitiatorPQSigningKeyCommitment) != PQSigningKeyCommitmentSize {
+		return fail(ReasonInvalidPQSigningKeyCommitment, "initiator_pq_signing_key_commitment must be 32 bytes")
+	}
 	if err := validateIdentifier(v.SessionID, "session_id", 256, ReasonInvalidSessionID); err != nil {
 		return err
 	}
@@ -44,7 +50,7 @@ func (v *OneScanInvite) CanonicalJSON() ([]byte, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	return canonicalBytes(obj{"initiator_display_name": v.InitiatorDisplayName, "capability": v.Capability, "initiator_did": v.InitiatorDID, "initiator_agreement_public_key": v.InitiatorAgreementPublicKey, "session_id": v.SessionID, "expires_at": v.ExpiresAt})
+	return canonicalBytes(obj{"initiator_display_name": v.InitiatorDisplayName, "capability": v.Capability, "initiator_did": v.InitiatorDID, "initiator_agreement_public_key": v.InitiatorAgreementPublicKey, "initiator_pq_signing_key_commitment": v.InitiatorPQSigningKeyCommitment, "session_id": v.SessionID, "expires_at": v.ExpiresAt})
 }
 func DecodeOneScanInvite(data []byte) (*OneScanInvite, error) {
 	var raw struct {
@@ -52,6 +58,7 @@ func DecodeOneScanInvite(data []byte) (*OneScanInvite, error) {
 		Capability                  *string `json:"capability"`
 		InitiatorDID                *string `json:"initiator_did"`
 		InitiatorAgreementPublicKey *string `json:"initiator_agreement_public_key"`
+		Commitment                  *string `json:"initiator_pq_signing_key_commitment"`
 		SessionID                   *string `json:"session_id"`
 		ExpiresAt                   *Time   `json:"expires_at"`
 	}
@@ -61,11 +68,21 @@ func DecodeOneScanInvite(data []byte) (*OneScanInvite, error) {
 	if raw.InitiatorDisplayName == nil || raw.Capability == nil || raw.InitiatorDID == nil || raw.InitiatorAgreementPublicKey == nil || raw.SessionID == nil || raw.ExpiresAt == nil {
 		return nil, fail(ReasonMalformedPayload, "missing required member")
 	}
+	if raw.Commitment == nil {
+		// Every 0.6 field but no commitment. As a MESSAGE this is
+		// malformed_payload; DecodeOneScanQR reports the same input as
+		// legacy_protocol (shared resolution 1).
+		return nil, &Error{Reason: ReasonMalformedPayload, Detail: "missing initiator_pq_signing_key_commitment", Cause: errLegacyInvite}
+	}
 	InitiatorAgreementPublicKey, err := decodeStdBase64(*raw.InitiatorAgreementPublicKey, "initiator_agreement_public_key", Reason("invalid_agreement_key"))
 	if err != nil {
 		return nil, err
 	}
-	v := &OneScanInvite{InitiatorDisplayName: *raw.InitiatorDisplayName, Capability: *raw.Capability, InitiatorDID: *raw.InitiatorDID, InitiatorAgreementPublicKey: InitiatorAgreementPublicKey, SessionID: *raw.SessionID, ExpiresAt: *raw.ExpiresAt}
+	commitment, err := decodeStdBase64(*raw.Commitment, "initiator_pq_signing_key_commitment", ReasonInvalidPQSigningKeyCommitment)
+	if err != nil {
+		return nil, err
+	}
+	v := &OneScanInvite{InitiatorDisplayName: *raw.InitiatorDisplayName, Capability: *raw.Capability, InitiatorDID: *raw.InitiatorDID, InitiatorAgreementPublicKey: InitiatorAgreementPublicKey, InitiatorPQSigningKeyCommitment: commitment, SessionID: *raw.SessionID, ExpiresAt: *raw.ExpiresAt}
 	return v, v.Validate()
 }
 
@@ -76,6 +93,13 @@ type OneScanDeposit struct {
 	ResponderDID                string
 	ResponderAgreementPublicKey []byte
 	KeyConfirmation             []byte
+	// ResponderKEMPublicKey is the scanner's X-Wing key (1216 bytes); the
+	// shower encapsulates to it at confirm time.
+	ResponderKEMPublicKey []byte
+	// ResponderPQSigningPublicKey is the scanner's ML-DSA-65 key (1952 bytes);
+	// it MUST equal the wrapper's sender_pq_signing_public_key and is pinned
+	// by the shower.
+	ResponderPQSigningPublicKey []byte
 }
 
 func (v *OneScanDeposit) Validate() error {
@@ -97,13 +121,16 @@ func (v *OneScanDeposit) Validate() error {
 	if len(v.KeyConfirmation) != 32 {
 		return fail(Reason("invalid_key_confirmation"), "invalid tag length")
 	}
-	return nil
+	if err := ValidateKEMPublicKey(v.ResponderKEMPublicKey); err != nil {
+		return err
+	}
+	return ValidatePQSigningPublicKey(v.ResponderPQSigningPublicKey)
 }
 func (v *OneScanDeposit) CanonicalJSON() ([]byte, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	return canonicalBytes(obj{"responder_display_name": v.ResponderDisplayName, "session_id": v.SessionID, "qr_payload_hash": v.QRPayloadHash, "responder_did": v.ResponderDID, "responder_agreement_public_key": v.ResponderAgreementPublicKey, "key_confirmation": v.KeyConfirmation})
+	return canonicalBytes(obj{"responder_display_name": v.ResponderDisplayName, "session_id": v.SessionID, "qr_payload_hash": v.QRPayloadHash, "responder_did": v.ResponderDID, "responder_agreement_public_key": v.ResponderAgreementPublicKey, "key_confirmation": v.KeyConfirmation, "responder_kem_public_key": v.ResponderKEMPublicKey, "responder_pq_signing_public_key": v.ResponderPQSigningPublicKey})
 }
 func DecodeOneScanDeposit(data []byte) (*OneScanDeposit, error) {
 	var raw struct {
@@ -113,11 +140,13 @@ func DecodeOneScanDeposit(data []byte) (*OneScanDeposit, error) {
 		ResponderDID                *string `json:"responder_did"`
 		ResponderAgreementPublicKey *string `json:"responder_agreement_public_key"`
 		KeyConfirmation             *string `json:"key_confirmation"`
+		ResponderKEMPublicKey       *string `json:"responder_kem_public_key"`
+		ResponderPQSigningPublicKey *string `json:"responder_pq_signing_public_key"`
 	}
 	if err := UnmarshalStrictJSON(data, &raw); err != nil {
 		return nil, failCause(ReasonMalformedPayload, "invalid one-scan JSON", err)
 	}
-	if raw.ResponderDisplayName == nil || raw.SessionID == nil || raw.QRPayloadHash == nil || raw.ResponderDID == nil || raw.ResponderAgreementPublicKey == nil || raw.KeyConfirmation == nil {
+	if raw.ResponderDisplayName == nil || raw.SessionID == nil || raw.QRPayloadHash == nil || raw.ResponderDID == nil || raw.ResponderAgreementPublicKey == nil || raw.KeyConfirmation == nil || raw.ResponderKEMPublicKey == nil || raw.ResponderPQSigningPublicKey == nil {
 		return nil, fail(ReasonMalformedPayload, "missing required member")
 	}
 	ResponderAgreementPublicKey, err := decodeStdBase64(*raw.ResponderAgreementPublicKey, "responder_agreement_public_key", Reason("invalid_agreement_key"))
@@ -128,13 +157,25 @@ func DecodeOneScanDeposit(data []byte) (*OneScanDeposit, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &OneScanDeposit{ResponderDisplayName: *raw.ResponderDisplayName, SessionID: *raw.SessionID, QRPayloadHash: *raw.QRPayloadHash, ResponderDID: *raw.ResponderDID, ResponderAgreementPublicKey: ResponderAgreementPublicKey, KeyConfirmation: KeyConfirmation}
+	kem, err := decodeStdBase64(*raw.ResponderKEMPublicKey, "responder_kem_public_key", ReasonInvalidKEMPublicKey)
+	if err != nil {
+		return nil, err
+	}
+	pq, err := decodeStdBase64(*raw.ResponderPQSigningPublicKey, "responder_pq_signing_public_key", ReasonInvalidPQSigningKey)
+	if err != nil {
+		return nil, err
+	}
+	v := &OneScanDeposit{ResponderDisplayName: *raw.ResponderDisplayName, SessionID: *raw.SessionID, QRPayloadHash: *raw.QRPayloadHash, ResponderDID: *raw.ResponderDID, ResponderAgreementPublicKey: ResponderAgreementPublicKey, KeyConfirmation: KeyConfirmation, ResponderKEMPublicKey: kem, ResponderPQSigningPublicKey: pq}
 	return v, v.Validate()
 }
 
 type OneScanConfirm struct {
-	SessionID       string
-	DepositHash     string
+	SessionID   string
+	DepositHash string
+	// KEMCiphertext is the X-Wing ciphertext (1120 bytes) the shower
+	// encapsulated to the deposit's responder_kem_public_key.
+	KEMCiphertext []byte
+	// KeyConfirmation is the .oneScanClaim tag, keyed from the PairSecret.
 	KeyConfirmation []byte
 }
 
@@ -145,6 +186,9 @@ func (v *OneScanConfirm) Validate() error {
 	if !isLowercaseHex(v.DepositHash, 64) {
 		return fail(Reason("invalid_deposit_hash"), "invalid binding hash")
 	}
+	if len(v.KEMCiphertext) != XWingCiphertextSize {
+		return fail(ReasonInvalidKEMCiphertext, "kem_ciphertext must be 1120 bytes")
+	}
 	if len(v.KeyConfirmation) != 32 {
 		return fail(Reason("invalid_key_confirmation"), "invalid tag length")
 	}
@@ -154,25 +198,30 @@ func (v *OneScanConfirm) CanonicalJSON() ([]byte, error) {
 	if err := v.Validate(); err != nil {
 		return nil, err
 	}
-	return canonicalBytes(obj{"session_id": v.SessionID, "deposit_hash": v.DepositHash, "key_confirmation": v.KeyConfirmation})
+	return canonicalBytes(obj{"session_id": v.SessionID, "deposit_hash": v.DepositHash, "kem_ciphertext": v.KEMCiphertext, "key_confirmation": v.KeyConfirmation})
 }
 func DecodeOneScanConfirm(data []byte) (*OneScanConfirm, error) {
 	var raw struct {
 		SessionID       *string `json:"session_id"`
 		DepositHash     *string `json:"deposit_hash"`
+		KEMCiphertext   *string `json:"kem_ciphertext"`
 		KeyConfirmation *string `json:"key_confirmation"`
 	}
 	if err := UnmarshalStrictJSON(data, &raw); err != nil {
 		return nil, failCause(ReasonMalformedPayload, "invalid one-scan JSON", err)
 	}
-	if raw.SessionID == nil || raw.DepositHash == nil || raw.KeyConfirmation == nil {
+	if raw.SessionID == nil || raw.DepositHash == nil || raw.KEMCiphertext == nil || raw.KeyConfirmation == nil {
 		return nil, fail(ReasonMalformedPayload, "missing required member")
 	}
 	KeyConfirmation, err := decodeStdBase64(*raw.KeyConfirmation, "key_confirmation", Reason("invalid_key_confirmation"))
 	if err != nil {
 		return nil, err
 	}
-	v := &OneScanConfirm{SessionID: *raw.SessionID, DepositHash: *raw.DepositHash, KeyConfirmation: KeyConfirmation}
+	ct, err := decodeStdBase64(*raw.KEMCiphertext, "kem_ciphertext", ReasonInvalidKEMCiphertext)
+	if err != nil {
+		return nil, err
+	}
+	v := &OneScanConfirm{SessionID: *raw.SessionID, DepositHash: *raw.DepositHash, KEMCiphertext: ct, KeyConfirmation: KeyConfirmation}
 	return v, v.Validate()
 }
 
@@ -310,6 +359,9 @@ func DecodeOneScanQR(text string) (*OneScanInvite, []byte, error) {
 	}
 	v, err := DecodeOneScanInvite(raw)
 	if err != nil {
+		if errors.Is(err, errLegacyInvite) {
+			return nil, nil, failCause(ReasonLegacyProtocol, "a Dayward 0.6 QR (no initiator_pq_signing_key_commitment); the other phone must update", err)
+		}
 		return nil, nil, err
 	}
 	return v, raw, nil
@@ -348,27 +400,47 @@ func OneScanCheckCode(tr Transcript, myPrivate, peerPublic []byte) (string, erro
 	return RenderOneScanCheckCode(tag)
 }
 
+// errLegacyInvite marks an invite with every 0.6 field but no commitment.
+var errLegacyInvite = errors.New("dayward 0.6 one-scan invite")
+
+// OneScanFirstContactMessage is the wrapper of EVERY one-scan body (wire 0.2):
+// the deposit, the lock receipt, the confirm and a decline. It carries the
+// sender's agreement key and ML-DSA-65 key in the clear, because the receiver
+// cannot open the first envelope or verify the first composite signature
+// without them. Both are UNSIGNED: see the Open* methods for what each side
+// must check them against.
 type OneScanFirstContactMessage struct {
-	// SenderAgreementPublicKey is UNSIGNED. See Open.
 	SenderAgreementPublicKey []byte
+	SenderPQSigningPublicKey []byte
 	Envelope                 SignedEnvelope
 }
 
+// CanonicalJSON returns the canonical encoding.
 func (v *OneScanFirstContactMessage) CanonicalJSON() ([]byte, error) {
 	if err := ValidateAgreementPublicKey(v.SenderAgreementPublicKey); err != nil {
 		return nil, err
 	}
-	return canonicalBytes(obj{"sender_agreement_public_key": v.SenderAgreementPublicKey, "envelope": obj{"jws": v.Envelope.JWS}})
+	if err := ValidatePQSigningPublicKey(v.SenderPQSigningPublicKey); err != nil {
+		return nil, err
+	}
+	return canonicalBytes(obj{
+		"envelope":                     obj{"jws": v.Envelope.JWS},
+		"sender_agreement_public_key":  v.SenderAgreementPublicKey,
+		"sender_pq_signing_public_key": v.SenderPQSigningPublicKey,
+	})
 }
+
+// DecodeOneScanFirstContactMessage decodes a wrapper.
 func DecodeOneScanFirstContactMessage(data []byte) (*OneScanFirstContactMessage, error) {
 	var raw struct {
 		Key      *string         `json:"sender_agreement_public_key"`
+		PQKey    *string         `json:"sender_pq_signing_public_key"`
 		Envelope *SignedEnvelope `json:"envelope"`
 	}
 	if err := UnmarshalStrictJSON(data, &raw); err != nil {
 		return nil, failCause(ReasonMalformedPayload, "invalid first contact", err)
 	}
-	if raw.Key == nil || raw.Envelope == nil {
+	if raw.Key == nil || raw.PQKey == nil || raw.Envelope == nil {
 		return nil, fail(ReasonMalformedPayload, "missing first-contact member")
 	}
 	key, err := decodeStdBase64(*raw.Key, "sender_agreement_public_key", ReasonMalformedAgreementKey)
@@ -378,43 +450,147 @@ func DecodeOneScanFirstContactMessage(data []byte) (*OneScanFirstContactMessage,
 	if err := ValidateAgreementPublicKey(key); err != nil {
 		return nil, err
 	}
-	return &OneScanFirstContactMessage{key, *raw.Envelope}, nil
+	pq, err := decodeStdBase64(*raw.PQKey, "sender_pq_signing_public_key", ReasonInvalidPQSigningKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidatePQSigningPublicKey(pq); err != nil {
+		return nil, err
+	}
+	return &OneScanFirstContactMessage{SenderAgreementPublicKey: key, SenderPQSigningPublicKey: pq, Envelope: *raw.Envelope}, nil
 }
+
+// DepositBindingHash is SHA-256 of the SIGNED envelope.jws, never of the
+// unsigned wrapper (SECURITY.md §15.4c).
 func (v *OneScanFirstContactMessage) DepositBindingHash() string { return JWSDigest(v.Envelope.JWS) }
 
-// Open authenticates and decrypts the message, returning the plaintext and the
-// sender's DID. Success proves equal X25519 shared secrets, not equal key bytes:
-// a relay can replace SenderAgreementPublicKey with a different key that gives
-// the same secret. Take the peer's agreement key from the signed payload inside
-// (OneScanDeposit.ResponderAgreementPublicKey), never from this wrapper, and
-// reject the message when the two differ. Reject it too when the deposit's
-// ResponderDID is not the returned DID: only that DID's key signed it.
-func (v *OneScanFirstContactMessage) Open(private []byte, pairID, recipientDID string) ([]byte, string, error) {
-	if err := ValidateDIDKey(recipientDID); err != nil {
-		return nil, "", err
-	}
-	if err := ValidateAgreementPublicKey(v.SenderAgreementPublicKey); err != nil {
-		return nil, "", err
-	}
+// claimedSender reads the envelope's sender_did WITHOUT verifying anything.
+func (v *OneScanFirstContactMessage) claimedSender() (string, error) {
 	raw, err := PeekJWSPayload(v.Envelope.JWS, PurposeEnvelope)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	claimed, err := DecodeSealedEnvelope(raw)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
-	key, err := DecodeDIDKey(claimed.SenderDID)
-	if err != nil {
-		return nil, "", err
-	}
-	e, pt, err := OpenSigned(&v.Envelope, key, OpenOptions{PairID: pairID, MyAgreementPrivateKey: private, PeerAgreementPublicKey: v.SenderAgreementPublicKey, ExpectedRecipientDID: recipientDID})
-	if err != nil {
-		return nil, "", err
-	}
-	return pt, e.SenderDID, nil
+	return claimed.SenderDID, nil
 }
-func SealOneScanFirstContact(plaintext []byte, opts SealOptions, signing ed25519.PrivateKey) (*OneScanFirstContactMessage, error) {
+
+func (v *OneScanFirstContactMessage) open(myAgreementPrivate []byte, mid, recipientDID, senderDID string, senderAgreement, senderPQ []byte) ([]byte, error) {
+	if err := ValidateDIDKey(recipientDID); err != nil {
+		return nil, err
+	}
+	ed, err := DecodeDIDKey(senderDID)
+	if err != nil {
+		return nil, failCause(ReasonInvalidSenderDID, "sender_did is not a valid did:key", err)
+	}
+	_, pt, err := OpenSigned(&v.Envelope, CompositeVerifyingKey{Ed25519: ed, MLDSA65: senderPQ}, OpenOptions{
+		PairID: mid, MyAgreementPrivateKey: myAgreementPrivate, PeerAgreementPublicKey: senderAgreement,
+		ExpectedRecipientDID: recipientDID,
+	})
+	return pt, err
+}
+
+// OpenFirstContact is the SHOWER opening the scanner's deposit: there is no
+// record of this peer yet, so the wrapper's agreement and ML-DSA-65 keys are
+// used, the composite verifying key is built from the envelope's sender DID and
+// the wrapper's ML-DSA-65 key, and the envelope is opened with the bootstrap
+// key under pair_id = mid. Returns the plaintext and the sender DID. Use
+// OpenOneScanDeposit, which also cross-checks the deposit against the wrapper.
+func (v *OneScanFirstContactMessage) OpenFirstContact(myAgreementPrivate []byte, mid, recipientDID string) ([]byte, string, error) {
+	sender, err := v.claimedSender()
+	if err != nil {
+		return nil, "", err
+	}
+	pt, err := v.open(myAgreementPrivate, mid, recipientDID, sender, v.SenderAgreementPublicKey, v.SenderPQSigningPublicKey)
+	if err != nil {
+		return nil, "", err
+	}
+	return pt, sender, nil
+}
+
+// OpenCommitted is the SCANNER opening the first shower message it sees (a
+// receipt, a confirm or a decline). The sender MUST be the QR's initiator_did;
+// the QR's agreement key is used (the wrapper's copy is ignored); and SHA-256
+// of the wrapper's ML-DSA-65 key MUST equal the QR's commitment, checked BEFORE
+// any signature work (pq_signing_key_commitment_mismatch). On success the
+// returned key is the one to pin: every later shower message goes through
+// OpenPinned with it.
+func (v *OneScanFirstContactMessage) OpenCommitted(myAgreementPrivate []byte, mid, recipientDID string, invite *OneScanInvite) (plaintext, pinnedPQSigningPublicKey []byte, err error) {
+	if !bytesEqualConstantTime(PQSigningKeyCommitment(v.SenderPQSigningPublicKey), invite.InitiatorPQSigningKeyCommitment) {
+		return nil, nil, fail(ReasonPQSigningKeyCommitmentMismatch, "the shower's ML-DSA-65 key does not match the QR's commitment")
+	}
+	sender, err := v.claimedSender()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !DIDKeyEquals(sender, invite.InitiatorDID) {
+		return nil, nil, fail(ReasonSenderMismatch, "the message is not from the QR's initiator")
+	}
+	pt, err := v.open(myAgreementPrivate, mid, recipientDID, invite.InitiatorDID, invite.InitiatorAgreementPublicKey, v.SenderPQSigningPublicKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pt, append([]byte(nil), v.SenderPQSigningPublicKey...), nil
+}
+
+// OpenPinned opens a one-scan message from a peer whose keys are already
+// pinned: the scanner's later shower messages, or a decline to the shower from
+// the scanner whose deposit it locked. A wrapper carrying a different ML-DSA-65
+// key is pinned_pq_signing_key_mismatch; the agreement key used is the pinned
+// one, never the wrapper's.
+func (v *OneScanFirstContactMessage) OpenPinned(myAgreementPrivate []byte, mid, recipientDID, senderDID string, senderAgreementPublicKey, senderPQSigningPublicKey []byte) ([]byte, error) {
+	if !bytesEqualConstantTime(v.SenderPQSigningPublicKey, senderPQSigningPublicKey) {
+		return nil, fail(ReasonPinnedPQSigningKeyMismatch, "the wrapper's ML-DSA-65 key is not the pinned one")
+	}
+	sender, err := v.claimedSender()
+	if err != nil {
+		return nil, err
+	}
+	if !DIDKeyEquals(sender, senderDID) {
+		return nil, fail(ReasonSenderMismatch, "the message is not from the pinned peer")
+	}
+	return v.open(myAgreementPrivate, mid, recipientDID, senderDID, senderAgreementPublicKey, senderPQSigningPublicKey)
+}
+
+// OpenOneScanDeposit is the shower's full deposit receive: OpenFirstContact,
+// decode, then the cross-checks — responder_did is the envelope's signer,
+// responder_agreement_public_key is the wrapper's (the agreement key is taken
+// from the SIGNED deposit, never from the wrapper alone), and
+// responder_pq_signing_public_key equals the wrapper's ML-DSA-65 key
+// (pinned_pq_signing_key_mismatch, shared resolution 14).
+func OpenOneScanDeposit(msg *OneScanFirstContactMessage, showerAgreementPrivate []byte, mid, showerDID string) (*OneScanDeposit, error) {
+	pt, sender, err := msg.OpenFirstContact(showerAgreementPrivate, mid, showerDID)
+	if err != nil {
+		return nil, err
+	}
+	d, err := DecodeOneScanDeposit(pt)
+	if err != nil {
+		return nil, err
+	}
+	if !DIDKeyEquals(d.ResponderDID, sender) {
+		return nil, fail(ReasonSenderMismatch, "responder_did is not the envelope's signer")
+	}
+	if !bytesEqualConstantTime(d.ResponderAgreementPublicKey, msg.SenderAgreementPublicKey) {
+		return nil, fail(ReasonSenderMismatch, "the wrapper's agreement key is not the deposit's")
+	}
+	if !bytesEqualConstantTime(d.ResponderPQSigningPublicKey, msg.SenderPQSigningPublicKey) {
+		return nil, fail(ReasonPinnedPQSigningKeyMismatch, "the wrapper's ML-DSA-65 key is not the deposit's")
+	}
+	return d, nil
+}
+
+// SealOneScanFirstContact seals plaintext under the X25519 bootstrap key,
+// composite-signs it and wraps it with this side's agreement and ML-DSA-65
+// public keys.
+func SealOneScanFirstContact(plaintext []byte, opts SealOptions, signing CompositeSigningKey) (*OneScanFirstContactMessage, error) {
+	if opts.PairSecret != nil {
+		return nil, fail(ReasonLegRequiresAgreementKeys, "one-scan messages use the X25519 bootstrap key")
+	}
+	if signing.MLDSA65 == nil {
+		return nil, fail(ReasonInvalidKeyLength, "one-scan messages are composite-signed")
+	}
 	private, err := ecdh.X25519().NewPrivateKey(opts.MyAgreementPrivateKey)
 	if err != nil {
 		return nil, err
@@ -427,5 +603,23 @@ func SealOneScanFirstContact(plaintext []byte, opts SealOptions, signing ed25519
 	if err != nil {
 		return nil, err
 	}
-	return &OneScanFirstContactMessage{private.PublicKey().Bytes(), *signed}, nil
+	return &OneScanFirstContactMessage{
+		SenderAgreementPublicKey: private.PublicKey().Bytes(),
+		SenderPQSigningPublicKey: signing.MLDSA65.PublicKey().Bytes(),
+		Envelope:                 *signed,
+	}, nil
+}
+
+// OneScanPairSecretParties are the PairSecret parties of a one-scan pairing:
+// the shower is the initiator (QR), the scanner the responder (deposit).
+func OneScanPairSecretParties(invite *OneScanInvite, showerPQSigningPublicKey []byte, deposit *OneScanDeposit) PairSecretParties {
+	return PairSecretParties{
+		InitiatorDID:                invite.InitiatorDID,
+		InitiatorAgreementPublicKey: invite.InitiatorAgreementPublicKey,
+		InitiatorPQSigningPublicKey: showerPQSigningPublicKey,
+		ResponderDID:                deposit.ResponderDID,
+		ResponderAgreementPublicKey: deposit.ResponderAgreementPublicKey,
+		ResponderPQSigningPublicKey: deposit.ResponderPQSigningPublicKey,
+		ResponderKEMPublicKey:       deposit.ResponderKEMPublicKey,
+	}
 }

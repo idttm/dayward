@@ -75,11 +75,11 @@ func TestX25519CanonicalityDoesNotMask(t *testing.T) {
 
 	// And here is why it matters: both spellings agree to the same secret.
 	const pairID = "05db6f1bd5f48a8a624c3bb734788a6e19541d1df7f36b938c2986e8f8777e60"
-	a, err := dayward.MessageKey(private, honest, pairID)
+	a, err := dayward.BootstrapMessageKey(private, honest, pairID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := dayward.MessageKey(private, twin, pairID)
+	b, err := dayward.BootstrapMessageKey(private, twin, pairID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -713,7 +713,8 @@ func identifierTrims(t *testing.T, cp rune) bool {
 // text between the JSON quotes.
 func connectRequestJSON(sessionID string) []byte {
 	return []byte(`{"agreement_public_key":"6PmgKosYhC/nlggXZLJm/jmm9fhwCNb6uhIkoLHoN1Y=",` +
-		`"display_name":"Alex","sent_at":"2026-08-02T12:34:56Z","session_id":"` + sessionID + `",` +
+		`"display_name":"Alex","initiator_pq_signing_key_commitment":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",` +
+		`"sent_at":"2026-08-02T12:34:56Z","session_id":"` + sessionID + `",` +
 		`"signing_did":"did:key:z6MkwW6aqMnjgrhJXFUko3NnZPGzVpkNzhYK7yEhnsibmLwL"}`)
 }
 
