@@ -314,6 +314,15 @@ pub fn build_connect_link(
     }
     Ok(link)
 }
+/// The JWS layer's own refusal names (PROTOCOL.md §8.11); a connect LINK collapses them.
+const JWS_LAYER_REASONS: [&str; 6] = [
+    "wrong_part_count",
+    "unexpected_padding",
+    "malformed_base64",
+    "invalid_header",
+    "invalid_signature_length",
+    "signature_verification_failed",
+];
 /// `verify` MUST verify pinned JWS purpose, signature, sender DID and wire field
 /// validation, returning the authenticated payload. It must not merely decode it.
 /// This injection seam supports independent crypto providers without weakening binding.
@@ -332,7 +341,16 @@ where
     }
     let link = parse_untrusted_link(raw, kind, policy)?;
     let jws = link.jws()?;
-    let payload = verify(kind, jws).map_err(|_| err("proof_of_possession_failed"))?;
+    // §14.3 step 11: every failure of the leg's JWS (shape, purpose header, signature, signer)
+    // is `proof_of_possession_failed`; a payload that verifies but fails a field check keeps
+    // that field's reason (`malformed_payload`, `invalid_display_name`, ...).
+    let payload = verify(kind, jws).map_err(|e| {
+        if JWS_LAYER_REASONS.contains(&e.0.as_str()) {
+            err("proof_of_possession_failed")
+        } else {
+            e
+        }
+    })?;
     if payload.get("session_id").and_then(Value::as_str) != Some(&link.segment) {
         return Err(err("session_mismatch"));
     }
@@ -1027,6 +1045,25 @@ mod tests {
                 "signature_invalid"
             )))
             .is_err()
+        );
+        // §14.3 step 11: JWS-layer failures collapse; a field's own reason passes through.
+        for reason in JWS_LAYER_REASONS {
+            assert_eq!(
+                parse_verified_connect_link(link, LinkKind::ConnectRequest, &p, 0, |_, _| Err(
+                    err(reason)
+                ))
+                .unwrap_err()
+                .0,
+                "proof_of_possession_failed"
+            );
+        }
+        assert_eq!(
+            parse_verified_connect_link(link, LinkKind::ConnectRequest, &p, 0, |_, _| Err(err(
+                "invalid_display_name"
+            )))
+            .unwrap_err()
+            .0,
+            "invalid_display_name"
         );
         assert_eq!(
             parse_verified_connect_link(link, LinkKind::ConnectRequest, &p, 0, |_, _| Ok(
