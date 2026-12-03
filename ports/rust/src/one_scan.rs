@@ -77,7 +77,7 @@ impl Invite {
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
         Self::from_value(
-            &json!({"capability":cap,"expires_at":date_string(expires)?,"initiator_agreement_public_key":STANDARD.encode(identity.agreement_public()),"initiator_did":identity.did()?,"initiator_display_name":name,"initiator_pq_signing_key_commitment":STANDARD.encode(identity.pq_signing_key_commitment()),"session_id":session_id}),
+            &json!({"capability":cap,"expires_at":date_string(expires)?,"initiator_agreement_public_key":STANDARD.encode(identity.agreement_public()),"initiator_did":identity.did()?,"initiator_display_name":crate::messages::truncate_display_name(name),"initiator_pq_signing_key_commitment":STANDARD.encode(identity.pq_signing_key_commitment()),"session_id":session_id}),
         )
     }
 
@@ -88,7 +88,7 @@ impl Invite {
     }
     pub fn from_value(v: &Value) -> Result<Self> {
         text(string(v, "session_id")?, "invalid_session_id")?;
-        text(string(v, "initiator_display_name")?, "invalid_display_name")?;
+        crate::messages::validate_display_name(string(v, "initiator_display_name")?)?;
         crypto::did_decode(string(v, "initiator_did")?)?;
         let key = binary(v, "initiator_agreement_public_key", "invalid_agreement_key")?;
         validate_agreement(&key)?;
@@ -226,7 +226,7 @@ impl Deposit {
     }
     pub fn from_value(v: &Value) -> Result<Self> {
         text(string(v, "session_id")?, "invalid_session_id")?;
-        text(string(v, "responder_display_name")?, "invalid_display_name")?;
+        crate::messages::validate_display_name(string(v, "responder_display_name")?)?;
         crypto::did_decode(string(v, "responder_did")?)?;
         let key = binary(v, "responder_agreement_public_key", "invalid_agreement_key")?;
         validate_agreement(&key)?;
@@ -241,6 +241,7 @@ impl Deposit {
             pq::XWING_PUBLIC_KEY_BYTES,
             "invalid_kem_public_key",
         )?;
+        pq::validate_xwing_public_key(&kem)?;
         let pq_signing = pq_key(v, "responder_pq_signing_public_key")?;
         Ok(Self {
             value: json!({"session_id":string(v,"session_id")?,"responder_did":string(v,"responder_did")?,"responder_display_name":string(v,"responder_display_name")?,"responder_agreement_public_key":STANDARD.encode(key),"responder_kem_public_key":STANDARD.encode(kem),"responder_pq_signing_public_key":STANDARD.encode(pq_signing),"qr_payload_hash":hash,"key_confirmation":STANDARD.encode(tag)}),
@@ -469,9 +470,10 @@ pub fn check_code_digits(material: &[u8]) -> Result<String> {
         .fold(0u32, |n, b| (n * 256 + u32::from(*b)) % 1_000_000);
     Ok(format!("{n:06}"))
 }
+/// Past the invite's effective deadline: `expired` (TRANSPORT.md §13.10.5, PROTOCOL.md §8.11).
 pub fn check_deadline(deadline: i64, now: i64) -> Result<()> {
     if now > deadline {
-        Err(err("invite_expired"))
+        Err(err("expired"))
     } else {
         Ok(())
     }
@@ -615,7 +617,7 @@ impl Session {
             role: Role::Scanner,
         };
         let own_did = session.identity.did()?;
-        let mut value = json!({"session_id":session.invite.session_id(),"responder_did":own_did,"responder_display_name":name,"responder_agreement_public_key":STANDARD.encode(session.identity.agreement_public()),"responder_kem_public_key":STANDARD.encode(session.identity.kem_public()),"responder_pq_signing_public_key":STANDARD.encode(session.identity.pq_signing_public()),"qr_payload_hash":session.invite.payload_hash()?,"key_confirmation":STANDARD.encode([0u8;32])});
+        let mut value = json!({"session_id":session.invite.session_id(),"responder_did":own_did,"responder_display_name":crate::messages::truncate_display_name(name),"responder_agreement_public_key":STANDARD.encode(session.identity.agreement_public()),"responder_kem_public_key":STANDARD.encode(session.identity.kem_public()),"responder_pq_signing_public_key":STANDARD.encode(session.identity.pq_signing_public()),"qr_payload_hash":session.invite.payload_hash()?,"key_confirmation":STANDARD.encode([0u8;32])});
         let deposit = Deposit::from_value(&value)?;
         let peer_key = session.invite.agreement_key();
         let tag = session
@@ -1006,18 +1008,26 @@ impl Session {
             &self.invite.mailbox_id()?,
             self.invite.initiator_did(),
         )?;
-        let key = contact.sender_agreement_key().to_vec();
         let jws = contact.jws();
         let d = Deposit::parse(&plaintext)?;
-        if d.responder_did() != sender
-            || d.agreement_key() != key
-            || string(&d.value, "session_id")? != self.invite.session_id()
-            || string(&d.value, "qr_payload_hash")? != self.invite.payload_hash()?
-        {
-            return Err(err("deposit_binding_mismatch"));
+        // TRANSPORT.md §13.10.3 step 4: the signed deposit's agreement key is the scanner's
+        // key from here on and the unsigned wrapper copy must equal it; then the signer and
+        // the ML-DSA-65 key; then the session and QR hash gates, the tag last.
+        let key = d.agreement_key();
+        if contact.sender_agreement_key() != key.as_slice() {
+            return Err(err("sender_agreement_key_mismatch"));
+        }
+        if d.responder_did() != sender {
+            return Err(err("responder_did_mismatch"));
         }
         if d.pq_signing_key() != contact.sender_pq_signing_key() {
             return Err(err("pinned_pq_signing_key_mismatch"));
+        }
+        if string(&d.value, "session_id")? != self.invite.session_id() {
+            return Err(err("session_mismatch"));
+        }
+        if string(&d.value, "qr_payload_hash")? != self.invite.payload_hash()? {
+            return Err(err("qr_payload_hash_mismatch"));
         }
         self.transcript(
             &d,
@@ -1125,8 +1135,9 @@ impl Session {
     ) -> Result<Option<pq::PairSecret>> {
         let (peer, key) = self.peer(d);
         let peer_pq = contact.sender_pq_signing_key();
+        // TRANSPORT.md §13.10.3, in order. (1) The wrapper's ML-DSA-65 key, before verifying
+        // or pinning anything.
         match self.role {
-            // Before verifying or pinning anything (TRANSPORT.md §13.10.3).
             Role::Scanner => self.check_shower_pq_key(record, peer_pq)?,
             Role::Shower => {
                 if peer_pq != d.pq_signing_key() {
@@ -1134,6 +1145,13 @@ impl Session {
                 }
             }
         }
+        // (2) The wrapper's agreement key is cross-checked, never trusted and never ignored:
+        // it must equal the QR's key (scanner; the pinned key is the same) or the locked
+        // deposit's (shower). The envelope is then opened with that key, not the copy.
+        if contact.sender_agreement_key() != key.as_slice() {
+            return Err(err("sender_agreement_key_mismatch"));
+        }
+        // (3) Composite signature and the envelope's own checks.
         let bytes = crypto::open_signed(
             contact.jws(),
             &crypto::did_decode(peer)?,
@@ -1142,6 +1160,7 @@ impl Session {
             &self.invite.mailbox_id()?,
             &self.identity.did()?,
         )?;
+        // (4) Decode as the expected type.
         let r = Reply::parse(kind, &bytes)?;
         let hash = crypto::sha256_hex(
             record
@@ -1150,10 +1169,13 @@ impl Session {
                 .ok_or_else(|| err("deposit_not_locked"))?
                 .as_bytes(),
         );
-        if string(&r.value, "session_id")? != self.invite.session_id()
-            || string(&r.value, kind.field())? != hash
-        {
-            return Err(err("deposit_binding_mismatch"));
+        // (5) Session, (6) the deposit hash, both before (7) the tag: a wrong deposit reports
+        // as a hash mismatch, not as a key-confirmation failure.
+        if string(&r.value, "session_id")? != self.invite.session_id() {
+            return Err(err("session_mismatch"));
+        }
+        if string(&r.value, kind.field())? != hash {
+            return Err(err("deposit_hash_mismatch"));
         }
         let tag = binary(&r.value, "key_confirmation", "invalid_key_confirmation")?;
         let transcript = self.transcript(d, kind.leg(), &hash);

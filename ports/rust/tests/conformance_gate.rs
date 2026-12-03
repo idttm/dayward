@@ -82,7 +82,7 @@ fn dayward_vectors_override_selects_the_corpus() {
     let copy = copy_vectors("override");
     let (ok, stdout) = run(&copy);
     assert!(ok, "{stdout}");
-    assert!(stdout.contains("TOTAL 330/330"), "{stdout}");
+    assert!(stdout.contains("TOTAL 342/342"), "{stdout}");
     let _ = std::fs::remove_dir_all(copy.parent().unwrap());
     // The frozen Dayward 0.6 corpus is not wire 0.2: it must not pass as full conformance.
     let (ok, stdout) = run(&spec().join("v0.6/vectors"));

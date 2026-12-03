@@ -302,6 +302,23 @@ fn run_key_confirmation(c: &Value) -> Outcome {
             ensure(p!(t.bytes()) == b(c, "transcript_b64")?, "transcript")?;
             ensure(p!(t.tag(source)).to_vec() == tag, "tag")?;
             ensure(leg.label() == s(c, "label_utf8")?, "label")?;
+            // The HKDF step on its own, where the case publishes it (`rdv-kc-v1`).
+            if c.get("confirmation_key_b64").is_some() {
+                ensure(
+                    p!(crypto::confirmation_key(&private, &peer, &t.session_id)).as_ref()
+                        == b(c, "confirmation_key_b64")?.as_slice(),
+                    "confirmation key",
+                )?;
+                ensure(
+                    p!(crypto::lp32(&[b"rdv-kc-v1", t.session_id.as_bytes()]))
+                        == b(c, "hkdf_info_b64")?,
+                    "hkdf info",
+                )?;
+                ensure(
+                    s(c, "hkdf_salt_utf8")? == "rendezvous-connect-confirm-v1",
+                    "hkdf salt",
+                )?;
+            }
         }
     }
     Ok(Ok(()))
@@ -390,28 +407,18 @@ fn run_links(c: &Value) -> Outcome {
                 p!(pq::carrier_mailbox(&capability)) == s(c, "carrier_mailbox")?,
                 "carrier mailbox",
             )?;
-            // Leg 3's commitment lives in leg 1, which this case does not carry: the
-            // carrier's own key stands in, so this checks §8.10.3 steps 2-5 and 7.
+            // Leg 3's commitment is the one leg 1 signed; the case carries it
+            // (`leg1_initiator_pq_signing_key_commitment_b64`), so §8.10.3 step 6 is checked
+            // against leg 1's value, never against the carrier's own key.
             let commitment = if kind == LinkKind::ConnectAck {
-                let payload = p!(crypto::jws_payload_for_purpose(
-                    crypto::Purpose::ConnectAckCarrier,
-                    &carrier
-                ));
-                let v = p!(wire::parse_json(&payload));
-                let key = {
-                    use base64::Engine;
-                    base64::engine::general_purpose::STANDARD
-                        .decode(s(&v, "pq_signing_public_key")?)
-                        .map_err(|_| "pq_signing_public_key is not base64".to_string())?
-                };
-                Some(p!(pq::pq_signing_key_commitment(&key)))
+                Some(b(c, "leg1_initiator_pq_signing_key_commitment_b64")?)
             } else {
                 None
             };
             p!(connect::verify_carrier(
                 &leg,
                 &[carrier],
-                commitment.as_ref().map(|c| c.as_slice())
+                commitment.as_deref()
             ));
         }
     }
@@ -734,6 +741,10 @@ fn run_pq_keys(c: &Value) -> Outcome {
             pq::xwing_public_key(&seed(c, "seed_hex")?) == hx(c, "public_key_hex")?,
             "X-Wing public key",
         )?,
+        // The FIPS 203 modulus check on the ML-KEM part (PROTOCOL.md §3.6).
+        "xwing_public_key_check" => {
+            p!(pq::validate_xwing_public_key(&hx(c, "public_key_hex")?));
+        }
         "xwing_decapsulate" => {
             let ss = p!(pq::xwing_decapsulate(
                 &seed(c, "seed_hex")?,

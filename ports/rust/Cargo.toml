@@ -32,6 +32,8 @@ url = "2.5.9"
 ml-dsa = { version = "0.1.2", features = ["zeroize"] }
 x-wing = { version = "0.1.1", features = ["getrandom", "zeroize"] }
 subtle = "2.6"
+# UAX #29 extended grapheme clusters: a sender truncates display_name at a cluster boundary.
+unicode-segmentation = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

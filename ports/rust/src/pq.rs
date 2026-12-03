@@ -92,12 +92,85 @@ pub fn xwing_public_key(seed: &[u8; 32]) -> Vec<u8> {
         .to_vec()
 }
 
+/// The ML-KEM-768 modulus `q` (FIPS 203).
+const MLKEM_Q: u16 = 3329;
+/// The encoded `t` vector of an ML-KEM-768 encapsulation key: the first 1152 bytes.
+const MLKEM768_T_BYTES: usize = 1152;
+
+/// A peer's X-Wing public key (PROTOCOL.md §3.6): exactly 1216 bytes and its ML-KEM-768 part
+/// passes the FIPS 203 §7.2 modulus check (every 12-bit coefficient of the first 1152 bytes is
+/// below 3329). The check is explicit, never left to the library: `invalid_kem_public_key`.
+pub fn validate_xwing_public_key(bytes: &[u8]) -> Result<()> {
+    if bytes.len() != XWING_PUBLIC_KEY_BYTES {
+        return Err(err("invalid_kem_public_key"));
+    }
+    // ByteDecode12: three bytes hold two little-endian 12-bit coefficients.
+    let mut reduced = true;
+    for chunk in bytes[..MLKEM768_T_BYTES].as_chunks::<3>().0 {
+        let (b0, b1, b2) = (
+            u16::from(chunk[0]),
+            u16::from(chunk[1]),
+            u16::from(chunk[2]),
+        );
+        let d0 = b0 | ((b1 & 0x0f) << 8);
+        let d1 = (b1 >> 4) | (b2 << 4);
+        reduced &= d0 < MLKEM_Q && d1 < MLKEM_Q;
+    }
+    if !reduced {
+        return Err(err("invalid_kem_public_key"));
+    }
+    x_wing::EncapsulationKey::try_from(bytes).map_err(|_| err("invalid_kem_public_key"))?;
+    Ok(())
+}
+
+/// The seven low-order X25519 u-coordinates (PROTOCOL.md §8.9), little-endian, compared with
+/// the top bit of byte 31 cleared: 0, 1, the two points of order 8, p-1, p and p+1.
+const LOW_ORDER_X25519: [[u8; 32]; 7] = {
+    let mut p_minus_1 = [0xff; 32];
+    p_minus_1[0] = 0xec;
+    p_minus_1[31] = 0x7f;
+    let mut p = p_minus_1;
+    p[0] = 0xed;
+    let mut p_plus_1 = p_minus_1;
+    p_plus_1[0] = 0xee;
+    let mut one = [0u8; 32];
+    one[0] = 1;
+    [
+        [0u8; 32],
+        one,
+        [
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f,
+            0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16,
+            0x5f, 0x49, 0xb8, 0x00,
+        ],
+        [
+            0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83,
+            0xef, 0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd,
+            0xd0, 0x9f, 0x11, 0x57,
+        ],
+        p_minus_1,
+        p,
+        p_plus_1,
+    ]
+};
+
+/// `true` if the X25519 part of an X-Wing ciphertext (`ct_X`, its last 32 bytes) is one of the
+/// seven low-order u-coordinates, with the top bit of byte 31 cleared as X25519 clears it.
+pub fn xwing_ciphertext_has_low_order_x25519_part(ciphertext: &[u8]) -> bool {
+    if ciphertext.len() < 32 {
+        return false;
+    }
+    let mut u = [0u8; 32];
+    u.copy_from_slice(&ciphertext[ciphertext.len() - 32..]);
+    u[31] &= 0x7f;
+    // Public ciphertext bytes; the comparison leaks nothing secret.
+    LOW_ORDER_X25519.contains(&u)
+}
+
 /// Encapsulate to a peer's 1216-byte X-Wing key: `(ciphertext, shared secret)`.
 /// Draws fresh entropy from the platform RNG, so the output is never reproducible.
 pub fn xwing_encapsulate(public_key: &[u8]) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>)> {
-    if public_key.len() != XWING_PUBLIC_KEY_BYTES {
-        return Err(err("invalid_kem_public_key"));
-    }
+    validate_xwing_public_key(public_key)?;
     let ek = x_wing::EncapsulationKey::try_from(public_key)
         .map_err(|_| err("invalid_kem_public_key"))?;
     let (ct, ss) = ek.encapsulate();
@@ -107,12 +180,16 @@ pub fn xwing_encapsulate(public_key: &[u8]) -> Result<(Vec<u8>, Zeroizing<[u8; 3
 }
 
 /// Decapsulate a 1120-byte X-Wing ciphertext with a 32-byte seed. ML-KEM never fails
-/// outright for a well-formed but wrong ciphertext (implicit rejection), and the RustCrypto
-/// `DecapsulationKey` follows the draft for a low-order X25519 part (it proceeds with the
-/// all-zero X25519 output); either way the key-confirmation tag is what catches it.
+/// outright for a well-formed but wrong ciphertext (implicit rejection). A low-order X25519
+/// part is refused here, before decapsulating (`decapsulation_failed`, PROTOCOL.md §8.9): the
+/// RustCrypto `x-wing` 0.1.1 `DecapsulationKey` follows the draft and returns a shared secret
+/// built on the all-zero X25519 output for it, so the check cannot be left to the library.
 pub fn xwing_decapsulate(seed: &[u8; 32], ciphertext: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     if ciphertext.len() != XWING_CIPHERTEXT_BYTES {
         return Err(err("invalid_kem_ciphertext"));
+    }
+    if xwing_ciphertext_has_low_order_x25519_part(ciphertext) {
+        return Err(err("decapsulation_failed"));
     }
     let ct = x_wing::Ciphertext::try_from(ciphertext).map_err(|_| err("invalid_kem_ciphertext"))?;
     let ss = x_wing::DecapsulationKey::from(*seed).decapsulate(&ct);
@@ -295,10 +372,7 @@ impl PairSecretParties {
         crate::crypto::validate_agreement_key(&self.responder_agreement_key)?;
         validate_pq_signing_key(&self.initiator_pq_signing_key)?;
         validate_pq_signing_key(&self.responder_pq_signing_key)?;
-        if self.responder_kem_public_key.len() != XWING_PUBLIC_KEY_BYTES {
-            return Err(err("invalid_kem_public_key"));
-        }
-        Ok(())
+        validate_xwing_public_key(&self.responder_kem_public_key)
     }
     /// The ten-field (one-scan) or fourteen-field (connect, `carriers` given) transcript.
     pub fn transcript(

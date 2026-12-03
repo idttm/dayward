@@ -605,3 +605,96 @@ fn restore_every_phase_and_reject_corruption() {
         assert!(Session::from_persisted_bytes(duplicate.as_bytes(), &policy()).is_err());
     }
 }
+
+/// Sign an arbitrary leg body as `id` and wrap it in its `#j=` link (test-only forgery).
+fn forge_leg(kind: LinkKind, purpose: Purpose, id: &PairIdentity, v: Value) -> VerifiedLeg {
+    let jws = jws_sign(purpose, &wire::canonical_json(&v).unwrap(), id).unwrap();
+    let link = build_link(kind, SID, &Value::String(jws), &policy()).unwrap();
+    VerifiedLeg::from_link(&link, kind, &policy(), NOW).unwrap()
+}
+fn std_b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+#[test]
+fn self_connect_accept_and_self_ack_are_peer_mismatch() {
+    // PROTOCOL.md §8.6 leg 2 step 7: an accept signed by the initiator's own DID.
+    let a = PairIdentity::from_secrets([1; 32], [2; 32], [3; 32], [4; 32]);
+    let request = make_request(&a, "Alice", NOW, SID, &policy()).unwrap();
+    let accept = forge_leg(
+        LinkKind::ConnectAccept,
+        Purpose::ConnectAccept,
+        &a,
+        json!({
+            "display_name": "Alice",
+            "signing_did": a.did().unwrap(),
+            "agreement_public_key": std_b64(&a.agreement_public()),
+            "sent_at": wire::format_timestamp(NOW).unwrap(),
+            "session_id": SID,
+            "request_hash": sha256_hex(request.jws.as_bytes()),
+            "key_confirmation": std_b64(&[0; 32]),
+            "pq_carrier_capability": std_b64(&[7; 16]),
+            "pq_carrier_hash": std_b64(&[8; 32]),
+        }),
+    );
+    assert_eq!(
+        make_ack(&request.jws, &accept, &[], &a, &policy())
+            .err()
+            .unwrap()
+            .0,
+        "peer_mismatch"
+    );
+    // Leg 3 step 7: a responder whose leg 1 came from its own DID refuses the ack.
+    let ack = forge_leg(
+        LinkKind::ConnectAck,
+        Purpose::ConnectAck,
+        &a,
+        json!({
+            "session_id": SID,
+            "signing_did": a.did().unwrap(),
+            "accept_hash": sha256_hex(accept.jws().as_bytes()),
+            "key_confirmation": std_b64(&[0; 32]),
+            "pq_carrier_capability": std_b64(&[9; 16]),
+            "pq_carrier_hash": std_b64(&[10; 32]),
+        }),
+    );
+    assert_eq!(
+        complete_as_responder(&request.jws, accept.jws(), &ack, &[], &a)
+            .err()
+            .unwrap()
+            .0,
+        "peer_mismatch"
+    );
+}
+#[test]
+fn builder_refuses_a_link_over_the_cap_and_truncates_long_names() {
+    let a = PairIdentity::from_secrets([1; 32], [2; 32], [3; 32], [4; 32]);
+    let b = PairIdentity::from_secrets([5; 32], [6; 32], [7; 32], [8; 32]);
+    // 256 backslashes: 256 UTF-8 bytes, but two bytes each in canonical JSON, so the accept
+    // link passes 1536 bytes. The sender refuses to build it (TRANSPORT.md §14.4).
+    let name = "\\".repeat(256);
+    let request = make_request(&a, &name, NOW, SID, &policy()).unwrap();
+    assert!(request.link.len() <= MAX_CONNECT_LINK_BYTES);
+    let verified = verified_request(&request.link);
+    assert_eq!(verified.display_name(), Some(name.as_str()));
+    assert_eq!(
+        make_accept(&verified, &b, &name, NOW, &policy())
+            .err()
+            .unwrap()
+            .0,
+        "link_too_long"
+    );
+    // A typed name over 256 UTF-8 bytes is cut at an extended grapheme cluster boundary
+    // (PROTOCOL.md §8.2): an 18-byte ZWJ family that does not fit is dropped whole.
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    let long = format!("{}{family}", "a".repeat(250));
+    let request = make_request(&a, &long, NOW, SID, &policy()).unwrap();
+    assert_eq!(
+        verified_request(&request.link).display_name(),
+        Some("a".repeat(250).as_str())
+    );
+    let accept = make_accept(&verified_request(&request.link), &b, &long, NOW, &policy()).unwrap();
+    let leg =
+        VerifiedLeg::from_link(&accept.link, LinkKind::ConnectAccept, &policy(), NOW).unwrap();
+    assert_eq!(leg.display_name(), Some("a".repeat(250).as_str()));
+}

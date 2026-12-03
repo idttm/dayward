@@ -234,14 +234,80 @@ fn xwing_round_trip_and_implicit_rejection() {
         pq::xwing_encapsulate(&id.kem_public()[1..]).unwrap_err().0,
         "invalid_kem_public_key"
     );
-    // A low-order (all-zero) X25519 ciphertext half: the library returns a value (no
-    // contributory check) and the protocol proceeds; PairSecret derivation refuses only a
-    // degenerate Z of its own X25519 agreement, never this.
-    let mut low_order = ct.clone();
-    for b in &mut low_order[pq::XWING_CIPHERTEXT_BYTES - 32..] {
-        *b = 0;
+    // PROTOCOL.md §8.9: a low-order X25519 ciphertext part is refused before decapsulating
+    // (`decapsulation_failed`) whatever the library does (x-wing 0.1.1 returns a value).
+    // All seven u-coordinates, each also with the top bit of byte 31 set.
+    let mut p_minus_1 = [0xffu8; 32];
+    p_minus_1[0] = 0xec;
+    p_minus_1[31] = 0x7f;
+    let (mut p, mut p_plus_1, mut one) = (p_minus_1, p_minus_1, [0u8; 32]);
+    p[0] = 0xed;
+    p_plus_1[0] = 0xee;
+    one[0] = 1;
+    let points: [Vec<u8>; 7] = [
+        vec![0; 32],
+        one.to_vec(),
+        hex("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),
+        hex("5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"),
+        p_minus_1.to_vec(),
+        p.to_vec(),
+        p_plus_1.to_vec(),
+    ];
+    for point in &points {
+        for high_bit in [0u8, 0x80] {
+            let mut low_order = ct.clone();
+            low_order[pq::XWING_CIPHERTEXT_BYTES - 32..].copy_from_slice(point);
+            low_order[pq::XWING_CIPHERTEXT_BYTES - 1] |= high_bit;
+            assert!(pq::xwing_ciphertext_has_low_order_x25519_part(&low_order));
+            assert_eq!(
+                id.decapsulate(&low_order).unwrap_err().0,
+                "decapsulation_failed"
+            );
+        }
     }
-    assert!(id.decapsulate(&low_order).is_ok());
+    // p+2 is not on the list: an ordinary (if odd) public value decapsulates.
+    let mut p_plus_2 = ct.clone();
+    p_plus_2[pq::XWING_CIPHERTEXT_BYTES - 32..].copy_from_slice(&p_plus_1);
+    p_plus_2[pq::XWING_CIPHERTEXT_BYTES - 32] = 0xef;
+    assert!(!pq::xwing_ciphertext_has_low_order_x25519_part(&p_plus_2));
+    assert!(id.decapsulate(&p_plus_2).is_ok());
+}
+
+#[test]
+fn xwing_public_key_modulus_check_is_explicit() {
+    // PROTOCOL.md §3.6: every 12-bit coefficient of the first 1152 bytes must be below 3329.
+    let id = PairIdentity::generate().unwrap();
+    let good = id.kem_public();
+    assert!(pq::validate_xwing_public_key(&good).is_ok());
+    // Both coefficients of the first byte triple, set to q - 1 (legal) and q (refused).
+    for (first, second, ok) in [
+        ((3328u16, 0u16), (0u16, 3328u16), true),
+        ((3329, 0), (0, 3329), false),
+        ((4095, 0), (0, 4095), false),
+    ] {
+        for (d0, d1) in [first, second] {
+            let mut key = good.clone();
+            key[0] = (d0 & 0xff) as u8;
+            key[1] = ((d0 >> 8) as u8) | (((d1 & 0x0f) as u8) << 4);
+            key[2] = (d1 >> 4) as u8;
+            assert_eq!(pq::validate_xwing_public_key(&key).is_ok(), ok, "{d0} {d1}");
+            if !ok {
+                assert_eq!(
+                    pq::xwing_encapsulate(&key).unwrap_err().0,
+                    "invalid_kem_public_key"
+                );
+            }
+        }
+    }
+    // The last coefficient of `t` (bytes 1149..1152) is checked too; the 32-byte rho and the
+    // X25519 key after it are not coefficients.
+    let mut key = good.clone();
+    key[1151] = 0xff;
+    key[1150] |= 0xf0;
+    assert!(pq::validate_xwing_public_key(&key).is_err());
+    let mut key = good.clone();
+    key[1152..].iter_mut().for_each(|b| *b = 0xff);
+    assert!(pq::validate_xwing_public_key(&key).is_ok());
 }
 
 #[test]

@@ -100,3 +100,40 @@ fn bom_malformed_utf8_and_lone_surrogates_are_refused() {
         assert!(messages::decode("tell", bytes).is_err());
     }
 }
+
+#[test]
+fn display_name_is_capped_in_utf8_bytes_and_senders_truncate_at_grapheme_boundaries() {
+    use dayward::messages::{truncate_display_name, validate_display_name};
+    // Receivers: 256 bytes is legal, 257 is not, whatever the scalar count (PROTOCOL.md §8.2).
+    assert!(validate_display_name(&"a".repeat(256)).is_ok());
+    assert_eq!(
+        validate_display_name(&"a".repeat(257)).unwrap_err().0,
+        "invalid_display_name"
+    );
+    let three_byte = format!("{}a", "\u{20ac}".repeat(85)); // 86 scalars, 256 bytes
+    assert!(validate_display_name(&three_byte).is_ok());
+    let over = format!("{}aa", "\u{20ac}".repeat(85)); // 87 scalars, 257 bytes
+    assert_eq!(
+        validate_display_name(&over).unwrap_err().0,
+        "invalid_display_name"
+    );
+    // Senders: a short name is unchanged; a long one becomes the longest prefix of whole
+    // extended grapheme clusters that fits, so marks, flags and ZWJ sequences stay whole.
+    assert_eq!(truncate_display_name("Alice"), "Alice");
+    let exact = "a".repeat(256);
+    assert_eq!(truncate_display_name(&exact), exact);
+    let marked = "e\u{0301}".repeat(100); // 3 bytes per cluster: 85 fit (255 bytes)
+    assert_eq!(truncate_display_name(&marked), "e\u{0301}".repeat(85));
+    let flags = "\u{1F1FA}\u{1F1E6}".repeat(40); // 8 bytes per flag: 32 fit (256 bytes)
+    assert_eq!(
+        truncate_display_name(&flags),
+        "\u{1F1FA}\u{1F1E6}".repeat(32)
+    );
+    let mixed = format!("{}e\u{0301}", "a".repeat(255)); // the cluster would end at 258
+    assert_eq!(truncate_display_name(&mixed), "a".repeat(255));
+    for name in [&marked, &flags, &mixed] {
+        let cut = truncate_display_name(name);
+        assert!(cut.len() <= 256 && name.starts_with(cut));
+        assert!(validate_display_name(cut).is_ok());
+    }
+}

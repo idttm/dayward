@@ -703,13 +703,19 @@ impl Transcript {
         mac.update(&transcript);
         Ok(mac.finalize().into_bytes().into())
     }
-    /// Constant-time tag check (`tag_mismatch`).
+    /// Constant-time tag check: `tag_mismatch`, except the one-scan receipt leg, which
+    /// PROTOCOL.md §8.11 names `key_confirmation_mismatch`.
     pub fn verify(&self, source: KeySource<'_>, tag: &[u8]) -> Result<()> {
         let transcript = self.bytes()?;
         let key = self.key(source)?;
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.as_ref())
             .map_err(|_| err("key_derivation_failed"))?;
         mac.update(&transcript);
-        mac.verify_slice(tag).map_err(|_| err("tag_mismatch"))
+        let reason = if matches!(self.leg, ConfirmationLeg::OneScanReceipt) {
+            "key_confirmation_mismatch"
+        } else {
+            "tag_mismatch"
+        };
+        mac.verify_slice(tag).map_err(|_| err(reason))
     }
 }
