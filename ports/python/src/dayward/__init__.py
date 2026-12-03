@@ -1,14 +1,16 @@
 """Dayward — a small agent-to-agent protocol, in pure Python.
 
 Two devices exchange ``did:key`` identities, derive a shared pair identifier
-(``pair_id``), run a three-leg authenticated connect handshake, and then send
-each other sealed, signed envelopes through a dumb relay that can read none of
-it — at a secret mailbox address only the two of them can compute.
+(``pair_id``), run a three-leg authenticated connect handshake (or a one-scan
+QR pairing), derive a hybrid X25519 + X-Wing ``PairSecret``, and then send each
+other sealed, composite-signed (ML-DSA-65 + Ed25519) envelopes through a dumb
+relay that can read none of it — at a secret mailbox address only the two of
+them can compute.  Wire version 0.2 (Dayward 0.7).
 
 The six things a consumer usually wants::
 
     from dayward import (
-        Identity,          # an Ed25519 signing key + an X25519 agreement key
+        Identity,          # Ed25519 + X25519 + ML-DSA-65 + X-Wing keys
         derive_pair_id,    # the pair identifier for a pair of DIDs
         derive_mailbox_address,  # the pair's secret long-term mailbox id
         seal_envelope,     # encrypt a message to a peer
@@ -32,17 +34,50 @@ from .did_key import (
     is_small_order_ed25519_public_key,
     is_valid_did_key,
 )
+from .connect import (
+    MAX_PQ_CARRIER_BYTES,
+    PQ_CARRIER_MAILBOX_LABEL,
+    AwaitingAck,
+    CarrierPost,
+    OutgoingAccept,
+    OutgoingAck,
+    OutgoingRequest,
+    carrier_hash,
+    carrier_mailbox,
+    check_freshness,
+    complete_as_responder,
+    jws_digest,
+    make_accept,
+    make_ack,
+    make_request,
+    open_connect_link,
+    select_carrier,
+    verify_connect_leg,
+)
 from .envelope import (
+    derive_bootstrap_envelope_key,
     derive_envelope_key,
     envelope_aad,
+    open_bootstrap_envelope,
     open_envelope,
+    open_signed_bootstrap_envelope,
     open_signed_envelope,
+    seal_bootstrap_envelope,
     seal_envelope,
+    seal_signed_bootstrap_envelope,
     seal_signed_envelope,
 )
 from .errors import (
     ConnectError,
+    ConnectFlowError,
+    ConnectFlowReason,
     ConnectReason,
+    OneScanError,
+    OneScanReason,
+    PairSecretError,
+    PairSecretReason,
+    PQError,
+    PQReason,
     DidKeyError,
     DidKeyReason,
     EnvelopeError,
@@ -76,18 +111,33 @@ from .key_confirmation import (
 )
 from .links import (
     LINK_HOST,
+    MAX_CONNECT_LINK_UTF8_BYTES,
     LinkKind,
     ParsedLink,
+    SignedConnectLeg,
     build_connect_link,
     build_invite_link,
     parse_link,
 )
-from .mailbox_address import (
-    MAILBOX_ADDRESS_INFO_PREFIX,
-    derive_mailbox_address,
-    mailbox_address_from_shared_secret,
-)
+from .mailbox_address import MAILBOX_ADDRESS_INFO_PREFIX, derive_mailbox_address
 from .pair_id import derive_pair_id, derive_pair_id_unchecked, pair_id_preimage
+from .pair_secret import (
+    ConnectCarrierBinding,
+    EstablishedPair,
+    PairSecret,
+    PairSecretParties,
+    decapsulate_pair_secret,
+    encapsulate_pair_secret,
+    pair_secret_from_parts,
+)
+from .pq import (
+    COMPOSITE_SIGNATURE_LENGTH,
+    CompositeSigningKey,
+    CompositeVerifyingKey,
+    XWingPrivateKey,
+    pq_signing_key_commitment,
+    xwing_encapsulate,
+)
 from .relay import (
     AppendRequest,
     AppendResponse,
@@ -105,7 +155,9 @@ from .wire import (
     Ask,
     BodyType,
     ConnectAccept,
+    ConnectAcceptCarrier,
     ConnectAck,
+    ConnectAckCarrier,
     ConnectRequest,
     CounterProposal,
     FinalizeBody,
@@ -121,7 +173,7 @@ from .wire import (
     TimeSlot,
 )
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 __all__ = [
     "__version__",
@@ -140,7 +192,39 @@ __all__ = [
     # long-term mailbox address (TRANSPORT.md §13.11)
     "MAILBOX_ADDRESS_INFO_PREFIX",
     "derive_mailbox_address",
-    "mailbox_address_from_shared_secret",
+    # post-quantum hybrid (wire 0.2)
+    "COMPOSITE_SIGNATURE_LENGTH",
+    "CompositeSigningKey",
+    "CompositeVerifyingKey",
+    "XWingPrivateKey",
+    "xwing_encapsulate",
+    "pq_signing_key_commitment",
+    "PairSecret",
+    "PairSecretParties",
+    "ConnectCarrierBinding",
+    "EstablishedPair",
+    "encapsulate_pair_secret",
+    "decapsulate_pair_secret",
+    "pair_secret_from_parts",
+    # connect flow (PROTOCOL.md §8.6, §8.10)
+    "make_request",
+    "make_accept",
+    "make_ack",
+    "complete_as_responder",
+    "open_connect_link",
+    "verify_connect_leg",
+    "jws_digest",
+    "check_freshness",
+    "OutgoingRequest",
+    "OutgoingAccept",
+    "OutgoingAck",
+    "AwaitingAck",
+    "CarrierPost",
+    "carrier_mailbox",
+    "carrier_hash",
+    "select_carrier",
+    "PQ_CARRIER_MAILBOX_LABEL",
+    "MAX_PQ_CARRIER_BYTES",
     # signing
     "JWSPurpose",
     "sign_compact",
@@ -173,12 +257,19 @@ __all__ = [
     "ConnectRequest",
     "ConnectAccept",
     "ConnectAck",
+    "ConnectAcceptCarrier",
+    "ConnectAckCarrier",
     # envelope
     "seal_envelope",
     "open_envelope",
     "seal_signed_envelope",
     "open_signed_envelope",
+    "seal_bootstrap_envelope",
+    "open_bootstrap_envelope",
+    "seal_signed_bootstrap_envelope",
+    "open_signed_bootstrap_envelope",
     "derive_envelope_key",
+    "derive_bootstrap_envelope_key",
     "envelope_aad",
     # key confirmation
     "ConfirmationLeg",
@@ -189,8 +280,10 @@ __all__ = [
     "verify_confirmation_tag",
     # links
     "LINK_HOST",
+    "MAX_CONNECT_LINK_UTF8_BYTES",
     "LinkKind",
     "ParsedLink",
+    "SignedConnectLeg",
     "parse_link",
     "build_invite_link",
     "build_connect_link",
@@ -228,6 +321,14 @@ __all__ = [
     "RelayPreflightReason",
     "ConnectError",
     "ConnectReason",
+    "ConnectFlowError",
+    "ConnectFlowReason",
+    "OneScanError",
+    "OneScanReason",
+    "PairSecretError",
+    "PairSecretReason",
+    "PQError",
+    "PQReason",
 ]
 
 from .one_scan import (
@@ -237,6 +338,24 @@ from .one_scan import (
     OneScanDecline,
     OneScanLockReceipt,
     OneScanFirstContactMessage,
+    ReceivedDeposit,
+    ScannedInvite,
+    SentDeposit,
+    ShownInvite,
+    make_confirm,
+    make_deposit,
+    make_invite,
+    make_lock_receipt,
+    make_scanner_decline,
+    make_shower_decline,
+    open_confirm,
+    open_deposit,
+    open_lock_receipt,
+    open_scanner_decline,
+    open_shower_decline,
+    scan_invite,
+    scanner_check_code,
+    shower_check_code,
 )
 
 __all__ += [
@@ -246,4 +365,22 @@ __all__ += [
     "OneScanDecline",
     "OneScanLockReceipt",
     "OneScanFirstContactMessage",
+    "ShownInvite",
+    "ScannedInvite",
+    "SentDeposit",
+    "ReceivedDeposit",
+    "make_invite",
+    "scan_invite",
+    "make_deposit",
+    "open_deposit",
+    "make_lock_receipt",
+    "open_lock_receipt",
+    "shower_check_code",
+    "scanner_check_code",
+    "make_confirm",
+    "open_confirm",
+    "make_shower_decline",
+    "open_shower_decline",
+    "make_scanner_decline",
+    "open_scanner_decline",
 ]

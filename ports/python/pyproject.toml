@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dayward"
-version = "0.6.0"
-description = "The Dayward agent-to-agent protocol: did:key identities, sealed envelopes, and the connect handshake."
+version = "0.7.0"
+description = "The Dayward agent-to-agent protocol (wire 0.2): did:key identities, hybrid post-quantum pairing (X25519 + X-Wing), composite ML-DSA-65 + Ed25519 signatures, sealed envelopes, and the connect handshake."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Dayward contributors" }]
-keywords = ["dayward", "did-key", "ed25519", "x25519", "jws", "protocol"]
+keywords = ["dayward", "did-key", "ed25519", "x25519", "ml-dsa", "ml-kem", "x-wing", "post-quantum", "jws", "protocol"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
@@ -21,10 +21,12 @@ classifiers = [
   "Typing :: Typed",
 ]
 
-# One dependency: `cryptography` provides Ed25519, X25519, HKDF and
-# ChaCha20-Poly1305.  Everything else (base58btc, canonical JSON, the point
-# checks, the HTTP client) uses the standard library.
-dependencies = ["cryptography>=46.0.3"]
+# One dependency: `cryptography` provides Ed25519, X25519, HKDF,
+# ChaCha20-Poly1305, ML-DSA-65 (with context) and ML-KEM-768 (51.0.0 is the
+# first release with all of them).  The X-Wing combiner (SHA3-256, SHAKE256,
+# draft-connolly-cfrg-xwing-kem-09) and everything else (base58btc, canonical
+# JSON, the point checks, the HTTP client) use the standard library.
+dependencies = ["cryptography>=51.0.0"]
 
 [project.optional-dependencies]
 test = ["pytest>=7.4"]
