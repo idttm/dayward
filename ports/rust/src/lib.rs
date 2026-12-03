@@ -1,9 +1,10 @@
-//! Dayward v0.1 protocol primitives. Untrusted decoded data is not authenticated.
+//! Dayward wire 0.2 (Dayward 0.7, hybrid post-quantum) protocol primitives. Untrusted decoded data is not authenticated.
 //! Applications must persist state atomically and gate irreversible effects on human action.
 #![forbid(unsafe_code)]
 pub mod crypto;
 pub mod messages;
 pub mod one_scan;
+pub mod pq;
 pub mod state;
 pub mod transport;
 pub mod wire;

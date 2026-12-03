@@ -1,9 +1,9 @@
 [package]
 name = "dayward"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.99"
-description = "Independent Rust implementation of the Dayward v0.1 protocol"
+description = "Independent Rust implementation of the Dayward wire 0.2 protocol (Dayward 0.7, hybrid post-quantum)"
 license = "Apache-2.0"
 repository = "https://github.com/idttm/dayward"
 publish = false
@@ -27,10 +27,18 @@ zeroize = { version = "1.8", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 url = "2.5.9"
+# Post-quantum (wire 0.2): RustCrypto ML-DSA-65 (FIPS 204, with context) and X-Wing
+# (X25519 + ML-KEM-768, draft-connolly-cfrg-xwing-kem).
+ml-dsa = { version = "0.1.2", features = ["zeroize"] }
+x-wing = { version = "0.1.1", features = ["getrandom", "zeroize"] }
+subtle = "2.6"
 
 [lints.rust]
 unsafe_code = "forbid"
 
 [dev-dependencies]
+# Independent cross-checks of the X-Wing key schedule (FIPS 203 ML-KEM-768 keygen + SHAKE256).
+ml-kem = "0.3.4"
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+shake = "0.1.0"
