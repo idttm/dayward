@@ -1,23 +1,31 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 
 import { fail } from './errors.ts';
-import { Ed25519PublicKey, X25519PublicKey, type Did, type Ed25519PrivateKey, type X25519PrivateKey } from './keys.ts';
+import { Ed25519PublicKey, type Did, type X25519PrivateKey, type X25519PublicKey } from './keys.ts';
+import type { CompositeSigningKey, CompositeVerifyingKey } from './pq.ts';
+import type { PairSecret } from './pair-secret.ts';
 import { signCompact, verifyCompact } from './jws.ts';
 import { concat, fromBase64Std, lp32, toBase64Std, utf8 } from './internal/bytes.ts';
 import { hasDisallowedControl } from './internal/validate.ts';
 import { asObject, canonicalBytes, canonicalize, parseJson, requireString, type JsonObject } from './internal/json.ts';
 
 /**
- * The end-to-end-encrypted envelope (PROTOCOL.md §7): X25519 → HKDF-SHA256 →
- * ChaCha20-Poly1305, wrapped in a JWS. ENCRYPT-THEN-SIGN, in that order.
+ * The end-to-end-encrypted envelope (PROTOCOL.md §7): HKDF-SHA256 → ChaCha20-Poly1305, wrapped
+ * in a composite-signed JWS (wire 0.2). ENCRYPT-THEN-SIGN, in that order.
+ *
+ * Two key sources (§7.2): an active pair's `PairSecret` (`seal` / `openSigned`), and the
+ * classical X25519 BOOTSTRAP key, used only for one-scan first contact before a pair secret
+ * exists (`sealBootstrap` / `openBootstrapSigned`).
  *
  * What it does NOT provide, so you do not have to find out later: no forward secrecy (static
  * agreement keys, no ratchet, no rekey), no replay protection (dedupe on
  * `(pair_id, header.message_id)` yourself), no ordering, and no freshness.
  */
 
-/** `rendezvous-v1`, 13 ASCII bytes. PINNED FOREVER. */
+/** `rendezvous-v1`, 13 ASCII bytes: the BOOTSTRAP key's salt. PINNED FOREVER. */
 export const ENVELOPE_HKDF_SALT = 'rendezvous-v1';
+/** `dayward/envelope/v2`: the label of an active pair's envelope key (§7.2). */
+export const ENVELOPE_KEY_LABEL_V2 = 'dayward/envelope/v2';
 
 export interface SealedEnvelope {
   /** `nonce(12) ‖ ciphertext ‖ tag(16)`, standard padded base64. */
@@ -75,24 +83,24 @@ function validateEnvelopeFields(senderDid: string, recipientDid: string, pairId:
 // ---------------------------------------------------------------------------
 
 /**
- * `K = HKDF-SHA256(IKM = X25519(mine, theirs), salt = "rendezvous-v1", info = UTF8(pairId), L = 32)`
- *
- * `info` is the `pairId` string's bytes with NO framing of any kind — no length prefix, no
- * separator, no wrapper. Binding it here is what makes the same two agreement keys derive a
- * different message key per relationship context, and it is also why `pair_id` is
- * deliberately NOT in the AAD: adding it twice would change the tag for no gain (§7.3).
+ * An active pair's message key (§7.2, wire 0.2):
+ * `HKDF-SHA256(PairSecret, "dayward-v2", LP32(["dayward/envelope/v2", pairId]), 32)`.
+ */
+export function derivePairMessageKey(pairSecret: PairSecret, pairId: string): Uint8Array {
+  return pairSecret.derive(lp32([utf8(ENVELOPE_KEY_LABEL_V2), utf8(pairId)]));
+}
+
+/**
+ * The BOOTSTRAP key (§7.2), one-scan first contact only:
+ * `HKDF-SHA256(X25519(mine, theirs), "rendezvous-v1", UTF8(pairId), 32)`. `info` is the pairId's
+ * bytes with no framing of any kind. Classical only (SECURITY.md §15.7).
  */
 export function deriveMessageKey(mine: X25519PrivateKey, theirs: X25519PublicKey, pairId: string): Uint8Array {
   const z = mine.sharedSecret(theirs);
   return new Uint8Array(hkdfSync('sha256', z, utf8(ENVELOPE_HKDF_SALT), utf8(pairId), 32));
 }
 
-/**
- * `AAD = LP32([UTF8(sender_did), UTF8(recipient_did)])`
- *
- * Sender first, recipient second, always. Lengths are UTF-8 BYTE counts. THERE IS NO
- * SEPARATOR BYTE — do not join with `|`, `\0`, or anything else.
- */
+/** `LP32([sender_did, recipient_did])`. No separator; `pairId` is deliberately NOT in it (§7.3). */
 export function envelopeAad(senderDid: string, recipientDid: string): Uint8Array {
   return lp32([utf8(senderDid), utf8(recipientDid)]);
 }
@@ -101,22 +109,36 @@ export function envelopeAad(senderDid: string, recipientDid: string): Uint8Array
 // Seal / open
 // ---------------------------------------------------------------------------
 
-export interface SealParams {
+interface SealCommon {
   readonly plaintext: Uint8Array;
-  readonly myAgreementPrivateKey: X25519PrivateKey;
-  readonly mySigningPrivateKey: Ed25519PrivateKey;
-  readonly peerAgreementPublicKey: X25519PublicKey;
+  /** Your composite key: the DID's Ed25519 key and your ML-DSA-65 key. */
+  readonly mySigningKey: CompositeSigningKey;
   readonly senderDid: Did;
   readonly recipientDid: Did;
   readonly pairId: string;
 }
 
-/**
- * Seals and signs. The result is the compact JWS; the relay message body is
- * `encodeSignedEnvelope(jws)`, the JSON object `{"jws":"…"}` (PROTOCOL.md §7.1).
- */
+/** Sealing for an ACTIVE pair: keyed from its `PairSecret`. */
+export interface SealParams extends SealCommon {
+  readonly pairSecret: PairSecret;
+}
+
+/** Sealing a one-scan first-contact body: the X25519 bootstrap key. */
+export interface SealBootstrapParams extends SealCommon {
+  readonly myAgreementPrivateKey: X25519PrivateKey;
+  readonly peerAgreementPublicKey: X25519PublicKey;
+}
+
+/** Seal (§7.5): encrypt, build the `SealedEnvelope`, sign its canonical bytes under purpose envelope. */
 export function seal(p: SealParams): string {
-  const key = deriveMessageKey(p.myAgreementPrivateKey, p.peerAgreementPublicKey, p.pairId);
+  return sealWithKey(p, derivePairMessageKey(p.pairSecret, p.pairId));
+}
+
+export function sealBootstrap(p: SealBootstrapParams): string {
+  return sealWithKey(p, deriveMessageKey(p.myAgreementPrivateKey, p.peerAgreementPublicKey, p.pairId));
+}
+
+function sealWithKey(p: SealCommon, key: Uint8Array): string {
   // Freshly drawn from a CSPRNG for every seal. Never derived, never a counter, never reused.
   const nonce = new Uint8Array(randomBytes(12));
   const cipher = createCipheriv('chacha20-poly1305', key, nonce, { authTagLength: 16 });
@@ -125,14 +147,9 @@ export function seal(p: SealParams): string {
   const sealed = concat(nonce, ciphertext, new Uint8Array(cipher.getAuthTag()));
 
   const envelopeBytes = canonicalBytes(
-    encodeSealedEnvelope({
-      sealed,
-      senderDid: p.senderDid,
-      recipientDid: p.recipientDid,
-      pairId: p.pairId,
-    }),
+    encodeSealedEnvelope({ sealed, senderDid: p.senderDid, recipientDid: p.recipientDid, pairId: p.pairId }),
   );
-  return signCompact('envelope', envelopeBytes, p.mySigningPrivateKey);
+  return signCompact('envelope', envelopeBytes, p.mySigningKey);
 }
 
 /** `{"jws":"…"}`: the body of a pair message in a relay mailbox. */
@@ -145,63 +162,65 @@ export function decodeSignedEnvelope(body: string | Uint8Array): string {
   return requireString(asObject(parseJson(body)), 'jws');
 }
 
-export interface OpenParams {
-  /** The `SealedEnvelope`'s canonical JSON, exactly as it arrived. */
+interface OpenCommon {
   readonly envelope: SealedEnvelope;
-  readonly myAgreementPrivateKey: X25519PrivateKey;
-  /**
-   * The peer's agreement key TAKEN FROM YOUR OWN VERIFIED RECORD for this pair. Resolving it
-   * from the message's own `sender_did` defeats the sender binding entirely (§7.5 step 5) —
-   * which is why this is a parameter and not something the library looks up for you.
-   */
-  readonly peerAgreementPublicKey: X25519PublicKey;
   readonly pairId: string;
-  /**
-   * Your own DID for this pair (§7.6). Pass it.
-   */
+  /** Your own DID for this pair (§7.6). Pass it; it is a MUST under a one-scan `mid`. */
   readonly expectedRecipientDid?: Did;
 }
 
-/**
- * Opens a `SealedEnvelope`. The step order is normative (§7.5).
- *
- * Signature verification and the sender binding happen in `openSigned`, one level up; this
- * function is the half that runs once you already know who signed. Splitting them is
- * deliberate: it makes it impossible to write a caller that decrypts without having decided
- * whose key verified.
- */
+/** Opening under an active pair's `PairSecret`, read from your own record of the pair. */
+export interface OpenParams extends OpenCommon {
+  readonly pairSecret: PairSecret;
+}
+
+/** Opening a one-scan first-contact body under the X25519 bootstrap key. */
+export interface OpenBootstrapParams extends OpenCommon {
+  readonly myAgreementPrivateKey: X25519PrivateKey;
+  /**
+   * The peer's agreement key TAKEN FROM YOUR OWN VERIFIED RECORD (or the QR / the signed
+   * deposit). Resolving it from the message's own `sender_did` defeats the sender binding.
+   */
+  readonly peerAgreementPublicKey: X25519PublicKey;
+}
+
+/** Steps 3–7 of §7.5 for an active pair. The signature (steps 1–2) is `openSigned`'s job. */
 export function openSealed(p: OpenParams): Uint8Array {
-  // 3. pair_id equality, before any crypto work.
-  if (p.envelope.pairId !== p.pairId) fail('pair_id_mismatch', 'envelope names a different pair');
+  preKeyChecks(p);
+  return decryptWithKey(p.envelope, derivePairMessageKey(p.pairSecret, p.pairId));
+}
 
-  // 4. The recipient check (SHOULD in the spec; enabled whenever you pass the parameter).
-  if (p.expectedRecipientDid !== undefined && p.envelope.recipientDid !== p.expectedRecipientDid) {
-    fail('recipient_mismatch', 'envelope is addressed to someone else');
-  }
-
-  // 5. Key from YOUR record's peer key, never from the message.
-  //
-  // A degenerate peer key (the all-zero u-coordinate, say) makes key agreement fail here and
-  // we never reach the AEAD with "some key" — which is the property that matters. But the
-  // FAILURE REPORTED is the same `aead_authentication_failed` as a bad tag, because §7.5
-  // step 7 says not to distinguish causes to the peer: a distinguishable degenerate-key error
-  // is an oracle telling an attacker which of their two guesses was wrong.
+/** Steps 3–7 of §7.5 under the bootstrap key. */
+export function openBootstrapSealed(p: OpenBootstrapParams): Uint8Array {
+  preKeyChecks(p);
+  // A degenerate peer key makes key agreement fail; the failure REPORTED is the same
+  // `aead_authentication_failed` as a bad tag (§7.5 step 7: do not distinguish causes).
   let key: Uint8Array;
   try {
     key = deriveMessageKey(p.myAgreementPrivateKey, p.peerAgreementPublicKey, p.pairId);
   } catch {
     return fail('aead_authentication_failed', 'key agreement failed');
   }
+  return decryptWithKey(p.envelope, key);
+}
 
+function preKeyChecks(p: OpenCommon): void {
+  // 3. pair_id equality, before any crypto work.
+  if (p.envelope.pairId !== p.pairId) fail('pair_id_mismatch', 'envelope names a different pair');
+  // 4. The recipient check (SHOULD in general; MUST under a one-scan mid).
+  if (p.expectedRecipientDid !== undefined && p.envelope.recipientDid !== p.expectedRecipientDid) {
+    fail('recipient_mismatch', 'envelope is addressed to someone else');
+  }
+}
+
+function decryptWithKey(envelope: SealedEnvelope, key: Uint8Array): Uint8Array {
   // 6. AAD recomputed from the DIDs AS CARRIED IN THIS ENVELOPE.
-  const aad = envelopeAad(p.envelope.senderDid, p.envelope.recipientDid);
-
-  const bytes = p.envelope.sealed;
+  const aad = envelopeAad(envelope.senderDid, envelope.recipientDid);
+  const bytes = envelope.sealed;
   if (bytes.length < 28) fail('aead_authentication_failed', 'sealed is shorter than nonce ‖ tag');
   const nonce = bytes.subarray(0, 12);
   const ciphertext = bytes.subarray(12, bytes.length - 16);
   const tag = bytes.subarray(bytes.length - 16);
-
   try {
     const decipher = createDecipheriv('chacha20-poly1305', key, nonce, { authTagLength: 16 });
     decipher.setAAD(aad, { plaintextLength: ciphertext.length });
@@ -213,28 +232,35 @@ export function openSealed(p: OpenParams): Uint8Array {
   }
 }
 
-export interface OpenSignedParams extends Omit<OpenParams, 'envelope'> {
+interface SignedCommon {
   /** The compact JWS as received. */
   readonly compactJws: string;
   /**
-   * The peer's SIGNING key from your own record for this pair — never a key derived from
-   * anything inside the message.
+   * The peer's composite key FROM YOUR OWN RECORD: its DID's Ed25519 key and its PINNED
+   * ML-DSA-65 key — never a key derived from anything inside the message.
    */
-  readonly peerSigningPublicKey: Ed25519PublicKey;
+  readonly peerSigningKey: CompositeVerifyingKey;
 }
 
-/** The whole open path, in the normative order. This is the function a consumer should call. */
-export function openSigned(p: OpenSignedParams): Uint8Array {
-  // 1. Verify the signature FIRST, with the key you have on record.
-  const payload = verifyCompact(p.compactJws, 'envelope', p.peerSigningPublicKey);
-  const envelope = decodeSealedEnvelope(payload);
+export interface OpenSignedParams extends Omit<OpenParams, 'envelope'>, SignedCommon {}
+export interface OpenBootstrapSignedParams extends Omit<OpenBootstrapParams, 'envelope'>, SignedCommon {}
 
-  // 2. Sender binding. Without it, anyone who intercepts an envelope can strip the signature,
-  //    re-sign the identical bytes with their own key and hand it on — a genuinely valid
-  //    signature by the wrong party, with `sender_did` still naming the original sender.
-  if (p.peerSigningPublicKey.toDid() !== envelope.senderDid) {
+/** The whole open path for an active pair, in the normative order. */
+export function openSigned(p: OpenSignedParams): Uint8Array {
+  return openSealed({ ...p, envelope: verifiedEnvelope(p) });
+}
+
+/** The whole open path under the bootstrap key (one-scan first contact). */
+export function openBootstrapSigned(p: OpenBootstrapSignedParams): Uint8Array {
+  return openBootstrapSealed({ ...p, envelope: verifiedEnvelope(p) });
+}
+
+function verifiedEnvelope(p: SignedCommon): SealedEnvelope {
+  // 1. Verify the signature FIRST, with the key you have on record.
+  const envelope = decodeSealedEnvelope(verifyCompact(p.compactJws, 'envelope', p.peerSigningKey));
+  // 2. Sender binding: closes strip-and-re-sign.
+  if (p.peerSigningKey.toDid() !== envelope.senderDid) {
     fail('sender_binding_mismatch', 'the verifying key is not the sender_did the envelope names');
   }
-
-  return openSealed({ ...p, envelope });
+  return envelope;
 }

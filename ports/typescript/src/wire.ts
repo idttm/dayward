@@ -37,7 +37,7 @@ export { Instant };
 // ---------------------------------------------------------------------------
 
 export interface MessageHeader {
-  /** MUST be `"0.1"`. */
+  /** MUST be `"0.2"` (wire 0.2, Dayward 0.7). */
   readonly protocolVersion: string;
   /** Scopes one negotiation thread end to end. */
   readonly contextId: string;
@@ -48,7 +48,7 @@ export interface MessageHeader {
   readonly sentAt: Instant;
 }
 
-export const PROTOCOL_VERSION = '0.1';
+export const PROTOCOL_VERSION = '0.2';
 
 export function encodeMessageHeader(h: MessageHeader): JsonObject {
   const out: JsonObject = {

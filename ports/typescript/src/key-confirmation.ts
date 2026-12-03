@@ -5,6 +5,7 @@ import type { Did, X25519PrivateKey, X25519PublicKey } from './keys.ts';
 import { validateSessionId } from './connect.ts';
 import { checkedLowercaseSha256Hex } from './internal/validate.ts';
 import { constantTimeEqual, lp32, utf8 } from './internal/bytes.ts';
+import { PAIR_SECRET_HKDF_SALT, type PairSecret } from './pair-secret.ts';
 
 /**
  * `rdv-kc-v1` — the key confirmation that closes the unknown-key-share (PROTOCOL.md §8.5).
@@ -35,6 +36,14 @@ const LEG_LABELS = {
   one_scan_receipt: 'rdv-kc-oslockreceipt-v1',
 } as const;
 export type ConnectLeg = keyof typeof LEG_LABELS;
+
+/** The reason a malformed binding hash reports, per leg. */
+const BINDING_HASH_CODES = {
+  accept: 'invalid_request_hash', ack: 'invalid_accept_hash',
+  one_scan_deposit: 'invalid_qr_payload_hash', check_code: 'invalid_qr_payload_hash',
+  one_scan_claim: 'invalid_deposit_hash', one_scan_decline: 'invalid_deposit_hash',
+  one_scan_receipt: 'invalid_deposit_hash',
+} as const;
 export type ConnectRole = 'initiator' | 'responder';
 
 /** One party's two public facts. */
@@ -71,13 +80,55 @@ export interface TranscriptIdentities {
   readonly responder: PartyIdentity;
 }
 
-export interface ConfirmationInputs extends TranscriptIdentities {
+/** The X25519 key source (`rdv-kc-v1`): connect leg 2 and the four one-scan bootstrap legs. */
+export interface AgreementKeySource {
+  readonly myAgreementPrivateKey: X25519PrivateKey;
+  readonly peerAgreementPublicKey: X25519PublicKey;
+}
+
+/** The PairSecret key source (`dayward/kc/v2`): connect leg 3 and the one-scan claim (§8.5.2). */
+export interface PairSecretKeySource {
+  readonly pairSecret: PairSecret;
+}
+
+export type ConfirmationKeySource = AgreementKeySource | PairSecretKeySource;
+
+export type ConfirmationInputs = TranscriptIdentities & ConfirmationKeySource & {
   readonly leg: ConnectLeg;
   readonly sessionId: string;
   /** The accept's `request_hash` on leg 2, the ack's `accept_hash` on leg 3. 64 lowercase hex. */
   readonly bindingHash: string;
-  readonly myAgreementPrivateKey: X25519PrivateKey;
-  readonly peerAgreementPublicKey: X25519PublicKey;
+};
+
+/** Legs keyed from the PairSecret (wire 0.2). Every other leg is X25519-keyed. */
+const PAIR_SECRET_LEGS: ReadonlySet<ConnectLeg> = new Set<ConnectLeg>(['ack', 'one_scan_claim']);
+
+export function legUsesPairSecret(leg: ConnectLeg): boolean {
+  return PAIR_SECRET_LEGS.has(leg);
+}
+
+/** `dayward/kc/v2` info: `LP32(["dayward/kc/v2", session_id])`. */
+export function pairSecretConfirmationHkdfInfo(sessionId: string): Uint8Array {
+  return lp32([utf8('dayward/kc/v2'), utf8(sessionId)]);
+}
+
+/** `K_conf = HKDF-SHA256(PairSecret, "dayward-v2", LP32(["dayward/kc/v2", session_id]), 32)`. */
+export function pairSecretConfirmationKey(pairSecret: PairSecret, sessionId: string): Uint8Array {
+  validateSessionId(sessionId);
+  return pairSecret.derive(pairSecretConfirmationHkdfInfo(sessionId));
+}
+
+export { PAIR_SECRET_HKDF_SALT };
+
+/** The confirmation key for a leg, refusing the wrong key source for that leg. */
+export function confirmationKeyFor(inputs: ConfirmationInputs): Uint8Array {
+  const usesPairSecret = legUsesPairSecret(inputs.leg);
+  if ('pairSecret' in inputs) {
+    if (!usesPairSecret) fail('leg_requires_agreement_keys', `leg '${inputs.leg}' is X25519-keyed (rdv-kc-v1)`);
+    return pairSecretConfirmationKey(inputs.pairSecret, inputs.sessionId);
+  }
+  if (usesPairSecret) fail('leg_requires_pair_secret', `leg '${inputs.leg}' is keyed from the PairSecret`);
+  return confirmationKey(inputs.myAgreementPrivateKey, inputs.peerAgreementPublicKey, inputs.sessionId);
 }
 
 /**
@@ -104,19 +155,15 @@ export function roleKeyedInputs(params: {
   readonly myRole: ConnectRole;
   readonly me: PartyIdentity;
   readonly peer: PartyIdentity;
-  readonly myAgreementPrivateKey: X25519PrivateKey;
+  /** The X25519 private key for an `rdv-kc-v1` leg, or the pair secret for a v2 leg. */
+  readonly key: X25519PrivateKey | PairSecret;
 }): ConfirmationInputs {
   const initiator = params.myRole === 'initiator' ? params.me : params.peer;
   const responder = params.myRole === 'initiator' ? params.peer : params.me;
-  return {
-    leg: params.leg,
-    sessionId: params.sessionId,
-    bindingHash: params.bindingHash,
-    initiator,
-    responder,
-    myAgreementPrivateKey: params.myAgreementPrivateKey,
-    peerAgreementPublicKey: params.peer.agreementPublicKey,
-  };
+  const base = { leg: params.leg, sessionId: params.sessionId, bindingHash: params.bindingHash, initiator, responder };
+  return 'derive' in params.key
+    ? { ...base, pairSecret: params.key }
+    : { ...base, myAgreementPrivateKey: params.key, peerAgreementPublicKey: params.peer.agreementPublicKey };
 }
 
 export function legLabel(leg: ConnectLeg): string {
@@ -170,9 +217,11 @@ export function confirmationKey(
  * Note what is a STRING and what is RAW BYTES: the DIDs and the binding hash go in as their
  * text, the agreement keys as their 32 raw bytes — not as base64 of them.
  */
-export function buildTranscript(inputs: Omit<ConfirmationInputs, 'myAgreementPrivateKey' | 'peerAgreementPublicKey'>): Uint8Array {
+export function buildTranscript(inputs: TranscriptIdentities & {
+  readonly leg: ConnectLeg; readonly sessionId: string; readonly bindingHash: string;
+}): Uint8Array {
   validateSessionId(inputs.sessionId);
-  checkedLowercaseSha256Hex(inputs.bindingHash, 'invalid_request_hash');
+  checkedLowercaseSha256Hex(inputs.bindingHash, BINDING_HASH_CODES[inputs.leg]);
   return lp32([
     utf8(legLabel(inputs.leg)),
     utf8(inputs.sessionId),
@@ -187,7 +236,7 @@ export function buildTranscript(inputs: Omit<ConfirmationInputs, 'myAgreementPri
 /** `tag = HMAC-SHA256(K_conf, transcript)`, exactly 32 bytes. */
 export function computeTag(inputs: ConfirmationInputs): Uint8Array {
   const transcript = buildTranscript(inputs);
-  const key = confirmationKey(inputs.myAgreementPrivateKey, inputs.peerAgreementPublicKey, inputs.sessionId);
+  const key = confirmationKeyFor(inputs);
   return new Uint8Array(createHmac('sha256', key).update(transcript).digest());
 }
 

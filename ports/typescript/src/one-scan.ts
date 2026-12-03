@@ -3,13 +3,31 @@ import { createHash } from 'node:crypto';
 import { fail } from './errors.ts';
 import { validateSessionId } from './connect.ts';
 import { Ed25519PublicKey, X25519PublicKey, type Did, type X25519PrivateKey } from './keys.ts';
-import { decodeSealedEnvelope, openSigned, seal, type SealParams } from './envelope.ts';
+import { decodeSealedEnvelope, openBootstrapSigned, sealBootstrap, type SealBootstrapParams } from './envelope.ts';
 import { peekPayloadUnverified } from './jws.ts';
-import { computeTag, type ConfirmationInputs } from './key-confirmation.ts';
+import { computeTag, type AgreementKeySource, type TranscriptIdentities } from './key-confirmation.ts';
 import { Instant } from './internal/time.ts';
 import { asObject, canonicalBytes, parseJson, requireString, type JsonObject } from './internal/json.ts';
 import { checkedText, checkedLowercaseSha256Hex } from './internal/validate.ts';
-import { fromBase64Std, fromBase64Url, toBase64Std, toBase64Url } from './internal/bytes.ts';
+import { bytesEqual, fromBase64Std, fromBase64Url, toBase64Std, toBase64Url } from './internal/bytes.ts';
+import type { DaywardErrorCode } from './errors.ts';
+import {
+  CompositeVerifyingKey,
+  MLDSA65_PUBLIC_KEY_BYTES,
+  XWING_CIPHERTEXT_BYTES,
+  XWING_PUBLIC_KEY_BYTES,
+  checkedPqSigningKey,
+  requireCommittedPqSigningKey,
+  type CompositeSigningKey,
+} from './pq.ts';
+import type { PairSecretParties } from './pair-secret.ts';
+
+/** A required `B64(bytes)` member of an exact length, re-encoded canonically. */
+function bytesField(o: JsonObject, key: string, length: number, code: DaywardErrorCode): string {
+  const bytes = fromBase64Std(requireString(o, key), code);
+  if (bytes.length !== length) fail(code, `${key} must be ${length} bytes, got ${bytes.length}`);
+  return toBase64Std(bytes);
+}
 
 export type OneScanKind = 'invite' | 'deposit' | 'confirm' | 'decline' | 'receipt';
 
@@ -33,6 +51,8 @@ export function oneScanMessage(kind: OneScanKind, input: unknown): JsonObject {
     if (cap.length !== 32 || !/^[0-9a-f]+$/.test(cap)) fail('invalid_capability_hex_string', 'expected 16-byte lowercase hex capability');
     out.capability = cap;
     out.expires_at = Instant.parse(requireString(o, 'expires_at')).toISOString();
+    // Wire 0.2: the QR's only post-quantum material, a commitment to the shower's ML-DSA-65 key.
+    out.initiator_pq_signing_key_commitment = bytesField(o, 'initiator_pq_signing_key_commitment', 32, 'invalid_pq_signing_key_commitment');
   } else {
     const hashField = { deposit: 'qr_payload_hash', confirm: 'deposit_hash',
       decline: 'declined_deposit_hash', receipt: 'accepted_deposit_hash' }[kind];
@@ -45,6 +65,12 @@ export function oneScanMessage(kind: OneScanKind, input: unknown): JsonObject {
     const tag = fromBase64Std(requireString(o, 'key_confirmation'), 'invalid_key_confirmation');
     if (tag.length !== 32) fail('invalid_key_confirmation', 'expected 32-byte tag');
     out.key_confirmation = toBase64Std(tag);
+    if (kind === 'deposit') {
+      out.responder_kem_public_key = bytesField(o, 'responder_kem_public_key', XWING_PUBLIC_KEY_BYTES, 'invalid_kem_public_key');
+      out.responder_pq_signing_public_key = bytesField(o, 'responder_pq_signing_public_key', MLDSA65_PUBLIC_KEY_BYTES, 'invalid_pq_signing_key');
+    } else if (kind === 'confirm') {
+      out.kem_ciphertext = bytesField(o, 'kem_ciphertext', XWING_CIPHERTEXT_BYTES, 'invalid_kem_ciphertext');
+    }
   }
   return out;
 }
@@ -68,7 +94,12 @@ export function decodeOneScanQR(text: string): { invite: JsonObject; rawBytes: U
   if (!text.startsWith('rdv1p:')) fail('invalid_scheme', 'expected rdv1p:');
   if (text.length > 8192) fail('payload_too_large', 'QR exceeds limit');
   const rawBytes = fromBase64Url(text.slice(6));
-  return { invite: decodeOneScan('invite', rawBytes), rawBytes };
+  const parsed = asObject(parseJson(rawBytes));
+  // A Dayward 0.6 QR (every 0.6 field, no commitment) is refused as such (TRANSPORT.md §13.10.2).
+  if (parsed.initiator_pq_signing_key_commitment === undefined) {
+    fail('legacy_protocol', 'a Dayward 0.6 QR: the other device must update');
+  }
+  return { invite: oneScanMessage('invite', parsed), rawBytes };
 }
 export function checkOneScanFreshness(expiresAt: Instant, now: Instant): void {
   if (now.epochSeconds > expiresAt.epochSeconds) fail('link_expired', 'invite expired');
@@ -84,43 +115,133 @@ export function renderOneScanCheckCode(material: Uint8Array): string {
   return String(remainder).padStart(6, '0');
 }
 /** Display only after durable lock/receipt verification, never upon receiving a deposit alone. */
-export function oneScanCheckCode(inputs: Omit<ConfirmationInputs, 'leg'>): string {
+export function oneScanCheckCode(inputs: TranscriptIdentities & AgreementKeySource & { readonly sessionId: string; readonly bindingHash: string }): string {
   return renderOneScanCheckCode(computeTag({ ...inputs, leg: 'check_code' }));
 }
 export interface OneScanFirstContact {
   readonly senderAgreementPublicKey: X25519PublicKey;
+  /** The sender's ML-DSA-65 key, in the clear. Unsigned, but the envelope verifies only under the right one. */
+  readonly senderPqSigningPublicKey: Uint8Array;
   readonly jws: string;
 }
 export function decodeFirstContact(input: string | Uint8Array): OneScanFirstContact {
   const o = asObject(parseJson(input));
-  return { senderAgreementPublicKey: X25519PublicKey.fromBase64(requireString(o, 'sender_agreement_public_key')),
-    jws: requireString(asObject(o.envelope), 'jws') };
+  return {
+    senderAgreementPublicKey: X25519PublicKey.fromBase64(requireString(o, 'sender_agreement_public_key')),
+    senderPqSigningPublicKey: fromBase64Std(bytesField(o, 'sender_pq_signing_public_key', MLDSA65_PUBLIC_KEY_BYTES, 'invalid_pq_signing_key')),
+    jws: requireString(asObject(o.envelope), 'jws'),
+  };
 }
 export function encodeFirstContact(message: OneScanFirstContact): Uint8Array {
-  return canonicalBytes({ sender_agreement_public_key: message.senderAgreementPublicKey.toBase64(), envelope: { jws: message.jws } });
+  return canonicalBytes({
+    envelope: { jws: message.jws },
+    sender_agreement_public_key: message.senderAgreementPublicKey.toBase64(),
+    sender_pq_signing_public_key: toBase64Std(checkedPqSigningKey(message.senderPqSigningPublicKey)),
+  });
 }
-export function sealFirstContact(params: SealParams): OneScanFirstContact {
-  return { senderAgreementPublicKey: params.myAgreementPrivateKey.publicKey, jws: seal(params) };
+/** Seals a one-scan body under the X25519 BOOTSTRAP key, composite-signed, with `pair_id` = `mid`. */
+export function sealFirstContact(params: SealBootstrapParams & { readonly mySigningKey: CompositeSigningKey }): OneScanFirstContact {
+  return {
+    senderAgreementPublicKey: params.myAgreementPrivateKey.publicKey,
+    senderPqSigningPublicKey: params.mySigningKey.mldsa65.publicKey,
+    jws: sealBootstrap(params),
+  };
 }
 export function depositBindingHash(message: OneScanFirstContact): string {
   return createHash('sha256').update(message.jws, 'utf8').digest('hex');
 }
+
 /**
- * Authenticates and decrypts. Success proves equal X25519 shared secrets, not equal key bytes: a
- * relay can replace `senderAgreementPublicKey` with a different key that gives the same secret.
- * Take the peer's agreement key from the signed payload inside (the deposit's
- * `responder_agreement_public_key`), never from this wrapper, and reject the message when the two
- * differ. Reject it too when the deposit's `responder_did` is not the returned DID: only that DID's
- * key signed it.
+ * How the sender's ML-DSA-65 key is established (TRANSPORT.md §13.10.3):
+ * - `fromWrapper`: the shower opening a DEPOSIT — taken from the wrapper, then checked against
+ *   the signed deposit with `checkDepositAgainstWrapper`;
+ * - `commitment`: the scanner opening the shower's FIRST message — SHA-256 of the wrapper's key
+ *   must equal the QR's commitment, checked before anything is verified or pinned;
+ * - `pinned`: every later message — the wrapper's key must equal the pinned one.
+ */
+export type FirstContactSenderPq =
+  | { readonly fromWrapper: true }
+  | { readonly commitment: Uint8Array }
+  | { readonly pinned: Uint8Array };
+
+export interface OpenedFirstContact {
+  readonly plaintext: Uint8Array;
+  readonly senderDid: Did;
+  readonly senderAgreementPublicKey: X25519PublicKey;
+  /** The key the envelope verified under. Pin it. */
+  readonly senderPqSigningPublicKey: Uint8Array;
+}
+
+/**
+ * Opens a one-scan body (§13.10.3): the sender DID is read unauthenticated only to choose a key,
+ * the composite signature is verified, the sender binding, `pair_id` = `mid` and the recipient
+ * check are enforced, then the bootstrap envelope is decrypted.
+ *
+ * `senderAgreementPublicKey` is the key from your own record (the QR for the scanner, the locked
+ * deposit for the shower); omit it only when opening a deposit, where the wrapper's is used and
+ * MUST then be compared with the signed deposit (`checkDepositAgainstWrapper`).
  */
 export function openFirstContact(message: OneScanFirstContact, params: {
-  myAgreementPrivateKey: X25519PrivateKey; pairId: string; expectedRecipientDid: Did;
-}): { plaintext: Uint8Array; senderDid: Did } {
+  readonly myAgreementPrivateKey: X25519PrivateKey;
+  readonly pairId: string;
+  readonly expectedRecipientDid: Did;
+  readonly senderPq: FirstContactSenderPq;
+  readonly expectedSenderDid?: Did;
+  readonly senderAgreementPublicKey?: X25519PublicKey;
+}): OpenedFirstContact {
   if (!Ed25519PublicKey.isValidDid(params.expectedRecipientDid)) fail('invalid_recipient_did', 'expected local DID is required');
-  // Unauthenticated routing lookup only. Do not expose the sender until verification succeeds.
+  const pq = checkedPqSigningKey(message.senderPqSigningPublicKey);
+  if ('commitment' in params.senderPq) requireCommittedPqSigningKey(pq, params.senderPq.commitment);
+  if ('pinned' in params.senderPq && !bytesEqual(pq, params.senderPq.pinned)) {
+    fail('pq_signing_key_mismatch', 'the sender\'s ML-DSA-65 key differs from the pinned one');
+  }
   const claimed = decodeSealedEnvelope(peekPayloadUnverified(message.jws, 'envelope'));
-  const plaintext = openSigned({ ...params, compactJws: message.jws,
-    peerSigningPublicKey: Ed25519PublicKey.fromDid(claimed.senderDid),
-    peerAgreementPublicKey: message.senderAgreementPublicKey });
-  return { plaintext, senderDid: claimed.senderDid };
+  if (params.expectedSenderDid !== undefined && claimed.senderDid !== params.expectedSenderDid) {
+    fail('sender_binding_mismatch', 'the message is not from the expected peer');
+  }
+  const senderAgreementPublicKey = params.senderAgreementPublicKey ?? message.senderAgreementPublicKey;
+  const plaintext = openBootstrapSigned({
+    compactJws: message.jws,
+    peerSigningKey: CompositeVerifyingKey.fromDid(claimed.senderDid, pq),
+    myAgreementPrivateKey: params.myAgreementPrivateKey,
+    peerAgreementPublicKey: senderAgreementPublicKey,
+    pairId: params.pairId,
+    expectedRecipientDid: params.expectedRecipientDid,
+  });
+  return { plaintext, senderDid: claimed.senderDid, senderAgreementPublicKey, senderPqSigningPublicKey: pq };
+}
+
+/**
+ * The shower's checks of a decrypted deposit against its wrapper (§13.10.3 step 4): the signed
+ * `responder_did`, `responder_agreement_public_key` and `responder_pq_signing_public_key` must
+ * equal the envelope's sender and the wrapper's two keys. Successful decryption is NOT that check.
+ */
+export function checkDepositAgainstWrapper(deposit: JsonObject, opened: OpenedFirstContact): void {
+  if (deposit.responder_did !== opened.senderDid) fail('sender_binding_mismatch', 'responder_did is not the envelope\'s sender');
+  if (deposit.responder_agreement_public_key !== opened.senderAgreementPublicKey.toBase64()) {
+    fail('invalid_agreement_key', 'the deposit\'s agreement key differs from the wrapper\'s');
+  }
+  if (deposit.responder_pq_signing_public_key !== toBase64Std(opened.senderPqSigningPublicKey)) {
+    fail('pq_signing_key_mismatch', 'the deposit\'s ML-DSA-65 key differs from the wrapper\'s');
+  }
+}
+
+/**
+ * The PairSecret parties of a one-scan pairing (§8.9): the shower is the initiator, the scanner
+ * the responder. Both inputs are decoded, validated wire objects; the shower's ML-DSA-65 key is
+ * its own (shower) or the one verified against the QR's commitment (scanner).
+ */
+export function oneScanPairSecretParties(invite: JsonObject, deposit: JsonObject, initiatorPqSigningPublicKey: Uint8Array): PairSecretParties {
+  const inv = oneScanMessage('invite', invite);
+  const dep = oneScanMessage('deposit', deposit);
+  const initiatorPq = requireCommittedPqSigningKey(initiatorPqSigningPublicKey, fromBase64Std(inv.initiator_pq_signing_key_commitment as string));
+  return {
+    initiatorDid: inv.initiator_did as Did,
+    initiatorAgreementPublicKey: X25519PublicKey.fromBase64(inv.initiator_agreement_public_key as string),
+    initiatorPqSigningPublicKey: initiatorPq,
+    responderDid: dep.responder_did as Did,
+    responderAgreementPublicKey: X25519PublicKey.fromBase64(dep.responder_agreement_public_key as string),
+    responderPqSigningPublicKey: fromBase64Std(dep.responder_pq_signing_public_key as string),
+    responderKemPublicKey: fromBase64Std(dep.responder_kem_public_key as string),
+  };
 }
