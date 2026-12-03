@@ -730,6 +730,49 @@ What this does and does not fix is stated in
 [SECURITY.md §15.4e](SECURITY.md#154e-the-long-term-mailbox-address--what-an-onlooker-can-still-reach).
 The conformance vectors are `Spec/vectors/mailbox_address.json`.
 
+### 13.12 The connect PQ carrier mailbox
+
+Connect legs 2 and 3 each have a **PQ carrier** ([PROTOCOL.md §8.10](PROTOCOL.md#810-the-pq-carriers-connect-legs-2-and-3-wire-02)):
+a composite-signed message of about 10.6 KB that holds the post-quantum keys (or the X-Wing
+ciphertext) the small link cannot. It travels through the relay, in a mailbox of its own. **No relay
+change is needed:** it is an ordinary append and an ordinary list (§13.3).
+
+```
+capability = 16 bytes from a CSPRNG, fresh per link    (the link's pq_carrier_capability)
+mid        = lowercase-hex( SHA-256( UTF8("rdv-pq-carrier-v1") ‖ capability ) )
+messageId  = lowercase-hex( SHA-256( carrier bytes ) )  (= hex of the link's pq_carrier_hash)
+body       = the carrier's compact JWS string           (≈ 10.6 KB, under the 65 536-byte cap)
+```
+
+* The label `rdv-pq-carrier-v1` is distinct from one-scan's `rdv-mbox-v1` (§13.10.1), so a carrier
+  mailbox can never be a one-scan mailbox for the same 16 bytes. Like `mid` there, the capability is a
+  bearer secret: only a holder of the link can find the carrier. It is never logged in full.
+* **Order: POST the carrier, then share the link.** A sender whose POST failed **MUST NOT** share the
+  link; it retries with the same bytes. Because `messageId` is the carrier's hash, a retry is
+  idempotent (`duplicate: true`, §13.3).
+* **`messageId` is predictable here, and that is safe.** §13.5 asks for unpredictable ids because
+  dedupe is first-writer-wins. Squatting a carrier's `messageId` needs the mailbox id, which exists only
+  in the link, which is shared only after the POST succeeded. Even a squatted body would not be
+  accepted: the receiver selects by hash, so the worst case is `carrier_hash_mismatch`, never a forged
+  carrier.
+* **Receiving.** GET the mailbox (one page is enough for an honest exchange; a client MAY page further).
+  Select the body whose SHA-256 equals `pq_carrier_hash`, skipping unhashed every body over 16 384
+  bytes; anyone holding the link can append, so the first message is never assumed to be the carrier.
+  An empty mailbox is **`carrier_missing`**, all bodies oversize is **`carrier_too_large`**, no match is
+  **`carrier_hash_mismatch`** — three distinct errors, so an app can tell "not posted yet / expired"
+  from "tampered". Then verify the carrier ([PROTOCOL.md §8.10.3](PROTOCOL.md#8103-receiving--the-order-of-checks)).
+* **Lifetime.** The relay keeps a message for 30 days. Legs 1 and 2 expire after 72 hours, so a fresh
+  accept link always finds its carrier; an ack link (no timestamp) older than 30 days finds none and
+  reports `carrier_missing` ([PROTOCOL.md §8.7](PROTOCOL.md#87-freshness)). Nothing needs deleting:
+  the carrier holds only public values.
+* **What the relay learns.** The carrier is posted **in the clear**: both DIDs, the session id, the
+  ML-DSA-65 and X-Wing public keys, the X-Wing ciphertext and the signatures. It holds no secret and
+  nothing a later envelope reveals; the reasoning is in
+  [SECURITY.md §15.7](SECURITY.md#157-post-quantum-hybrid-wire-02).
+
+The vectors are `Spec/vectors/pq_carrier.json` (mailbox derivation, selection by hash) and the real,
+signed carriers of `links.json`.
+
 ---
 
 ## 14. Link carriage
@@ -742,15 +785,23 @@ payload is in the fragment, which browsers and operating systems never send to a
 | Path | Fragment carries | Signed? | Encrypted? |
 |---|---|---|---|
 | `/i/<context_id>` | a whole `DaywardProtocolMessage` ([MESSAGES.md §9.1](MESSAGES.md#91-daywardprotocolmessage)) | **NO** | **NO** |
-| `/connect/<session_id>` | a `SignedConnectRequest` — i.e. `{"jws":"…"}` | yes | no |
-| `/connect-accept/<session_id>` | a `SignedConnectAccept` | yes | no |
-| `/connect-ack/<session_id>` | a `SignedConnectAck` | yes | no |
+| `/connect/<session_id>` | the compact JWS of a `SignedConnectRequest` | yes (Ed25519) | no |
+| `/connect-accept/<session_id>` | the compact JWS of a `SignedConnectAccept`; names its PQ carrier (§13.12) | yes (Ed25519) | no |
+| `/connect-ack/<session_id>` | the compact JWS of a `SignedConnectAck`; names its PQ carrier (§13.12) | yes (Ed25519) | no |
 
 ### 14.2 Common shape
 
 ```
-https://<host>/<prefix>/<segment>#p=<base64url-no-padding( canonical JSON )>
+https://<host>/i/<context_id>#p=<base64url-no-padding( canonical JSON )>
+https://<host>/<connect prefix>/<session_id>#j=<compact JWS>
 ```
+
+**Connect links carry the compact JWS itself** (since 0.7, wire 0.2): the fragment is the literal `j=`
+followed by the leg's compact JWS, verbatim — three base64url segments and two dots, already URL-safe.
+There is no `{"jws":…}` wrapper and no second base64 layer; those cost about a third of the link and
+pushed the accept link past 1.5 KB. A connect link with a `p=` fragment (the 0.6 grammar) **MUST** be
+refused (`invalid_link`), and an `/i/` link keeps `p=`. Everything below about `p=` applies to `/i/`;
+for connect links read `j=` and "the compact JWS".
 
 * **The scheme MUST be exactly `https`.** A client **MUST** reject any other scheme — including
   plain `http` and any custom scheme — **before** evaluating host or path. The host is
@@ -809,7 +860,8 @@ origin server. The link is fully self-contained and touches no server when opene
 | fragment base64 text | **32 768 UTF-8 bytes** | **before** base64 decoding |
 | decoded payload | **24 576 bytes** | **before** JSON decoding |
 
-Both caps apply identically to `/i/` and to all three `/connect*` forms.
+Both caps apply to `/i/` and to all three `/connect*` forms; for a connect link the decoded-payload cap
+bounds the JWS payload segment once base64url-decoded.
 
 **The decoded-payload cap also applies on the relay receive path**
 ([MESSAGES.md §9.6](MESSAGES.md#96-version-enforcement)). The fragment cap has no meaning there,
@@ -828,10 +880,12 @@ The two numbers are chosen so they never disagree about where "too large" starts
 24576` exactly, so a fragment exactly at its cap decodes to bytes exactly at the other cap. A typical
 invite is well under 2 KB. The largest `title`, `location` and `note` together are 2700 Unicode scalars,
 at most 10 800 bytes of UTF-8, so even an invite with every capped field at its maximum leaves about
-half of both caps unused. Since wire 0.2 the `/connect-accept/` and `/connect-ack/` payloads carry
-post-quantum keys (or the X-Wing ciphertext) and a composite signature: about 10.7 KB decoded (about
-14 KB of URL), still under both caps. The `/connect/` link (leg 1) carries only a 32-byte commitment
-and an Ed25519 signature and stays under 1 KB (888 bytes for the `links.json` vector) ([SECURITY.md §15.7](SECURITY.md#157-post-quantum-hybrid-wire-02)). The identifiers have no cap of their own
+half of both caps unused. **Every connect link MUST stay at or under 1 536 UTF-8 bytes** (it is pasted
+into chats and rendered as a QR). Since wire 0.2 round 2 all three are Ed25519-signed and the
+post-quantum material rides the PQ carriers (§13.12), so the measured sizes on `share.example.com`
+are: `/connect/` 674 bytes, `/connect-accept/` 918, `/connect-ack/` 747 (the `links.json` vectors,
+names "Alice"/"Bob"); with 256-character display names 1 010 and 1 260 (the ack carries no name).
+([SECURITY.md §15.7](SECURITY.md#157-post-quantum-hybrid-wire-02)). The identifiers have no cap of their own
 ([MESSAGES.md §9.2](MESSAGES.md#92-daywardmessageheader)); these two bounds are what limits them.
 
 The caps exist because a link's payload is self-contained with no server to pre-validate it, and
@@ -843,7 +897,7 @@ validation runs. Field caps are real guards but they run too late to bound the e
 | Link | Max age | Future tolerance |
 |---|---|---|
 | `/connect/`, `/connect-accept/` | 72 hours | 5 minutes |
-| `/connect-ack/` | **none possible** — no timestamp field exists ([§8.7](PROTOCOL.md#87-freshness)) | — |
+| `/connect-ack/` | **none possible** — no timestamp field exists ([§8.7](PROTOCOL.md#87-freshness)); in practice bounded by the 30-day retention of its carrier (§13.12) | — |
 | `/i/` (proposal, counter, finalize) | 72 hours | 5 minutes |
 
 > **These figures are the same application-policy *default*, not a protocol constant, that

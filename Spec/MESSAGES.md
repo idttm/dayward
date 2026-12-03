@@ -97,9 +97,12 @@ it and do not fall through to a default shape.
 
 > **A further note on scope, not shape:** although `connect_request` and `connect_accept` are valid
 > `body_type` values a decoder must accept, **no conformant sender produces either of them.** The
-> three connect legs travel exclusively as bare `{"jws": "…"}` link payloads
-> ([§8](PROTOCOL.md#8-the-connect-handshake), [TRANSPORT.md §14.3](TRANSPORT.md#143-connect-links)) —
+> three connect legs travel exclusively as the compact JWS in a link fragment (`#j=`,
+> [§8](PROTOCOL.md#8-the-connect-handshake), [TRANSPORT.md §14.2](TRANSPORT.md#142-common-shape)) —
 > never wrapped in a `DaywardProtocolMessage` and never sealed into an envelope for relay delivery.
+> (Since 0.7 the PQ carriers of legs 2 and 3 DO cross the relay, as raw compact-JWS bodies in a
+> carrier mailbox of their own, [TRANSPORT.md §13.12](TRANSPORT.md#1312-the-connect-pq-carrier-mailbox);
+> they are not protocol messages, have no `body_type`, and carry no `display_name`.)
 > These two `body_type` values are reserved for a **future** relay-transported connect message and
 > exist in the closed set for forward compatibility; a receiver **MUST** still be able to decode them
 > (the set is closed, not sparse), but **MUST NOT** assume a peer ever sends one over Binding A, and a
@@ -749,7 +752,7 @@ building against it.
 
 **`Mandate`**: `id`, `issuer_did`, `subject_did`, `grant`, `issued_at`, optional `expires_at`,
 `revocation_id`. Signed as a compact JWS under purpose **mandate**
-([§5.2](PROTOCOL.md#52-the-five-pinned-purpose-headers)). `revocation_id` is deliberately distinct
+([§5.2](PROTOCOL.md#52-the-seven-pinned-purpose-headers)). `revocation_id` is deliberately distinct
 from `id`.
 
 Verification order is: signature and purpose, then issuer agreement, then subject, then `pair_id`,

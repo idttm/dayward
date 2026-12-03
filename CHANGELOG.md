@@ -26,16 +26,33 @@ the post-quantum half holds ([SECURITY §15.7](Spec/SECURITY.md)). Wire protocol
   key-confirmation key derive from it with `v2` labels. In both flows the RESPONDER advertises the X-Wing
   key (`connect_accept`, the one-scan deposit) and the INITIATOR encapsulates (`connect_ack`, the one-scan
   confirm).
-- **Composite signatures, Dayward's own.** Every JWS but leg 1 is `alg: "DW-MLDSA65-Ed25519-v1"`:
-  ML-DSA-65 (context `dayward-composite-v1`) ‖ Ed25519 over one domain-separated message, both must
-  verify. This is NOT the IETF draft-ietf-jose-pq-composite-sigs algorithm. Leg 1 (`connect_request`) is
-  plain `EdDSA` under `{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}`, so the `/connect` link stays
-  under 1 KB (888 bytes measured); its cost is in [SECURITY §15.7](Spec/SECURITY.md). The DID stays
-  `did:key` Ed25519; the ML-DSA-65 key is proven under a composite signature and pinned per pair.
+- **Composite signatures, Dayward's own.** Envelopes, mandates and the two connect PQ carriers are
+  `alg: "DW-MLDSA65-Ed25519-v1"`: ML-DSA-65 (context `dayward-composite-v1`) ‖ Ed25519 over one
+  domain-separated message, both must verify. This is NOT the IETF draft-ietf-jose-pq-composite-sigs
+  algorithm. The three connect LINK legs are plain `EdDSA` under `-v2` headers
+  (`rdv-connect-req-v2+jws`, `rdv-connect-acc-v2+jws`, `rdv-connect-ack-v2+jws`); the cost is in
+  [SECURITY §15.7](Spec/SECURITY.md). The DID stays `did:key` Ed25519; the ML-DSA-65 key is proven
+  under a composite signature and pinned per pair.
+- **Small connect links, PQ carriers on the relay (round 2).** Connect legs 2 and 3 no longer carry PQ
+  keys. Each has a composite-signed **PQ carrier** (`ConnectAcceptCarrier`: the responder's ML-DSA-65
+  and X-Wing keys; `ConnectAckCarrier`: the initiator's ML-DSA-65 key and the X-Wing ciphertext),
+  posted to the relay mailbox `hex(SHA-256("rdv-pq-carrier-v1" ‖ capability))` with
+  `messageId` = hex of its hash, before the link is shared. The link carries `pq_carrier_capability`
+  (16 bytes) and `pq_carrier_hash` (SHA-256 of the carrier bytes); the receiver checks size and hash
+  before anything else. Both carriers' capability and hash are bound into a fourteen-field connect
+  transcript (label `dayward/pair-secret-transcript/connect/v2`). **Connect links now carry the compact
+  JWS directly: `https://<host>/<prefix>/<session>#j=<compact JWS>`** (no `{"jws":…}` wrapper, no second
+  base64); `/i/` keeps `#p=`. Measured: 674 / 918 / 747 bytes (names "Alice"/"Bob"), 1 010 / 1 260 / 747
+  with 256-character names; carriers about 10.6 KB. A missing carrier is its own error
+  (`carrier_missing`); an ack link older than the relay's 30-day retention reports it. No relay change
+  ([PROTOCOL §8.10](Spec/PROTOCOL.md), [TRANSPORT §13.12](Spec/TRANSPORT.md)).
 - **New wire fields.** `connect_request`: `initiator_pq_signing_key_commitment` (SHA-256 of the
-  initiator's ML-DSA-65 key). `connect_accept`: `pq_signing_public_key`, `kem_public_key`; its
-  `key_confirmation` is X25519-keyed (`rdv-kc-v1`). `connect_ack`: `pq_signing_public_key` (must match
-  the leg-1 commitment), `kem_ciphertext`; its `key_confirmation` is PairSecret-keyed. One-scan QR:
+  initiator's ML-DSA-65 key). `connect_accept`: `pq_carrier_capability`, `pq_carrier_hash`; its
+  `key_confirmation` is X25519-keyed (`rdv-kc-v1`). `connect_ack`: `pq_carrier_capability`,
+  `pq_carrier_hash`; its `key_confirmation` is PairSecret-keyed. New messages `connect_accept_carrier`
+  (`session_id`, `signing_did`, `request_hash`, `pq_carrier_capability`, `pq_signing_public_key`,
+  `kem_public_key`) and `connect_ack_carrier` (`…accept_hash…`, `pq_signing_public_key` matching the
+  leg-1 commitment, `kem_ciphertext`). One-scan QR:
   `initiator_pq_signing_key_commitment` (the QR grows by 85 canonical bytes, 556 characters for the test
   invite). One-scan deposit: `responder_pq_signing_public_key`, `responder_kem_public_key`; confirm:
   `kem_ciphertext`; every first-contact body is wrapped with `sender_pq_signing_public_key`.
@@ -69,6 +86,23 @@ the post-quantum half holds ([SECURITY §15.7](Spec/SECURITY.md)). Wire protocol
     `SignedConnectError.pqSigningKeyCommitmentMismatch`, `ConnectError.invalidPQSigningKeyCommitment`,
     `PairSecretError.degenerateSecret` (`PairSecret(rawRepresentation:)` refuses 32 zero bytes).
   - `PairSecret` holds its key as a `SymmetricKey`; `rawRepresentation` is the persistence boundary.
+- **Changed again in round 2 (small links; source-breaking against the fix round):**
+  - `ConnectAccept.init(displayName:signingDID:agreementPublicKey:sentAt:sessionId:requestHash:keyConfirmation:pqCarrierCapability:pqCarrierHash:)`
+    and `ConnectAck.init(sessionId:signingDID:acceptHash:keyConfirmation:pqCarrierCapability:pqCarrierHash:)`;
+    both gain `pqCarrierMailboxAddress`. `SignedConnectAccept`/`SignedConnectAck` sign and verify
+    Ed25519 only; `SignedConnectAck.verifyAndExtract()` takes no argument again.
+  - New: `ConnectFlow.makeRequest(initiator:displayName:sentAt:sessionId:)`,
+    `makeAccept(answering:responder:displayName:sentAt:using:) -> ConnectOutgoingAccept`,
+    `makeAck(sentRequest:receivedAccept:acceptCarrierCandidates:initiator:using:) -> ConnectOutgoingAck`,
+    `completeAsResponder(receivedRequest:sentAccept:receivedAck:ackCarrierCandidates:responder:) -> ConnectEstablishedPair`;
+    `ConnectAcceptCarrier`, `ConnectAckCarrier`, `ConnectCarrierBinding`, `ConnectPQCarrier`
+    (`mailboxAddress(capability:)`, `hash(of:)`, `select(from:expectedHash:)`, `maxCarrierBytes` 16384),
+    `PairSecretParties.transcript(kemCiphertext:connectCarriers:)`, `JWSPurpose.connectAcceptCarrier`/`.connectAckCarrier`.
+  - New errors: `ConnectFlowError` (`carrierMissing`, `carrierTooLarge`, `carrierHashMismatch`,
+    `carrierSignerMismatch`, `carrierBindingMismatch`, `sessionMismatch`, `requestHashMismatch`,
+    `acceptHashMismatch`, `peerMismatch`, `keyConfirmationFailed`, `notOwnMessage`);
+    `ConnectError.invalidPQCarrierCapability`, `.invalidPQCarrierHash`.
+  - The app's link builder and parser change to `#j=<compact JWS>` for the three connect prefixes.
 
 ### Ports
 
@@ -78,13 +112,16 @@ against the frozen 0.6 corpus in `Spec/v0.6/` and lets them fail until they are 
 
 ### Vectors
 
-`Spec/vectors` is regenerated for wire 0.2 (311 cases in 14 sets). ML-DSA signatures and X-Wing
+`Spec/vectors` is regenerated for wire 0.2 (330 cases in 15 sets). ML-DSA signatures and X-Wing
 ciphertexts are random, so signature vectors are verify-only and the key-schedule sets take the pair
 secret as an input ([VECTOR_FORMAT](Spec/VECTOR_FORMAT.md)). New sets: `pair_secret.json` (Z, ss and
 every transcript field to the PairSecret, all hex) and `pq_keys.json` (ML-DSA-65 and X-Wing keygen
 from seeds, X-Wing decapsulation, one composite signature with M'). `pq_keys.json` is generated by
 CryptoKit, not copied from the X-Wing draft's published vectors (the draft text could not be fetched
-verbatim); one keygen case reuses the draft's vector-1 seed for a manual cross-check.
+verbatim); one keygen case reuses the draft's vector-1 seed for a manual cross-check. Round 2:
+`links.json` moves to the `#j=` connect grammar and carries the legs' real signed carriers,
+`jws.json` pins seven purposes, `pair_secret.json` gains the `connect_flow_*` cases (fourteen-field
+transcript), and the new `pq_carrier.json` pins the carrier mailbox and the selection by hash.
 
 ## 0.6.0 — 2026-11-30
 

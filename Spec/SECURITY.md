@@ -17,7 +17,7 @@ Do not quote a row without its footnote.
 |---|---|---|
 | A message body is readable only by the two parties, **for as long as neither long-term agreement key is ever compromised**¹ | X25519 → HKDF-SHA256 → ChaCha20-Poly1305, per-pair key | [§7](PROTOCOL.md#7-the-envelope) |
 | A verified message was produced by the holder of a private key this implementation accepts as valid for the DID it names² | Ed25519 JWS **plus** the sender-binding check `DIDKey(signingKey) == sender_did` | [§7.5](PROTOCOL.md#75-sealing-and-opening--the-required-steps) |
-| A signature made for one message role cannot be presented as another | five pinned protected headers, compared byte-for-byte before anything else | [§5.2](PROTOCOL.md#52-the-five-pinned-purpose-headers), [§5.3](PROTOCOL.md#53-the-ordering-rule-and-why-it-is-load-bearing) |
+| A signature made for one message role cannot be presented as another | seven pinned protected headers, compared byte-for-byte before anything else | [§5.2](PROTOCOL.md#52-the-seven-pinned-purpose-headers), [§5.3](PROTOCOL.md#53-the-ordering-rule-and-why-it-is-load-bearing) |
 | A handshake leg cannot be replayed into another session | `session_id` inside the signed payload, checked against the unsigned path | [§8.4](PROTOCOL.md#84-transcript-binding) |
 | A leg is bound to the exact previous leg³ | `request_hash` / `accept_hash` over the transmitted compact JWS bytes | [§8.4](PROTOCOL.md#84-transcript-binding) |
 | Each side proves it holds the X25519 private half it advertised — closing the unknown-key-share, **given the exact role-keyed transcript construction of §8.5.4**⁴ | `rdv-kc-v1` transcript MAC on legs 2 and 3 | [§8.5](PROTOCOL.md#85-key-confirmation--rdv-kc-v1) |
@@ -648,8 +648,10 @@ ciphertext today and decrypt it once a large quantum computer exists. Signatures
 from that day forward, but the bodies of today's messages are at risk from today. Wire 0.2 therefore
 keys every active pair from a `PairSecret` that mixes the X25519 secret with an X-Wing (X25519 +
 ML-KEM-768) secret ([PROTOCOL.md §8.9](PROTOCOL.md#89-the-pair-secret-x25519--x-wing-wire-02)), and
-signs everything but leg 1 of the link flow with the composite `DW-MLDSA65-Ed25519-v1` signature
+signs everything but the three connect LINK legs with the composite `DW-MLDSA65-Ed25519-v1` signature
 ([PROTOCOL.md §5.1](PROTOCOL.md#51-the-profile)) — Dayward's own construction, not the IETF draft's.
+The link legs are Ed25519-signed and small; their post-quantum half rides two composite-signed PQ
+carriers ([PROTOCOL.md §8.10](PROTOCOL.md#810-the-pq-carriers-connect-legs-2-and-3-wire-02)).
 
 **Why hybrid, not a replacement.** Each half guards against the other failing. ML-KEM and ML-DSA are
 standardized (FIPS 203/204) but young, and their implementations even younger; X25519 and Ed25519 are
@@ -666,28 +668,45 @@ long-term agreement keys the handshake key-confirms.
 | ML-DSA-65 public key / signature | 1952 / 3309 |
 | composite signature (`mldsa ‖ ed25519`) | 3373 |
 | a signed envelope with a 4 KB body | about 12 KB (relay cap 64 KiB) |
-| `/connect/` link (leg 1) | about 0.9 KB URL (888 bytes for the vector in `links.json`; tests cap it at 1.5 KB) — the DID, the X25519 key, the session id and a 32-byte commitment |
-| `/connect-accept/` and `/connect-ack/` links (legs 2, 3) | about 14 KB URL each (cap 24 576 decoded): an ML-DSA-65 key, an X-Wing key or ciphertext, a composite signature |
+| `/connect/` link (leg 1) | 674 bytes for "Alice" (`links.json`), 1 010 with a 256-character name — the DID, the X25519 key, the session id, a 32-byte commitment, an Ed25519 signature |
+| `/connect-accept/` link (leg 2) | 918 bytes for "Bob", 1 260 with a 256-character name — adds `request_hash`, the key-confirmation tag, the carrier capability and hash |
+| `/connect-ack/` link (leg 3) | 747 bytes (no name) |
+| PQ carrier, leg 2 / leg 3 (relay, not the link) | about 10.7 / 10.5 KB: an ML-DSA-65 key, an X-Wing key or ciphertext, a composite signature |
 | one-scan QR (`rdv1p:`) | the 0.6 payload plus the 32-byte commitment (85 canonical bytes, about 113 QR characters more) |
 
-Envelopes grow only by the signature; there is no per-message KEM. Leg 1 — the link a person pastes
-first, into a chat with someone who has not yet agreed to anything — stays near its 0.6 size: it
-carries only a SHA-256 commitment to the initiator's ML-DSA-65 key, and it is signed classically.
-Legs 2 and 3 carry the PQ keys, the ciphertext and composite signatures; a 14 KB URL can be truncated
-by some chat apps, and the one-scan flow carries the same material over the relay instead.
+Envelopes grow only by the signature; there is no per-message KEM. Every connect link stays under
+1.5 KB (tests assert it for all three legs, short and 256-character names; everyday names stay under
+1 KB): a 14 KB URL is truncated by some chat apps and cannot be a QR. The post-quantum material of
+legs 2 and 3 is posted to the relay as a carrier before the link is shared; the link names it by a
+16-byte capability and pins it by SHA-256.
 
-**What the small leg 1 costs, stated plainly.**
+**What the small links cost, stated plainly: what is classical and what is post-quantum.**
 
-* **The leg-1 signature is classical.** `ConnectRequest` is signed with Ed25519 alone
-  (`{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}`). A future quantum forger can produce a leg 1 in
-  anyone's name. It gains nothing it can finish: the commitment in that leg 1 must match the ML-DSA-65
-  key that leg 3 proves possession of under a composite signature, and the responder pins that key.
-  Forging leg 1 for a victim's DID therefore also requires forging the victim's composite leg 3 — that
-  is, breaking ML-DSA-65.
+| Element | Protection |
+|---|---|
+| link signatures, legs 1–3 | **classical** (Ed25519) |
+| link key confirmation, leg 2 | **classical** (X25519-keyed, rdv-kc-v1) |
+| link key confirmation, leg 3 | **hybrid** (PairSecret-keyed, over a transcript that binds both carriers) |
+| carrier signatures, legs 2–3 | **hybrid** (composite ML-DSA-65 + Ed25519) |
+| link → carrier binding | SHA-256 (`pq_carrier_hash`), post-quantum-sound |
+| the `PairSecret` and all later traffic | **hybrid** (X25519 + X-Wing) |
+
+* **The link signatures are classical.** A future quantum forger can produce any link leg in anyone's
+  name. It gains nothing it can finish. A link pins its carrier by SHA-256, so a forged link must name
+  a carrier, and a carrier verifies only under a composite signature by the DID's Ed25519 key AND an
+  ML-DSA-65 key: the responder's is pinned from the leg-2 carrier, the initiator's must match leg 1's
+  commitment. Forging a victim's leg 3 means forging the victim's composite carrier — breaking
+  ML-DSA-65. A forged leg 2 with a forger's own ML-DSA key yields a pair with the forger, i.e. a
+  first-contact MITM, which is out of scope with or without post-quantum keys (§15.2) and needs a
+  classical break of the link signature besides.
+* **The carrier cannot sign its own link's hash** (the link carries the carrier's hash — a cycle).
+  Instead the carrier signs the link's fresh capability, the session id, its DID and the previous
+  leg's hash, the link pins the carrier, and both carriers' capabilities and hashes enter the
+  `PairSecret` transcript. A carrier cannot be replayed under another link, session or signer.
 * **The initiator gets no PairSecret confirmation back.** Leg 2's key confirmation is X25519-keyed
   (rdv-kc-v1), because the responder has no PairSecret until the initiator encapsulates on leg 3. Only
   the responder receives a PairSecret-keyed tag (leg 3). The initiator goes active trusting its own
-  encapsulation to the X-Wing key in a composite-signed leg 2; if the responder's decapsulation fails
+  encapsulation to the X-Wing key in the composite-signed leg-2 carrier; if the responder's decapsulation fails
   or is tampered with, the responder refuses leg 3 and the initiator learns of it only when no traffic
   arrives. Nothing is ever decrypted under a mismatched secret: every envelope's AEAD fails.
 
@@ -698,7 +717,8 @@ by some chat apps, and the one-scan flow carries the same material over the rela
   are all sealed with the X25519 bootstrap key
   ([PROTOCOL.md §7.2](PROTOCOL.md#72-key-derivation)) because no `PairSecret` exists while they travel.
   The `PairSecret` those legs establish is hybrid, and so is everything sealed after it. The link
-  flow's legs are not encrypted at all (they ride a URL fragment). A harvest-now-decrypt-later
+  flow's legs are not encrypted at all (they ride a URL fragment), and neither are its two PQ
+  carriers (they ride the relay in the clear, TRANSPORT.md §13.12). A harvest-now-decrypt-later
   attacker who records the pairing and later breaks X25519 **learns**: both display names, both DIDs,
   every public key (X25519, ML-DSA-65, X-Wing), the session id, the deposit hash, the X-Wing
   ciphertext and a claim tag. It **never learns** the `PairSecret` (that needs the X-Wing shared
@@ -709,15 +729,29 @@ by some chat apps, and the one-scan flow carries the same material over the rela
   (`OneScanFirstContactMessage.openFirstContact(…senderPQSigningKeyCommitment:)`). The out-of-band
   scan, not trust on first use, binds that key.
 * **The link flow's PQ keys are trusted on first use, like the DID.** They are bound to the DID by the
-  composite proof of possession (and, for the initiator, the leg-1 commitment) and pinned;
+  carriers' composite signatures (and, for the initiator, the leg-1 commitment) and pinned;
   first-contact MITM remains out of scope (§15.2).
+* **The PQ carriers are posted in the clear, on purpose.** A carrier holds only public values: both
+  DIDs, the session id, the ML-DSA-65 and X-Wing public keys, the X-Wing ciphertext and signatures —
+  nothing the links themselves do not already expose in the clear, except the PQ public keys and the
+  ciphertext. Encrypting it would not help against harvest-now-decrypt-later: the only key the two
+  sides share before the `PairSecret` is X25519, which is exactly what that attacker breaks, and the
+  ciphertext is useless without the responder's X-Wing private key. What it costs: **the relay
+  operator sees both DIDs and the public keys of a pairing once**, linked to the carrier mailbox (it
+  does not see the long-term mailbox address, which derives from the `PairSecret`). A deployment that
+  wants to hide that metadata from its relay should use one-scan pairing, whose bootstrap legs are
+  sealed. The carrier mailbox is a bearer capability known only to link holders, and anyone who can
+  append to it can only add bodies the receiver discards by hash.
+* **Carrier retention bounds the ack link.** The relay deletes a carrier after 30 days; an ack link
+  older than that reports `carrier_missing` (PROTOCOL.md §8.7). Accept links expire after 72 hours,
+  long before their carrier does.
 * **No forward secrecy, as before.** A stolen `PairSecret` (or both the X25519 and the X-Wing private
   keys) decrypts the pair's history. Store the `PairSecret` and the seeds like the other private keys.
 * **Randomness.** X-Wing encapsulation and hedged ML-DSA-65 signing draw from the platform RNG, like
   Ed25519 signing and the AEAD nonce. A broken RNG at encapsulation weakens only the KEM half.
 
 **Downgrade.** There is none to attempt: every purpose accepts exactly one algorithm (composite, or
-EdDSA for leg 1 only, under a header no 0.6 build emits), `protocol_version` `"0.1"` is refused, and
+EdDSA for the three connect link legs only, under `-v2` headers no 0.6 build emits), `protocol_version` `"0.1"` is refused, and
 the connect legs and the QR require the new fields. A 0.6 peer cannot pair with a 0.7 peer at all —
 both devices upgrade together (§17). The exact 0.6 header literals and a 0.6 QR are refused as
 `legacy_protocol`, a distinct refusal so an app can say "the other phone must update".
@@ -746,7 +780,7 @@ An implementation **MUST**:
    [§3.3](PROTOCOL.md#33-decoding-a-didkey--the-required-order-of-checks) in that order, including
    both point-validation rules.
 3. Derive `pairId` exactly as [§4.1](PROTOCOL.md#41-derivation), and validate both DIDs first.
-4. Implement JWS with the five pinned purpose headers and the header-before-everything ordering
+4. Implement JWS with the seven pinned purpose headers and the header-before-everything ordering
    ([§5](PROTOCOL.md#5-jws)), **rejecting padded and non-canonical base64url on input**
    ([§5.4](PROTOCOL.md#54-base64url-decoding-and-a-known-malleability)),
    because `deposit_binding_hash` binds a JWS *string* that crosses the relay
@@ -808,14 +842,15 @@ entirely, reporting `one_scan.json` and `one_scan_receipt.json` as skipped sets 
 |---|---|---|
 | `did_key.json` | encode/decode, multicodec framing, base58btc, **and the rejection** of small-order and non-canonical points | every implementation |
 | `pair_id.json` | byte-identical derivation including the sorted-DID rule | every implementation |
-| `jws.json` | compact shape, the five pinned headers, verification, wrong-purpose rejection | every implementation |
+| `jws.json` | compact shape, the seven pinned headers, verification, wrong-purpose rejection | every implementation |
 | `wire_encoding.json` | key ordering, whole-second dates, nil-omission, base64 flavour | every implementation |
 | `envelope.json` | ECDH → HKDF → ChaCha20-Poly1305 including the AAD binding (open-only) | every implementation |
 | `key_confirmation.json` | the `rdv-kc-v1` transcript encoding and the tag | every implementation that performs a handshake |
 | `one_scan.json` | `mid` derivation, the QR/deposit/confirm/decline canonical encoding, the one-scan `rdv-kc-v1` legs, and the CheckCode digit-rendering step — additive to `key_confirmation.json` | every implementation that implements the one-scan bootstrap flow ([TRANSPORT.md §13.10](TRANSPORT.md#1310-the-one-scan-bootstrap-mailbox--a-capability-not-a-pairid)); **MUST be reported skipped, not silently omitted, otherwise** |
 | `one_scan_receipt.json` | the `.oneScanReceipt` leg, the lock-receipt and first-contact-wrapper canonical encoding — additive to `one_scan.json` | every implementation that implements the one-scan bootstrap flow; **MUST be reported skipped otherwise**, like `one_scan.json` |
 | `timestamps.json` | the one exact rule-7 timestamp receive grammar, accept and reject ([PROTOCOL.md §6.1](PROTOCOL.md#61-the-rules-exhaustively)) | every implementation |
-| `links.json` | `/i/` and `/connect*` shapes: scheme, host, path, fragment, caps | every implementation that carries links |
+| `links.json` | `/i/` and `/connect*` shapes: scheme, host, path, fragment (`p=` / `j=`), caps, the 1.5 KB connect-link bound, and the legs' signed PQ carriers | every implementation that carries links |
+| `pq_carrier.json` | the connect PQ carrier mailbox derivation and selection by hash ([TRANSPORT.md §13.12](TRANSPORT.md#1312-the-connect-pq-carrier-mailbox)) | every implementation that performs the connect handshake |
 | `relay_http.json` | paths, status codes, error codes, cursor semantics | every implementation that speaks Binding A |
 | `mailbox_address.json` | the active pair's long-term mailbox address ([TRANSPORT.md §13.11](TRANSPORT.md#1311-the-long-term-mailbox-address--derived-from-the-shared-secret-not-from-the-pairid)) from both sides, and the refusal of an all-zero secret, a low-order peer key and a malformed `pairId` | every implementation that speaks Binding A |
 

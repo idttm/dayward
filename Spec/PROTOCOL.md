@@ -412,23 +412,26 @@ Since Dayward 0.7 an identity holds two more private keys, and every secret and 
 
 * **The DID does not change.** It stays the Ed25519 `did:key` of §3.2: the DID is the name. The
   ML-DSA-65 public key is **advertised in a composite-signed handshake message** (`pq_signing_public_key`
-  in leg 2 `ConnectAccept` and leg 3 `ConnectAck`, §8.2, or the one-scan deposit and first-contact
-  messages), bound to the DID by the composite proof of possession (§8.3), and **pinned per pair**:
+  in the PQ carriers of connect legs 2 and 3, `ConnectAcceptCarrier`/`ConnectAckCarrier`, §8.10, or the
+  one-scan deposit and first-contact messages), bound to the DID by the composite signature, and
+  **pinned per pair**:
   every later signature from that DID is verified against the DID's Ed25519 key AND the pinned
   ML-DSA-65 key. A client stores the pinned key with the pair row; a different key on a later message
   is a different peer.
 * **The initiator's key is committed to before it is shown.** Leg 1 (`ConnectRequest`) and the
   one-scan QR carry only `initiator_pq_signing_key_commitment` = SHA-256 of the initiator's ML-DSA-65
-  public key (32 bytes). The key itself arrives later (leg 3, or the one-scan first-contact message)
+  public key (32 bytes). The key itself arrives later (the leg-3 carrier, or the one-scan first-contact message)
   and the receiver **MUST** refuse it unless its SHA-256 equals the commitment
   (`pq_signing_key_commitment_mismatch`). In the one-scan flow this gives the QR's out-of-band channel
   real post-quantum authentication of the shower; in the link flow it keeps leg 1 near 1 KB.
 * **The X-Wing key is used once per pairing**, never per message, and it is always the
-  **responder's** key that is encapsulated to. The responder advertises it (leg 2 `ConnectAccept.kem_public_key`,
-  or `OneScanDeposit.responder_kem_public_key`); the initiator encapsulates and returns the ciphertext
-  (leg 3 `ConnectAck.kem_ciphertext`, or `OneScanConfirm.kem_ciphertext`). **No full post-quantum key is
-  ever in the one-scan QR or the `/connect` link**; the QR grows over 0.6 by the 32-byte commitment
-  only (TRANSPORT.md §13.10).
+  **responder's** key that is encapsulated to. The responder advertises it (the leg-2 carrier's
+  `ConnectAcceptCarrier.kem_public_key`, or `OneScanDeposit.responder_kem_public_key`); the initiator
+  encapsulates and returns the ciphertext (the leg-3 carrier's `ConnectAckCarrier.kem_ciphertext`, or
+  `OneScanConfirm.kem_ciphertext`). **No full post-quantum key, ciphertext or composite signature is
+  ever in the one-scan QR or in any `/connect*` link**: the QR grows over 0.6 by the 32-byte commitment
+  only (TRANSPORT.md §13.10), and connect legs 2 and 3 name their carrier by a 16-byte capability and a
+  32-byte hash (§8.10), so every connect link stays under 1.5 KB.
 * A key of any other length is refused at decode (`invalid_pq_signing_key`, `invalid_kem_public_key`,
   `invalid_kem_ciphertext`, `invalid_pq_signing_key_commitment`).
 * **Randomness.** X-Wing encapsulation and ML-DSA-65 signing (hedged, FIPS 204 §3.4) draw fresh
@@ -531,12 +534,16 @@ Dayward's own construction. It is NOT the IETF `draft-ietf-jose-pq-composite-sig
 message representative, the domain label and the context differ, and a token from one does not verify
 under the other. The `DW-` prefix and `-v1` suffix say so in the header.
 
-**The one classical purpose.** Leg 1 of the three-leg connect (`ConnectRequest`, §8.2) is signed with
-plain RFC 8037 **`EdDSA`** (Ed25519 over the signing input, 64-byte signature) under its own header
-`{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}`. This keeps the `/connect` link near 1 KB; the
-request commits to the initiator's ML-DSA-65 key, which is composite-proven on leg 3. The cost is
-stated in [SECURITY.md §15.7](SECURITY.md). No purpose accepts the other algorithm: a composite
-signature under the leg-1 header, or an EdDSA signature under a composite header, is refused. There is
+**The classical purposes: the three connect LINKS.** The three link legs of the connect handshake
+(`ConnectRequest`, `ConnectAccept`, `ConnectAck`, §8.2) are signed with plain RFC 8037 **`EdDSA`**
+(Ed25519 over the signing input, 64-byte signature), each under its own `-v2` header (§5.2). This
+keeps every connect link under 1.5 KB. The post-quantum half of the handshake rides the two
+**PQ carriers** (§8.10), composite-signed and pinned to their links by SHA-256: the leg-2 carrier
+proves the responder's ML-DSA-65 key and carries its X-Wing key; the leg-3 carrier proves the
+initiator's ML-DSA-65 key (committed to on leg 1) and carries the X-Wing ciphertext. The cost is stated
+in [SECURITY.md §15.7](SECURITY.md#157-post-quantum-hybrid-wire-02). No purpose accepts the other
+algorithm: a composite signature under a link header, or an EdDSA signature under a composite header,
+is refused. There is
 no downgrade path. There is no JWK, no `kid`, no unprotected header, no JSON serialization, no
 critical-header extension.
 
@@ -572,7 +579,7 @@ signature = ML-DSA-65.Sign(mldsaKey, M') (3309 bytes) ‖ Ed25519.Sign(edKey, M'
   `"dayward-composite-v1"`** (the same domain label as in `M'`, FIPS 204 `ctx`). A verifier **MUST**
   pass it: an ML-DSA half made with an empty context does not verify.
 
-### 5.2 The five pinned purpose headers
+### 5.2 The seven pinned purpose headers
 
 Every signature in Dayward is made under exactly one **purpose**, and each purpose has a protected
 header that is a **hard-coded byte string, pinned forever**. These are literals, never the output of
@@ -583,8 +590,10 @@ a JSON encoder.
 | envelope | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-env+jws"}` | a `SealedEnvelope` (§7.5) |
 | mandate | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-mnd+jws"}` | a `Mandate` ([MESSAGES.md §12](MESSAGES.md#12-consent-and-delegation-l4--defined-not-deliverable)) |
 | connect request | `{"alg":"EdDSA","typ":"rdv-connect-req-v2+jws"}` (classical, see §5.1) | a `ConnectRequest` (§8.2) |
-| connect accept | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-acc+jws"}` | a `ConnectAccept` (§8.2) |
-| connect ack | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-ack+jws"}` | a `ConnectAck` (§8.2) |
+| connect accept | `{"alg":"EdDSA","typ":"rdv-connect-acc-v2+jws"}` (classical) | a `ConnectAccept` (§8.2) |
+| connect ack | `{"alg":"EdDSA","typ":"rdv-connect-ack-v2+jws"}` (classical) | a `ConnectAck` (§8.2) |
+| connect accept carrier | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-acc-pq+jws"}` | a `ConnectAcceptCarrier` (§8.10) |
+| connect ack carrier | `{"alg":"DW-MLDSA65-Ed25519-v1","typ":"rdv-connect-ack-pq+jws"}` | a `ConnectAckCarrier` (§8.10) |
 
 No spaces, no reordering, no extra members. `alg` precedes `typ`. A verifier **MUST** compare the
 decoded header to the expected purpose's bytes **for byte equality** — not by parsing the JSON and
@@ -1119,21 +1128,32 @@ are the only ways a pair comes into existence; there is no cold outreach and no 
  ─────────────                                    ─────────────
  mint session_id, pair identity
  leg 1: SignedConnectRequest ─────── human ──────►
+ (Ed25519; commits to A's ML-DSA pk)
  row: pending                                     verify PoP, session_id, freshness
                                                   human sees display_name, accepts
                                                   mint pair identity
-                                    ◄─── human ─── leg 2: SignedConnectAccept  (+ ML-DSA pk,
-                                                  X-Wing pk, X25519-keyed key_confirmation)
+                                    ◄── relay ──── POST accept carrier (composite-signed:
+                                                  B's ML-DSA pk, X-Wing pk) to its mailbox
+                                    ◄─── human ─── leg 2: SignedConnectAccept  (Ed25519;
+                                                  X25519-keyed key_confirmation,
+                                                  carrier capability + hash)
  verify PoP, session_id, freshness,
  request_hash, key_confirmation (rdv-kc-v1)
+ GET accept carrier, check hash, verify it
  encapsulate to B's X-Wing pk → PairSecret
+ POST ack carrier (composite-signed:  ── relay ──►
+ A's ML-DSA pk, X-Wing ct)
  row: pending → ACTIVE
  leg 3: SignedConnectAck ─────────── human ──────►
- (+ ML-DSA pk, X-Wing ct,                         check ML-DSA pk against leg-1 commitment,
-  PairSecret-keyed key_confirmation)              verify PoP, session_id, signer, accept_hash,
+ (Ed25519; PairSecret-keyed key_confirmation,     verify PoP, session_id, signer, accept_hash,
+  carrier capability + hash)                      GET ack carrier, check hash, check ML-DSA pk
+                                                  against leg-1 commitment, verify it,
                                                   decapsulate → PairSecret, key_confirmation
                                                   row: awaitingInitiatorAck → ACTIVE
 ```
+
+Each carrier is posted to the relay **before** the link that names it is shared, so the receiver of a
+link can always fetch its carrier (§8.10, [TRANSPORT.md §13.12](TRANSPORT.md#1312-the-connect-pq-carrier-mailbox)).
 
 After leg 2, A is active. After leg 3, B is active. **Neither side may send or accept any other
 Dayward message type on a pair until its own side is active.** In particular B **MUST** refuse all
@@ -1153,17 +1173,17 @@ leg 3.
 | `session_id` | string | non-empty after trimming (same 26-scalar set); no ASCII control character and no `Bidi_Control=Yes` scalar; ≤ 256 Unicode scalars |
 | `initiator_pq_signing_key_commitment` | `B64(32 bytes)` | SHA-256 of the initiator's ML-DSA-65 public key (§3.6); MUST be 32 bytes. Leg 1 carries no post-quantum key and is signed classically (EdDSA, §5.1) |
 
-**`ConnectAccept`** — signed under purpose **connect accept** (composite). The first five of the
+**`ConnectAccept`** — signed under purpose **connect accept** (classical EdDSA). The first five of the
 above (everything but the commitment), **plus**:
 
 | Key | Type | Validation |
 |---|---|---|
 | `request_hash` | string | exactly 64 characters, each `0-9` or lowercase `a-f` |
 | `key_confirmation` | `B64(32 bytes)` | MUST be exactly 32 bytes; X25519-keyed (rdv-kc-v1, §8.5) |
-| `pq_signing_public_key` | `B64(1952 bytes)` | the responder's ML-DSA-65 public key (§3.6); MUST be 1952 bytes; MUST be the key the composite signature verifies under |
-| `kem_public_key` | `B64(1216 bytes)` | the responder's X-Wing public key (§8.9); MUST be 1216 bytes |
+| `pq_carrier_capability` | `B64(16 bytes)` | fresh random per link; names the leg-2 carrier's relay mailbox (§8.10); MUST be 16 bytes (`invalid_pq_carrier_capability`) |
+| `pq_carrier_hash` | `B64(32 bytes)` | SHA-256 of the exact leg-2 carrier bytes (§8.10); MUST be 32 bytes (`invalid_pq_carrier_hash`) |
 
-**`ConnectAck`** — signed under purpose **connect ack**. A deliberately small, distinct shape — an
+**`ConnectAck`** — signed under purpose **connect ack** (classical EdDSA). A deliberately small, distinct shape — an
 ack conveys no new identity, so there is nothing in it for a role-confusion attack to reuse.
 
 | Key | Type | Validation |
@@ -1172,8 +1192,11 @@ ack conveys no new identity, so there is nothing in it for a role-confusion atta
 | `signing_did` | string | MUST decode as a `did:key`; A's own DID |
 | `accept_hash` | string | exactly 64 lowercase hex characters |
 | `key_confirmation` | `B64(32 bytes)` | MUST be exactly 32 bytes; PairSecret-keyed (dayward/kc/v2, §8.5) |
-| `pq_signing_public_key` | `B64(1952 bytes)` | the initiator's ML-DSA-65 public key; MUST be 1952 bytes; its SHA-256 MUST equal leg 1's `initiator_pq_signing_key_commitment`, checked BEFORE the composite signature (`pq_signing_key_commitment_mismatch`) |
-| `kem_ciphertext` | `B64(1120 bytes)` | the X-Wing ciphertext the initiator encapsulated to `ConnectAccept.kem_public_key` (§8.9); MUST be 1120 bytes |
+| `pq_carrier_capability` | `B64(16 bytes)` | fresh random per link; names the leg-3 carrier's relay mailbox (§8.10) |
+| `pq_carrier_hash` | `B64(32 bytes)` | SHA-256 of the exact leg-3 carrier bytes (§8.10) |
+
+The post-quantum keys, the X-Wing ciphertext and the composite signatures are not in these messages:
+they ride the carriers of §8.10.
 
 > **On every field in this specification validated as "non-empty after trimming whitespace"**
 > (`display_name`, `session_id` here; `title` in
@@ -1234,7 +1257,8 @@ ack conveys no new identity, so there is nothing in it for a role-confusion atta
 
 ### 8.3 Proof of possession, and its unavoidable decode-before-verify
 
-Each leg is wrapped: `{"jws": "<compact JWS>"}`. The signing key is the one the message *itself*
+Each leg is wrapped: `{"jws": "<compact JWS>"}` (on a connect link the compact JWS itself is the
+fragment, [TRANSPORT.md §14.2](TRANSPORT.md#142-common-shape)). The signing key is the one the message *itself*
 advertises, so verification is:
 
 1. **Check the protected header** equals the expected purpose's bytes (§5.3). No key, no signature,
@@ -1506,7 +1530,8 @@ Order matters for two reasons: cheap gates before expensive crypto, and — more
    relationship before this.**
 7. Create the responder pair identity; record the peer as `(signing_did, agreement_public_key)`;
    record `session_id`; state = **awaiting-initiator-ack**.
-8. Produce leg 2 (§8.5.3, produce row).
+8. Build the leg-2 carrier, **POST it to its mailbox**, then produce leg 2 (§8.5.3, produce row) and
+   only then share the link (§8.10.2).
 
 **Leg 2, received by A**
 
@@ -1519,8 +1544,13 @@ Order matters for two reasons: cheap gates before expensive crypto, and — more
    attacker-chosen input a cheaper check already rejects.
 9. **Verify `key_confirmation`** with the transcript built per §8.5.4. A missing stored hash or a
    missing stored peer key is a **mismatch, never a skip**.
-10. Only now: derive `pairId` (§4), install keys, transition pending → **active**.
-11. Produce leg 3.
+10. **Fetch and verify the leg-2 carrier** (§8.10.3): GET the mailbox named by
+    `pq_carrier_capability`, select the body whose SHA-256 is `pq_carrier_hash`, verify it against the
+    accept. Then encapsulate to its `kem_public_key` and derive the `PairSecret` (§8.9, connect
+    transcript).
+11. Build the leg-3 carrier and **POST it before anything irreversible** (§8.8), then derive `pairId`
+    (§4), install keys, transition pending → **active**.
+12. Produce leg 3.
 
 **Leg 3, received by B**
 
@@ -1530,9 +1560,12 @@ Order matters for two reasons: cheap gates before expensive crypto, and — more
    merely "some valid DID".
 7. Reject a self-ack.
 8. **Compare `accept_hash` against the stored value** — cheap gate before ECDH.
-9. **Verify `key_confirmation`** per §8.5.4. A `null` stored peer agreement key is a mismatch, never
-   a skip.
-10. Transition awaiting-initiator-ack → **active**.
+9. **Fetch and verify the leg-3 carrier** (§8.10.3), including its ML-DSA-65 key against leg 1's
+   `initiator_pq_signing_key_commitment`; decapsulate its `kem_ciphertext` and derive the `PairSecret`
+   (§8.9, connect transcript).
+10. **Verify `key_confirmation`** per §8.5.4 (PairSecret-keyed). A `null` stored peer agreement key
+    is a mismatch, never a skip.
+11. Transition awaiting-initiator-ack → **active**.
 
 > **Nothing may be written before the key-confirmation check passes.** Every gate above it is a pure
 > read. This is what makes a key-confirmation failure recoverable: the row stays in its prior state
@@ -1575,6 +1608,14 @@ time: the ack link is a static string a human forwards whenever. Combined with a
 never being swept, an ack minted months ago still flips a responder to active. Replay is nonetheless
 dead (the state-conditioned update, §8.6) and no third party can mint an ack.
 
+**Link expiry against carrier retention.** A leg-2 or leg-3 link is useless without its carrier, and
+the relay keeps a stored message for **30 days** (`MESSAGE_TTL_SECONDS`, TRANSPORT.md §13.12). Legs 1
+and 2 expire after 72 hours, well inside that window, so a leg-2 link that is still fresh always
+finds its carrier unless the relay lost it. Leg 3 has no timestamp, but its carrier is gone 30 days
+after it was posted: an ack link older than that fails as `carrier_missing`. That is the de facto
+upper bound on leg 3's delivery time — a side effect of retention, not a freshness check, and a
+client should say "ask for a new link" rather than "expired".
+
 > **Practical warning for implementers and for support:** a device clock more than 5 minutes off
 > makes every connect link report as *expired*, forever, no matter how many times it is re-minted.
 > Surface the two directions distinguishably in your diagnostics even if your UI collapses them.
@@ -1587,7 +1628,11 @@ Neither of these is a protocol defect you can fix by reading harder; a client ha
   active transition *before* building the ack link, and holds that link only in transient UI state,
   loses the ack if the human dismisses the screen: a second attempt reports "unknown session", the
   initiator is active and will happily send, and the responder is stuck awaiting-ack forever, refused
-  by its own directory. **Mint or persist the ack link before the irreversible transition.**
+  by its own directory. **Mint or persist the ack link before the irreversible transition** — and
+  post the ack carrier before it too, so the link is never shared without its carrier.
+* **A link whose carrier never reached the relay is dead on arrival.** The receiver reports
+  `carrier_missing`. A sender whose POST failed MUST NOT share the link; it retries the POST with the
+  same bytes (the relay deduplicates by `messageId` = the carrier hash, so the retry is idempotent).
 * **Leaving the active state is a local act.** A pair that nobody removes keeps rendering as active
   and stays selectable as a send target. **Implement local removal.** The peer can be told with an
   optional `unpair_notice` ([MESSAGES.md §9.7](MESSAGES.md#97-unpairnotice--the-pair-lifecycle-body));
@@ -1612,6 +1657,10 @@ transcript  = LP32([ UTF8("dayward/pair-secret-transcript/v2"),
                      UTF8(initiatorDID), initiatorAgreementKey, initiatorMLDSAKey, commitment,
                      UTF8(responderDID), responderAgreementKey, responderMLDSAKey,
                      responderKEMPublicKey, ct ])
+connect     = LP32([ UTF8("dayward/pair-secret-transcript/connect/v2"),
+                     … the same nine fields after the label …,
+                     acceptCarrierCapability, acceptCarrierHash,
+                     ackCarrierCapability, ackCarrierHash ])          — three-leg connect only
 PairSecret  = HKDF-SHA256( IKM  = Z ‖ ss,
                            salt = UTF8("dayward-v2"),
                            info = LP32([ UTF8("dayward/pair-secret/v2"), UTF8(pairId), SHA256(transcript) ]),
@@ -1620,7 +1669,7 @@ PairSecret  = HKDF-SHA256( IKM  = Z ‖ ss,
 
 | Flow | Advertises the X-Wing key (responder) | Encapsulates, sends `ct` (initiator) | Decapsulates (responder) |
 |---|---|---|---|
-| three-leg connect (§8.2) | B, in leg 2 `ConnectAccept.kem_public_key` | A, in leg 3 `ConnectAck.kem_ciphertext` | B, on leg 3 |
+| three-leg connect (§8.2) | B, in the leg-2 carrier `ConnectAcceptCarrier.kem_public_key` | A, in the leg-3 carrier `ConnectAckCarrier.kem_ciphertext` | B, on leg 3 |
 | one-scan (TRANSPORT.md §13.10) | scanner, in `OneScanDeposit.responder_kem_public_key` | shower, in `OneScanConfirm.kem_ciphertext` | scanner, on the confirm |
 
 * `Z` is the static-static X25519 secret (§7.2): it is all-zero-checked exactly as §8.5.2 says.
@@ -1630,6 +1679,10 @@ PairSecret  = HKDF-SHA256( IKM  = Z ‖ ss,
   commitment, the KEM public key and the ciphertext, so a substituted key or ciphertext yields a different `PairSecret` — and therefore a
   `key_confirmation` tag (§8.5.2) the other side refuses. ML-KEM decapsulation never fails outright
   for a well-formed but wrong ciphertext (implicit rejection); the tag is what catches it.
+* **The three-leg connect uses the `connect` transcript**: its own label and four more fields, the
+  `pq_carrier_capability` and `pq_carrier_hash` of legs 2 and 3 (§8.10). A connect transcript can
+  never equal a one-scan one, and the `PairSecret` — and with it the leg-3 `key_confirmation` — exists
+  only for the exact carriers both sides used. The one-scan flow keeps the ten-field transcript.
 * A `ct` or key of the wrong length is refused before any KEM work.
 * The `PairSecret` is never on the wire and has no JSON form. `pair_secret.json` publishes `Z`, `ss`,
   every transcript field, the transcript, its SHA-256 and the `PairSecret` in hex.
@@ -1638,6 +1691,78 @@ Known answers (computed independently, pinned in `PostQuantumTests`): with `Z` =
 shared secret, `ss` = bytes `0x20…0x3f`, `pairId` = `"0123456789abcdef"`×4 and
 `transcript` = `UTF8("dayward-test-transcript")`, `PairSecret` =
 `fd86a87dfdd41ea56e23380d9d6e65520a9902b77e38cb51a49067cb0864cfee`.
+
+### 8.10 The PQ carriers (connect legs 2 and 3, wire 0.2)
+
+A connect link is pasted into a chat or shown as a QR, so it must stay small (≤ 1.5 KB; everyday
+names ≤ 1 KB). A 1952-byte ML-DSA-65 key, a 1216-byte X-Wing key or a 1120-byte ciphertext, plus a
+3373-byte composite signature, do not fit. Legs 2 and 3 therefore each come with a **PQ carrier**: a
+composite-signed message posted to the relay before the link is shared, and named and pinned by the
+link.
+
+#### 8.10.1 The two carrier messages
+
+**`ConnectAcceptCarrier`** — signed by the responder under purpose **connect accept carrier**
+(composite, §5.2).
+
+| Key | Type | Validation |
+|---|---|---|
+| `session_id` | string | as §8.2; MUST equal the accept link's |
+| `signing_did` | string | the responder's DID; MUST equal the accept link's (`carrier_signer_mismatch`) |
+| `request_hash` | string | 64 lowercase hex; MUST equal the accept link's |
+| `pq_carrier_capability` | `B64(16 bytes)` | MUST equal the accept link's |
+| `pq_signing_public_key` | `B64(1952 bytes)` | the responder's ML-DSA-65 key; the composite signature verifies under it and the DID's Ed25519 key |
+| `kem_public_key` | `B64(1216 bytes)` | the responder's X-Wing key; the initiator encapsulates to it |
+
+**`ConnectAckCarrier`** — signed by the initiator under purpose **connect ack carrier** (composite).
+
+| Key | Type | Validation |
+|---|---|---|
+| `session_id` | string | MUST equal the ack link's |
+| `signing_did` | string | the initiator's DID; MUST equal the ack link's |
+| `accept_hash` | string | 64 lowercase hex; MUST equal the ack link's |
+| `pq_carrier_capability` | `B64(16 bytes)` | MUST equal the ack link's |
+| `pq_signing_public_key` | `B64(1952 bytes)` | the initiator's ML-DSA-65 key; its SHA-256 MUST equal leg 1's `initiator_pq_signing_key_commitment`, checked BEFORE the signature (`pq_signing_key_commitment_mismatch`) |
+| `kem_ciphertext` | `B64(1120 bytes)` | the X-Wing ciphertext to the leg-2 carrier's `kem_public_key` |
+
+The carrier's bytes are the **UTF-8 bytes of its compact JWS**. `pq_carrier_hash` in the link is
+`SHA256(carrier bytes)`.
+
+**Why the carrier does not sign its link's hash.** The link carries the carrier's hash, so the carrier
+cannot also carry the link's hash — that is a cycle. The two are bound the other way round: the link
+pins the carrier by SHA-256 (any change to the carrier is a different hash), the carrier signs the
+link's fresh `pq_carrier_capability`, `session_id`, signer DID and the previous leg's hash, and the
+connect transcript (§8.9) binds both capabilities and both hashes into the `PairSecret`. A carrier
+cannot be moved to another link (different capability), another session, or another signer.
+
+#### 8.10.2 Sending
+
+1. Draw a fresh 16-byte `pq_carrier_capability` from a CSPRNG.
+2. Build and composite-sign the carrier; compute `pq_carrier_hash`.
+3. Build and Ed25519-sign the link leg carrying both values.
+4. **POST the carrier** to the mailbox `lowercase-hex(SHA-256("rdv-pq-carrier-v1" ‖ capability))`
+   with `messageId` = `lowercase-hex(pq_carrier_hash)` and `body` = the compact JWS string
+   ([TRANSPORT.md §13.12](TRANSPORT.md#1312-the-connect-pq-carrier-mailbox)).
+5. Only after the POST succeeded, share the link.
+
+#### 8.10.3 Receiving — the order of checks
+
+1. GET the mailbox named by the link's `pq_carrier_capability`. An empty mailbox is
+   **`carrier_missing`** (never posted, or older than the relay's 30-day retention).
+2. Anyone holding the link can append to that mailbox, so **select** the body whose SHA-256 equals
+   `pq_carrier_hash`; skip, unhashed, every body over **16384 bytes**. None hashed:
+   **`carrier_too_large`**; none matches: **`carrier_hash_mismatch`**. Nothing in a body is decoded
+   before its hash matches.
+3. Check the compact-JWS shape and the pinned carrier header (§5.3); decode the payload.
+4. `signing_did` MUST equal the link's: **`carrier_signer_mismatch`**.
+5. `session_id`, `pq_carrier_capability` and `request_hash`/`accept_hash` MUST equal the link's:
+   **`carrier_binding_mismatch`**.
+6. Leg 3 only: SHA-256 of `pq_signing_public_key` MUST equal leg 1's commitment:
+   **`pq_signing_key_commitment_mismatch`**.
+7. Verify the composite signature under the DID's Ed25519 key and the carrier's ML-DSA-65 key.
+
+The hash check runs first because it is the one that cannot be fooled; the binding checks run before
+the expensive signature so a misrouted carrier reports as what it is.
 
 ---
 
