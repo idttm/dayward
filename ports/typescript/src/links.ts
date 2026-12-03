@@ -222,8 +222,8 @@ const PURPOSES = {
  * A parser MUST be told which leg it expects and reject a different prefix outright — three
  * prefixes rather than one disambiguated by content is deliberate. But note carefully what
  * `reject_connect_accept_on_connect_path` proves: **the path prefix is NOT a security
- * boundary.** `SignedConnectRequest` and `SignedConnectAccept` are the identical JSON shape
- * `{"jws":"…"}`, so a leg-2 payload delivered under the leg-1 path DECODES CLEANLY. Only the
+ * boundary.** Every leg's fragment is the same shape, `j=<compact JWS>`, so a leg-2 payload
+ * delivered under the leg-1 path DECODES CLEANLY. Only the
  * pinned JWS purpose header catches it, one layer later. Nothing may be trusted until that
  * header has been compared.
  */

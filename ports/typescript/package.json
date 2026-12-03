@@ -1,8 +1,8 @@
 {
   "name": "@dayward/kit",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
-  "description": "Dayward protocol v0.1 — did:key identity, pairId, compact JWS, canonical wire encoding, sealed envelope, rdv-kc-v1 key confirmation, link carriage and the HTTPS mailbox relay client.",
+  "description": "Dayward protocol wire 0.2 (Dayward 0.7) — hybrid post-quantum pair identities (Ed25519 + ML-DSA-65, X25519 + X-Wing), composite JWS, PairSecret, the connect flow with PQ carriers, one-scan, sealed envelopes, link carriage and the HTTPS mailbox relay client.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
