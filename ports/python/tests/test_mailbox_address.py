@@ -1,102 +1,74 @@
-"""The secret long-term mailbox address (TRANSPORT.md §13.11), beyond the vectors.
+"""The secret long-term mailbox address (TRANSPORT.md §13.11, wire 0.2), beyond the vectors.
 
-The RFC 7748 known answer is pinned here independently of
-``Spec/vectors/mailbox_address.json``.
+Since wire 0.2 the address is keyed from the pair's hybrid ``PairSecret``:
+``HEX(HKDF-SHA256(PairSecret, salt "dayward-v2", info "dayward/mailbox-address/v2|" ‖ pair_id))``.
+The known answer is recomputed here with ``cryptography``'s HKDF directly, independently
+of the library's own derivation.
 """
 
 from __future__ import annotations
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from dayward import (
-    Identity,
     MailboxAddressError,
     MailboxAddressReason,
+    PairSecretError,
+    PairSecretReason,
     RelayPreflight,
     derive_envelope_key,
     derive_mailbox_address,
-    derive_pair_id,
-    mailbox_address_from_shared_secret,
 )
 
-RFC_ALICE = bytes.fromhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
-RFC_BOB = bytes.fromhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
-RFC_SHARED = bytes.fromhex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+SECRET = bytes(range(32))
 PAIR_ID = "0123456789abcdef" * 4
-EXPECTED = "f9210a2fb18315868350c6f8ee555e30e8253908b368ed472b36a12a49dda7f7"
+# Spec/vectors/mailbox_address.json, accept_counting_pair_secret.
+EXPECTED = "b6f966c210c6fbce1e8694b6828efea7bc19ad3ca9a0129f3c2f07050c7a0cfd"
 
 
-def _identity(agreement: bytes) -> Identity:
-    return Identity.from_private_bytes(signing=bytes([7]) * 32, agreement=agreement)
+def test_known_answer_matches_an_independent_hkdf() -> None:
+    independent = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=b"dayward-v2",
+        info=b"dayward/mailbox-address/v2|" + PAIR_ID.encode(),
+    ).derive(SECRET)
+    assert independent.hex() == EXPECTED
+    assert derive_mailbox_address(pair_secret=SECRET, pair_id=PAIR_ID) == EXPECTED
+    RelayPreflight.check_pair_id(EXPECTED)
 
 
-def test_rfc7748_known_answer_from_both_sides() -> None:
-    alice, bob = _identity(RFC_ALICE), _identity(RFC_BOB)
-    from_alice = derive_mailbox_address(
-        private_key=RFC_ALICE, peer_public_key=bob.agreement_public_key, pair_id=PAIR_ID
-    )
-    from_bob = derive_mailbox_address(
-        private_key=RFC_BOB, peer_public_key=alice.agreement_public_key, pair_id=PAIR_ID
-    )
-    assert from_alice == from_bob == EXPECTED
-    assert mailbox_address_from_shared_secret(RFC_SHARED, PAIR_ID) == EXPECTED
-
-
-def test_symmetric_and_preflight_shaped_for_fresh_keys() -> None:
-    for _ in range(16):
-        a, b = Identity.generate(), Identity.generate()
-        pair_id = derive_pair_id(a.did, b.did)
-        x = derive_mailbox_address(
-            private_key=a.agreement_private_bytes, peer_public_key=b.agreement_public_key, pair_id=pair_id
-        )
-        y = derive_mailbox_address(
-            private_key=b.agreement_private_bytes, peer_public_key=a.agreement_public_key, pair_id=pair_id
-        )
-        assert x == y != pair_id
-        RelayPreflight.check_pair_id(x)
-
-
-def test_key_and_pair_id_sensitivity_and_separation_from_the_envelope_key() -> None:
-    other = Identity.generate()
-    bob = _identity(RFC_BOB)
-    base = derive_mailbox_address(private_key=RFC_ALICE, peer_public_key=bob.agreement_public_key, pair_id=PAIR_ID)
-    assert base != derive_mailbox_address(
-        private_key=RFC_ALICE, peer_public_key=other.agreement_public_key, pair_id=PAIR_ID
-    )
-    assert base != derive_mailbox_address(
-        private_key=other.agreement_private_bytes, peer_public_key=bob.agreement_public_key, pair_id=PAIR_ID
-    )
-    assert base != mailbox_address_from_shared_secret(RFC_SHARED, "fedcba9876543210" * 4)
-    envelope_key = derive_envelope_key(
-        private_key=RFC_ALICE, peer_public_key=bob.agreement_public_key, pair_id=PAIR_ID
-    )
-    assert envelope_key.hex() != base
+def test_secret_and_pair_id_sensitivity_and_separation_from_the_envelope_key() -> None:
+    base = derive_mailbox_address(pair_secret=SECRET, pair_id=PAIR_ID)
+    assert base != derive_mailbox_address(pair_secret=bytes(range(1, 33)), pair_id=PAIR_ID)
+    assert base != derive_mailbox_address(pair_secret=SECRET, pair_id="fedcba9876543210" * 4)
+    assert derive_envelope_key(pair_secret=SECRET, pair_id=PAIR_ID).hex() != base
 
 
 @pytest.mark.parametrize(
     "pair_id",
     ["", PAIR_ID.upper(), PAIR_ID[:-1], PAIR_ID + "0", PAIR_ID + "\n", PAIR_ID[:-1] + "g",
-     PAIR_ID[:-1] + "١", "dayward/mailbox-address/v1|" + PAIR_ID],
+     PAIR_ID[:-1] + "١", "dayward/mailbox-address/v2|" + PAIR_ID],
 )
-def test_malformed_pair_id_is_refused_before_key_agreement(pair_id: str) -> None:
+def test_malformed_pair_id_is_refused_before_the_secret_is_looked_at(pair_id: str) -> None:
     with pytest.raises(MailboxAddressError) as raised:
-        # A degenerate key too: the pairId check must come first.
-        derive_mailbox_address(private_key=RFC_ALICE, peer_public_key=bytes(32), pair_id=pair_id)
-    assert raised.value.reason is MailboxAddressReason.INVALID_PAIR_ID
-    with pytest.raises(MailboxAddressError) as raised:
-        mailbox_address_from_shared_secret(bytes(32), pair_id)
+        # A degenerate secret too: the pairId check must come first.
+        derive_mailbox_address(pair_secret=bytes(32), pair_id=pair_id)
     assert raised.value.reason is MailboxAddressReason.INVALID_PAIR_ID
 
 
-@pytest.mark.parametrize("secret", [bytes(32), b""])
-def test_zero_or_empty_secret_is_refused(secret: bytes) -> None:
-    with pytest.raises(MailboxAddressError) as raised:
-        mailbox_address_from_shared_secret(secret, PAIR_ID)
-    assert raised.value.reason is MailboxAddressReason.DEGENERATE_AGREEMENT_KEY
-
-
-@pytest.mark.parametrize("point", [bytes(32), bytes([1]) + bytes(31)])
-def test_low_order_peer_key_is_refused(point: bytes) -> None:
-    with pytest.raises(MailboxAddressError) as raised:
-        derive_mailbox_address(private_key=RFC_ALICE, peer_public_key=point, pair_id=PAIR_ID)
-    assert raised.value.reason is MailboxAddressReason.DEGENERATE_AGREEMENT_KEY
+@pytest.mark.parametrize(
+    ("secret", "reason"),
+    [
+        (b"", PairSecretReason.INVALID_PAIR_SECRET_LENGTH),
+        (bytes(31), PairSecretReason.INVALID_PAIR_SECRET_LENGTH),
+        (bytes(33), PairSecretReason.INVALID_PAIR_SECRET_LENGTH),
+        (bytes(32), PairSecretReason.DEGENERATE_PAIR_SECRET),
+    ],
+)
+def test_bad_pair_secret_is_refused(secret: bytes, reason: PairSecretReason) -> None:
+    with pytest.raises(PairSecretError) as raised:
+        derive_mailbox_address(pair_secret=secret, pair_id=PAIR_ID)
+    assert raised.value.reason is reason

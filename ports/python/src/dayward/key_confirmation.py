@@ -1,4 +1,16 @@
-"""``rdv-kc-v1`` key confirmation (PROTOCOL.md §8.5) — the role-slot construction.
+"""Key confirmation (PROTOCOL.md §8.5) — the role-slot construction.
+
+Wire 0.2 has two key sources, and every leg uses exactly one:
+
+* ``.ack`` (connect leg 3) and ``.one_scan_claim`` are keyed from the pair's
+  ``PairSecret`` (``dayward/kc/v2``), so a valid tag also proves the sender
+  derived the same hybrid KEM secret::
+
+    K_conf = HKDF-SHA256(IKM = PairSecret, salt = UTF8("dayward-v2"),
+                         info = LP32(["dayward/kc/v2", session_id]), L = 32)
+
+* every other leg (``.accept``, the one-scan deposit, check code, decline and
+  lock receipt) runs before a PairSecret exists and stays ``rdv-kc-v1``::
 
     K_conf = HKDF-SHA256(IKM  = X25519(mine, peer-advertised),
                          salt = UTF8("rendezvous-connect-confirm-v1"),
@@ -49,11 +61,13 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .did_key import is_canonical_x25519_public_key
 from .errors import KeyConfirmationError, KeyConfirmationReason
+from .pair_secret import PairSecret, derive_v2_key
 from .wire import RDV_TRIM_CHARS, _has_disallowed_control
 
 __all__ = [
     "HKDF_SALT",
     "HKDF_INFO_LABEL",
+    "PAIR_SECRET_INFO_LABEL",
     "MAX_SESSION_ID_SCALARS",
     "ConfirmationLeg",
     "RoleSlots",
@@ -62,11 +76,15 @@ __all__ = [
     "confirmation_key",
     "confirmation_tag",
     "verify_confirmation_tag",
+    "pair_secret_confirmation_key",
+    "pair_secret_confirmation_info",
 ]
 
 #: Pinned forever (§8.5.2).  Deliberately different from the envelope's salt.
 HKDF_SALT = b"rendezvous-connect-confirm-v1"
 HKDF_INFO_LABEL = b"rdv-kc-v1"
+#: The PairSecret-keyed legs' info label (salt ``dayward-v2``).
+PAIR_SECRET_INFO_LABEL = b"dayward/kc/v2"
 MAX_SESSION_ID_SCALARS = 256
 
 _LOWERCASE_HEX_64 = re.compile(r"[0-9a-f]{64}")
@@ -107,6 +125,11 @@ class ConfirmationLeg(Enum):
             ConfirmationLeg.ONE_SCAN_DECLINE: "rdv-kc-osdecline-v1",
             ConfirmationLeg.ONE_SCAN_RECEIPT: "rdv-kc-oslockreceipt-v1",
         }[self]
+
+    @property
+    def uses_pair_secret(self) -> bool:
+        """``True`` for ``.ack`` and ``.one_scan_claim``; ``False`` for every other leg."""
+        return self in (ConfirmationLeg.ACK, ConfirmationLeg.ONE_SCAN_CLAIM)
 
     @property
     def binding_hash_reason(self) -> KeyConfirmationReason:
@@ -223,24 +246,60 @@ def confirmation_key(
     ).derive(shared)
 
 
+def pair_secret_confirmation_key(*, pair_secret: PairSecret | bytes, session_id: str) -> bytes:
+    """``K_conf`` of a PairSecret-keyed leg (``dayward/kc/v2``)."""
+    _validate_session_id(session_id)
+    return derive_v2_key(
+        pair_secret, length_prefixed(PAIR_SECRET_INFO_LABEL, session_id.encode("utf-8"))
+    )
+
+
+def pair_secret_confirmation_info(session_id: str) -> bytes:
+    """The HKDF ``info`` of :func:`pair_secret_confirmation_key` (pinned by the vectors)."""
+    return length_prefixed(PAIR_SECRET_INFO_LABEL, session_id.encode("utf-8"))
+
+
+def _leg_key(
+    leg: ConfirmationLeg,
+    session_id: str,
+    my_agreement_private_key: bytes | None,
+    peer_agreement_public_key: bytes | None,
+    pair_secret: PairSecret | bytes | None,
+) -> bytes:
+    if leg.uses_pair_secret:
+        if pair_secret is None or my_agreement_private_key is not None:
+            raise KeyConfirmationError(KeyConfirmationReason.LEG_REQUIRES_PAIR_SECRET)
+        return pair_secret_confirmation_key(pair_secret=pair_secret, session_id=session_id)
+    if pair_secret is not None or my_agreement_private_key is None or peer_agreement_public_key is None:
+        raise KeyConfirmationError(KeyConfirmationReason.LEG_REQUIRES_AGREEMENT_KEYS)
+    return confirmation_key(
+        my_agreement_private_key=my_agreement_private_key,
+        peer_agreement_public_key=peer_agreement_public_key,
+        session_id=session_id,
+    )
+
+
 def confirmation_tag(
     *,
     leg: ConfirmationLeg,
     session_id: str,
     binding_hash: str,
     slots: RoleSlots,
-    my_agreement_private_key: bytes,
-    peer_agreement_public_key: bytes,
+    my_agreement_private_key: bytes | None = None,
+    peer_agreement_public_key: bytes | None = None,
+    pair_secret: PairSecret | bytes | None = None,
 ) -> bytes:
-    """The 32-byte tag carried in ``key_confirmation``."""
+    """The 32-byte tag carried in ``key_confirmation``.
+
+    Pass ``pair_secret`` for ``.ack`` / ``.one_scan_claim`` and the two agreement
+    keys for every other leg; the wrong key source is refused
+    (``leg_requires_pair_secret`` / ``leg_requires_agreement_keys``), never
+    silently tolerated.
+    """
     transcript = confirmation_transcript(
         leg=leg, session_id=session_id, binding_hash=binding_hash, slots=slots
     )
-    key = confirmation_key(
-        my_agreement_private_key=my_agreement_private_key,
-        peer_agreement_public_key=peer_agreement_public_key,
-        session_id=session_id,
-    )
+    key = _leg_key(leg, session_id, my_agreement_private_key, peer_agreement_public_key, pair_secret)
     return hmac.new(key, transcript, sha256).digest()
 
 
@@ -251,8 +310,9 @@ def verify_confirmation_tag(
     session_id: str,
     binding_hash: str,
     slots: RoleSlots,
-    my_agreement_private_key: bytes,
-    peer_agreement_public_key: bytes,
+    my_agreement_private_key: bytes | None = None,
+    peer_agreement_public_key: bytes | None = None,
+    pair_secret: PairSecret | bytes | None = None,
 ) -> None:
     """Recompute and compare in constant time.  Raises on any mismatch."""
     expected = confirmation_tag(
@@ -262,6 +322,7 @@ def verify_confirmation_tag(
         slots=slots,
         my_agreement_private_key=my_agreement_private_key,
         peer_agreement_public_key=peer_agreement_public_key,
+        pair_secret=pair_secret,
     )
     if not hmac.compare_digest(expected, bytes(tag)):
         raise KeyConfirmationError(KeyConfirmationReason.TAG_MISMATCH)

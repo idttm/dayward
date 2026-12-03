@@ -56,6 +56,9 @@ def pair() -> tuple[Identity, Identity, str]:
     return alice, bob, derive_pair_id(alice.did, bob.did)
 
 
+SECRET = bytes(range(1, 33))
+
+
 # --------------------------------------------------------------------------- envelope
 
 
@@ -63,18 +66,16 @@ def test_seal_open_round_trip(pair: tuple[Identity, Identity, str]) -> None:
     alice, bob, pair_id = pair
     signed = seal_signed_envelope(
         b"hello",
-        signing_private_key=alice.signing_key,
-        sender_agreement_private_key=alice.agreement_private_bytes,
-        recipient_agreement_public_key=bob.agreement_public_key,
+        signing_key=alice.composite_signing_key,
+        pair_secret=SECRET,
         sender_did=alice.did,
         recipient_did=bob.did,
         pair_id=pair_id,
     )
     envelope, plaintext = open_signed_envelope(
         SignedEnvelope.from_canonical_bytes(signed.to_canonical_bytes()),
-        peer_signing_public_key=alice.signing_public_key,
-        recipient_agreement_private_key=bob.agreement_private_bytes,
-        sender_agreement_public_key=alice.agreement_public_key,
+        peer_verifying_key=alice.composite_verifying_key,
+        pair_secret=SECRET,
         pair_id=pair_id,
         expected_recipient_did=bob.did,
     )
@@ -86,16 +87,15 @@ def test_strip_and_re_sign_is_rejected(pair: tuple[Identity, Identity, str]) -> 
     """§7.5 step 2: a valid signature by the wrong party must not open.
 
     Mallory intercepts, strips the signature, re-signs the identical SealedEnvelope
-    bytes with her own key, and passes it on.  Without the sender-binding check the
-    envelope opens and is attributed to Alice.
+    bytes with her own composite key, and passes it on.  Without the
+    sender-binding check the envelope opens and is attributed to Alice.
     """
     alice, bob, pair_id = pair
     mallory = Identity.generate()
     signed = seal_signed_envelope(
         b"hello",
-        signing_private_key=alice.signing_key,
-        sender_agreement_private_key=alice.agreement_private_bytes,
-        recipient_agreement_public_key=bob.agreement_public_key,
+        signing_key=alice.composite_signing_key,
+        pair_secret=SECRET,
         sender_did=alice.did,
         recipient_did=bob.did,
         pair_id=pair_id,
@@ -104,33 +104,40 @@ def test_strip_and_re_sign_is_rejected(pair: tuple[Identity, Identity, str]) -> 
 
     sealed_bytes = peek_payload(signed.jws, JWSPurpose.ENVELOPE)
     forged = SignedEnvelope(
-        jws=sign_compact(sealed_bytes, JWSPurpose.ENVELOPE, mallory.signing_key)
+        jws=sign_compact(sealed_bytes, JWSPurpose.ENVELOPE, mallory.composite_signing_key)
     )
     with pytest.raises(EnvelopeError) as caught:
         open_signed_envelope(
             forged,
-            peer_signing_public_key=mallory.signing_public_key,
-            recipient_agreement_private_key=bob.agreement_private_bytes,
-            sender_agreement_public_key=alice.agreement_public_key,
+            peer_verifying_key=mallory.composite_verifying_key,
+            pair_secret=SECRET,
             pair_id=pair_id,
         )
     assert caught.value.reason is EnvelopeReason.SENDER_BINDING_MISMATCH
 
 
 def test_envelope_key_and_confirmation_key_differ(pair: tuple[Identity, Identity, str]) -> None:
-    """§8.5.2: the two salts must give two independent keys from the same Z."""
+    """Independent keys: the PairSecret envelope key, the PairSecret ack key, the
+    bootstrap (X25519) envelope key and the X25519 confirmation key."""
+    from dayward import derive_bootstrap_envelope_key
+    from dayward.key_confirmation import pair_secret_confirmation_key
+
     alice, bob, pair_id = pair
-    message_key = derive_envelope_key(
-        private_key=alice.agreement_private_bytes,
-        peer_public_key=bob.agreement_public_key,
-        pair_id=pair_id,
-    )
-    conf_key = confirmation_key(
-        my_agreement_private_key=alice.agreement_private_bytes,
-        peer_agreement_public_key=bob.agreement_public_key,
-        session_id=pair_id,
-    )
-    assert message_key != conf_key
+    keys = {
+        derive_envelope_key(pair_secret=SECRET, pair_id=pair_id),
+        pair_secret_confirmation_key(pair_secret=SECRET, session_id=pair_id),
+        derive_bootstrap_envelope_key(
+            private_key=alice.agreement_private_bytes,
+            peer_public_key=bob.agreement_public_key,
+            pair_id=pair_id,
+        ),
+        confirmation_key(
+            my_agreement_private_key=alice.agreement_private_bytes,
+            peer_agreement_public_key=bob.agreement_public_key,
+            session_id=pair_id,
+        ),
+    }
+    assert len(keys) == 4
 
 
 # --------------------------------------------------------------------------- the two traps
@@ -313,11 +320,14 @@ def test_duplicate_json_members_are_rejected_at_every_wire_boundary() -> None:
         with pytest.raises(LinkError):
             parse_link(invite).decode_payload()
 
-        wrapper = b'{"jws":"x","extra":' + payload + b'}'
+        from dayward.jws import sign_compact
+
         connect = build_connect_link(
             kind=LinkKind.CONNECT_REQUEST,
             session_id="123e4567-e89b-12d3-a456-426614174000",
-            payload=wrapper,
+            compact_jws=sign_compact(
+                payload, JWSPurpose.CONNECT_REQUEST, Identity.generate().signing_key
+            ),
         )
         with pytest.raises(LinkError):
             parse_link(connect).decode_payload()

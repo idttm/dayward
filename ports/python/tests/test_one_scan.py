@@ -39,6 +39,7 @@ def invite(a):
         initiator_agreement_public_key=a.agreement_public_key,
         session_id="session",
         expires_at=datetime(2026, 12, 1, tzinfo=UTC),
+        initiator_pq_signing_key_commitment=a.pq_signing_key_commitment,
     )
 
 
@@ -103,11 +104,10 @@ def test_first_contact_is_authenticated_and_binds_signed_bytes_only():
     a, b = identities()
     message = OneScanFirstContactMessage.seal(
         b"hello",
-        signing_private_key=b.signing_key,
-        sender_agreement_private_key=b.agreement_private_bytes,
+        sender=b,
         recipient_agreement_public_key=a.agreement_public_key,
         recipient_did=a.did,
-        pair_id=invite(a).mailbox_id,
+        mid=invite(a).mailbox_id,
     )
     raw = message.to_canonical_bytes()
     rewritten = json.dumps(decode_json(raw), indent=2).encode()
@@ -115,11 +115,18 @@ def test_first_contact_is_authenticated_and_binds_signed_bytes_only():
     assert decoded.deposit_binding_hash() == message.deposit_binding_hash()
     args = {
         "recipient_agreement_private_key": a.agreement_private_bytes,
-        "pair_id": invite(a).mailbox_id,
+        "mid": invite(a).mailbox_id,
         "expected_recipient_did": a.did,
     }
-    assert decoded.open(**args) == (b"hello", b.did)
+    assert decoded.open_first_contact(**args) == (b"hello", b.did)
     with pytest.raises(DaywardError):
-        decoded.open(**dict(args, expected_recipient_did=b.did))
+        decoded.open_first_contact(**dict(args, expected_recipient_did=b.did))
     with pytest.raises(DaywardError):
-        replace(decoded, sender_agreement_public_key=a.agreement_public_key).open(**args)
+        replace(decoded, sender_agreement_public_key=a.agreement_public_key).open_first_contact(
+            **args
+        )
+    # The composite signature verifies only under the sender's own ML-DSA-65 key.
+    with pytest.raises(DaywardError):
+        replace(decoded, sender_pq_signing_public_key=a.pq_signing_public_key).open_first_contact(
+            **args
+        )
