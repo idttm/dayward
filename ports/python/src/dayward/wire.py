@@ -57,12 +57,17 @@ __all__ = [
     "ConnectRequest",
     "ConnectAccept",
     "ConnectAck",
+    "ConnectAcceptCarrier",
+    "ConnectAckCarrier",
+    "PQ_CARRIER_CAPABILITY_LENGTH",
     "RDV_TRIM_CHARS",
     "validate_text",
     "validate_lowercase_hex",
 ]
 
-PROTOCOL_VERSION = "0.1"
+#: Wire 0.2 (Dayward 0.7).  ``"0.1"`` was Dayward 0.6 and is refused as
+#: ``unsupported_protocol_version`` (MESSAGES.md §9.6).
+PROTOCOL_VERSION = "0.2"
 
 # Always used with ``fullmatch``: ``$`` also matches before a trailing newline.
 _LOWERCASE_HEX = re.compile(r"[0-9a-f]+")
@@ -1160,32 +1165,64 @@ class SignedEnvelope:
 
 # --------------------------------------------------------------------------- connect legs
 
+PQ_CARRIER_CAPABILITY_LENGTH = 16
+_MLDSA65_PUBLIC_KEY_LENGTH = 1952
+_XWING_PUBLIC_KEY_LENGTH = 1216
+_XWING_CIPHERTEXT_LENGTH = 1120
+
+
+def _check_length(value: bytes, length: int, reason: WireReason) -> bytes:
+    if not isinstance(value, (bytes, bytearray, memoryview)) or len(value) != length:
+        raise WireFormatError(reason, f"expected {length} bytes")
+    return bytes(value)
+
+
+def _validate_display_name(value: str) -> None:
+    validate_text(value, reason=WireReason.INVALID_DISPLAY_NAME, max_scalars=MAX_DISPLAY_NAME_SCALARS)
+
+
+def _validate_session_id(value: str) -> None:
+    validate_text(value, reason=WireReason.INVALID_SESSION_ID, max_scalars=MAX_SESSION_ID_SCALARS)
+
+
+def _validate_agreement_key_bytes(value: bytes) -> bytes:
+    value = _check_length(value, 32, WireReason.INVALID_AGREEMENT_KEY)
+    if not is_canonical_x25519_public_key(value):
+        raise WireFormatError(WireReason.INVALID_AGREEMENT_KEY)
+    return value
+
 
 @dataclass(frozen=True, slots=True)
 class ConnectRequest:
-    """Leg 1.  Signed under purpose ``CONNECT_REQUEST``."""
+    """Leg 1.  Signed classically under purpose ``CONNECT_REQUEST`` (EdDSA, ``-v2``).
+
+    Carries no post-quantum key: only ``initiator_pq_signing_key_commitment``,
+    the SHA-256 of the initiator's ML-DSA-65 key, which the leg-3 carrier must
+    later open (PROTOCOL.md §3.6).
+    """
 
     display_name: str
     signing_did: str
     agreement_public_key: bytes
     sent_at: datetime
     session_id: str
+    initiator_pq_signing_key_commitment: bytes
 
     def __post_init__(self) -> None:
-        validate_text(
-            self.display_name,
-            reason=WireReason.INVALID_DISPLAY_NAME,
-            max_scalars=MAX_DISPLAY_NAME_SCALARS,
-        )
+        _validate_display_name(self.display_name)
         _validate_did(self.signing_did, reason=WireReason.INVALID_SENDER_DID)
-        if len(self.agreement_public_key) != 32 or not is_canonical_x25519_public_key(
-            self.agreement_public_key
-        ):
-            raise WireFormatError(WireReason.INVALID_AGREEMENT_KEY)
-        validate_text(
-            self.session_id,
-            reason=WireReason.INVALID_SESSION_ID,
-            max_scalars=MAX_SESSION_ID_SCALARS,
+        object.__setattr__(
+            self, "agreement_public_key", _validate_agreement_key_bytes(self.agreement_public_key)
+        )
+        _validate_session_id(self.session_id)
+        object.__setattr__(
+            self,
+            "initiator_pq_signing_key_commitment",
+            _check_length(
+                self.initiator_pq_signing_key_commitment,
+                32,
+                WireReason.INVALID_PQ_SIGNING_KEY_COMMITMENT,
+            ),
         )
         object.__setattr__(self, "sent_at", floor_to_second(self.sent_at))
 
@@ -1193,6 +1230,9 @@ class ConnectRequest:
         return {
             "agreement_public_key": b64_encode(self.agreement_public_key),
             "display_name": self.display_name,
+            "initiator_pq_signing_key_commitment": b64_encode(
+                self.initiator_pq_signing_key_commitment
+            ),
             "sent_at": self.sent_at,
             "session_id": self.session_id,
             "signing_did": self.signing_did,
@@ -1210,6 +1250,11 @@ class ConnectRequest:
             agreement_public_key=_agreement_key(_required(obj, "agreement_public_key")),
             sent_at=_timestamp(_required(obj, "sent_at")),
             session_id=_required(obj, "session_id"),
+            initiator_pq_signing_key_commitment=_binary(
+                _required(obj, "initiator_pq_signing_key_commitment"),
+                reason=WireReason.INVALID_PQ_SIGNING_KEY_COMMITMENT,
+                expected_length=32,
+            ),
         )
 
     @classmethod
@@ -1217,9 +1262,37 @@ class ConnectRequest:
         return cls.from_wire(decode_json(data))
 
 
+def _carrier_fields(capability: bytes, carrier_hash: bytes) -> tuple[bytes, bytes]:
+    return (
+        _check_length(
+            capability, PQ_CARRIER_CAPABILITY_LENGTH, WireReason.INVALID_PQ_CARRIER_CAPABILITY
+        ),
+        _check_length(carrier_hash, 32, WireReason.INVALID_PQ_CARRIER_HASH),
+    )
+
+
+def _decode_carrier_fields(obj: Mapping[str, Any]) -> dict[str, bytes]:
+    return {
+        "pq_carrier_capability": _binary(
+            _required(obj, "pq_carrier_capability"),
+            reason=WireReason.INVALID_PQ_CARRIER_CAPABILITY,
+            expected_length=PQ_CARRIER_CAPABILITY_LENGTH,
+        ),
+        "pq_carrier_hash": _binary(
+            _required(obj, "pq_carrier_hash"),
+            reason=WireReason.INVALID_PQ_CARRIER_HASH,
+            expected_length=32,
+        ),
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class ConnectAccept:
-    """Leg 2.  ``key_confirmation`` is REQUIRED — an optional-with-fallback field is a downgrade oracle."""
+    """Leg 2 (EdDSA).  ``key_confirmation`` is REQUIRED and X25519-keyed (``rdv-kc-v1``).
+
+    ``pq_carrier_capability`` names the leg-2 carrier's relay mailbox and
+    ``pq_carrier_hash`` pins its exact bytes (PROTOCOL.md §8.10).
+    """
 
     display_name: str
     signing_did: str
@@ -1228,28 +1301,27 @@ class ConnectAccept:
     session_id: str
     request_hash: str
     key_confirmation: bytes
+    pq_carrier_capability: bytes
+    pq_carrier_hash: bytes
 
     def __post_init__(self) -> None:
-        validate_text(
-            self.display_name,
-            reason=WireReason.INVALID_DISPLAY_NAME,
-            max_scalars=MAX_DISPLAY_NAME_SCALARS,
-        )
+        _validate_display_name(self.display_name)
         _validate_did(self.signing_did, reason=WireReason.INVALID_SENDER_DID)
-        if len(self.agreement_public_key) != 32 or not is_canonical_x25519_public_key(
-            self.agreement_public_key
-        ):
-            raise WireFormatError(WireReason.INVALID_AGREEMENT_KEY)
-        validate_text(
-            self.session_id,
-            reason=WireReason.INVALID_SESSION_ID,
-            max_scalars=MAX_SESSION_ID_SCALARS,
+        object.__setattr__(
+            self, "agreement_public_key", _validate_agreement_key_bytes(self.agreement_public_key)
         )
+        _validate_session_id(self.session_id)
         validate_lowercase_hex(
             self.request_hash, reason=WireReason.INVALID_REQUEST_HASH, length=64
         )
-        if len(self.key_confirmation) != 32:
-            raise WireFormatError(WireReason.INVALID_KEY_CONFIRMATION, "expected 32 bytes")
+        object.__setattr__(
+            self,
+            "key_confirmation",
+            _check_length(self.key_confirmation, 32, WireReason.INVALID_KEY_CONFIRMATION),
+        )
+        capability, carrier_hash = _carrier_fields(self.pq_carrier_capability, self.pq_carrier_hash)
+        object.__setattr__(self, "pq_carrier_capability", capability)
+        object.__setattr__(self, "pq_carrier_hash", carrier_hash)
         object.__setattr__(self, "sent_at", floor_to_second(self.sent_at))
 
     def to_wire(self) -> dict[str, Any]:
@@ -1257,6 +1329,8 @@ class ConnectAccept:
             "agreement_public_key": b64_encode(self.agreement_public_key),
             "display_name": self.display_name,
             "key_confirmation": b64_encode(self.key_confirmation),
+            "pq_carrier_capability": b64_encode(self.pq_carrier_capability),
+            "pq_carrier_hash": b64_encode(self.pq_carrier_hash),
             "request_hash": self.request_hash,
             "sent_at": self.sent_at,
             "session_id": self.session_id,
@@ -1281,6 +1355,7 @@ class ConnectAccept:
                 reason=WireReason.INVALID_KEY_CONFIRMATION,
                 expected_length=32,
             ),
+            **_decode_carrier_fields(obj),
         )
 
     @classmethod
@@ -1290,31 +1365,38 @@ class ConnectAccept:
 
 @dataclass(frozen=True, slots=True)
 class ConnectAck:
-    """Leg 3.  A deliberately small shape: an ack conveys no new identity.
+    """Leg 3 (EdDSA).  A deliberately small shape: an ack conveys no new identity.
 
     Carries no ``sent_at`` and therefore has no freshness check, structurally.
+    Its ``key_confirmation`` is PairSecret-keyed (``dayward/kc/v2``).
     """
 
     session_id: str
     signing_did: str
     accept_hash: str
     key_confirmation: bytes
+    pq_carrier_capability: bytes
+    pq_carrier_hash: bytes
 
     def __post_init__(self) -> None:
-        validate_text(
-            self.session_id,
-            reason=WireReason.INVALID_SESSION_ID,
-            max_scalars=MAX_SESSION_ID_SCALARS,
-        )
+        _validate_session_id(self.session_id)
         _validate_did(self.signing_did, reason=WireReason.INVALID_SENDER_DID)
         validate_lowercase_hex(self.accept_hash, reason=WireReason.INVALID_ACCEPT_HASH, length=64)
-        if len(self.key_confirmation) != 32:
-            raise WireFormatError(WireReason.INVALID_KEY_CONFIRMATION, "expected 32 bytes")
+        object.__setattr__(
+            self,
+            "key_confirmation",
+            _check_length(self.key_confirmation, 32, WireReason.INVALID_KEY_CONFIRMATION),
+        )
+        capability, carrier_hash = _carrier_fields(self.pq_carrier_capability, self.pq_carrier_hash)
+        object.__setattr__(self, "pq_carrier_capability", capability)
+        object.__setattr__(self, "pq_carrier_hash", carrier_hash)
 
     def to_wire(self) -> dict[str, Any]:
         return {
             "accept_hash": self.accept_hash,
             "key_confirmation": b64_encode(self.key_confirmation),
+            "pq_carrier_capability": b64_encode(self.pq_carrier_capability),
+            "pq_carrier_hash": b64_encode(self.pq_carrier_hash),
             "session_id": self.session_id,
             "signing_did": self.signing_did,
         }
@@ -1334,8 +1416,184 @@ class ConnectAck:
                 reason=WireReason.INVALID_KEY_CONFIRMATION,
                 expected_length=32,
             ),
+            **_decode_carrier_fields(obj),
         )
 
     @classmethod
     def from_canonical_bytes(cls, data: bytes | str) -> "ConnectAck":
+        return cls.from_wire(decode_json(data))
+
+
+# --------------------------------------------------------------------------- PQ carriers
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectAcceptCarrier:
+    """Leg 2's PQ carrier (PROTOCOL.md §8.10.1), composite-signed by the responder."""
+
+    session_id: str
+    signing_did: str
+    request_hash: str
+    pq_carrier_capability: bytes
+    pq_signing_public_key: bytes
+    kem_public_key: bytes
+
+    def __post_init__(self) -> None:
+        _validate_session_id(self.session_id)
+        _validate_did(self.signing_did, reason=WireReason.INVALID_SENDER_DID)
+        validate_lowercase_hex(
+            self.request_hash, reason=WireReason.INVALID_REQUEST_HASH, length=64
+        )
+        object.__setattr__(
+            self,
+            "pq_carrier_capability",
+            _check_length(
+                self.pq_carrier_capability,
+                PQ_CARRIER_CAPABILITY_LENGTH,
+                WireReason.INVALID_PQ_CARRIER_CAPABILITY,
+            ),
+        )
+        object.__setattr__(
+            self,
+            "pq_signing_public_key",
+            _check_length(
+                self.pq_signing_public_key,
+                _MLDSA65_PUBLIC_KEY_LENGTH,
+                WireReason.INVALID_PQ_SIGNING_KEY,
+            ),
+        )
+        object.__setattr__(
+            self,
+            "kem_public_key",
+            _check_length(
+                self.kem_public_key, _XWING_PUBLIC_KEY_LENGTH, WireReason.INVALID_KEM_PUBLIC_KEY
+            ),
+        )
+
+    def to_wire(self) -> dict[str, Any]:
+        return {
+            "kem_public_key": b64_encode(self.kem_public_key),
+            "pq_carrier_capability": b64_encode(self.pq_carrier_capability),
+            "pq_signing_public_key": b64_encode(self.pq_signing_public_key),
+            "request_hash": self.request_hash,
+            "session_id": self.session_id,
+            "signing_did": self.signing_did,
+        }
+
+    def to_canonical_bytes(self) -> bytes:
+        return encode_canonical(self.to_wire())
+
+    @classmethod
+    def from_wire(cls, value: Any) -> "ConnectAcceptCarrier":
+        obj = _as_object(value)
+        return cls(
+            session_id=_required(obj, "session_id"),
+            signing_did=_required(obj, "signing_did"),
+            request_hash=_required(obj, "request_hash"),
+            pq_carrier_capability=_binary(
+                _required(obj, "pq_carrier_capability"),
+                reason=WireReason.INVALID_PQ_CARRIER_CAPABILITY,
+                expected_length=PQ_CARRIER_CAPABILITY_LENGTH,
+            ),
+            pq_signing_public_key=_binary(
+                _required(obj, "pq_signing_public_key"),
+                reason=WireReason.INVALID_PQ_SIGNING_KEY,
+                expected_length=_MLDSA65_PUBLIC_KEY_LENGTH,
+            ),
+            kem_public_key=_binary(
+                _required(obj, "kem_public_key"),
+                reason=WireReason.INVALID_KEM_PUBLIC_KEY,
+                expected_length=_XWING_PUBLIC_KEY_LENGTH,
+            ),
+        )
+
+    @classmethod
+    def from_canonical_bytes(cls, data: bytes | str) -> "ConnectAcceptCarrier":
+        return cls.from_wire(decode_json(data))
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectAckCarrier:
+    """Leg 3's PQ carrier, composite-signed by the initiator.
+
+    ``pq_signing_public_key`` must open leg 1's commitment, checked BEFORE the
+    signature (``pq_signing_key_commitment_mismatch``).
+    """
+
+    session_id: str
+    signing_did: str
+    accept_hash: str
+    pq_carrier_capability: bytes
+    pq_signing_public_key: bytes
+    kem_ciphertext: bytes
+
+    def __post_init__(self) -> None:
+        _validate_session_id(self.session_id)
+        _validate_did(self.signing_did, reason=WireReason.INVALID_SENDER_DID)
+        validate_lowercase_hex(self.accept_hash, reason=WireReason.INVALID_ACCEPT_HASH, length=64)
+        object.__setattr__(
+            self,
+            "pq_carrier_capability",
+            _check_length(
+                self.pq_carrier_capability,
+                PQ_CARRIER_CAPABILITY_LENGTH,
+                WireReason.INVALID_PQ_CARRIER_CAPABILITY,
+            ),
+        )
+        object.__setattr__(
+            self,
+            "pq_signing_public_key",
+            _check_length(
+                self.pq_signing_public_key,
+                _MLDSA65_PUBLIC_KEY_LENGTH,
+                WireReason.INVALID_PQ_SIGNING_KEY,
+            ),
+        )
+        object.__setattr__(
+            self,
+            "kem_ciphertext",
+            _check_length(
+                self.kem_ciphertext, _XWING_CIPHERTEXT_LENGTH, WireReason.INVALID_KEM_CIPHERTEXT
+            ),
+        )
+
+    def to_wire(self) -> dict[str, Any]:
+        return {
+            "accept_hash": self.accept_hash,
+            "kem_ciphertext": b64_encode(self.kem_ciphertext),
+            "pq_carrier_capability": b64_encode(self.pq_carrier_capability),
+            "pq_signing_public_key": b64_encode(self.pq_signing_public_key),
+            "session_id": self.session_id,
+            "signing_did": self.signing_did,
+        }
+
+    def to_canonical_bytes(self) -> bytes:
+        return encode_canonical(self.to_wire())
+
+    @classmethod
+    def from_wire(cls, value: Any) -> "ConnectAckCarrier":
+        obj = _as_object(value)
+        return cls(
+            session_id=_required(obj, "session_id"),
+            signing_did=_required(obj, "signing_did"),
+            accept_hash=_required(obj, "accept_hash"),
+            pq_carrier_capability=_binary(
+                _required(obj, "pq_carrier_capability"),
+                reason=WireReason.INVALID_PQ_CARRIER_CAPABILITY,
+                expected_length=PQ_CARRIER_CAPABILITY_LENGTH,
+            ),
+            pq_signing_public_key=_binary(
+                _required(obj, "pq_signing_public_key"),
+                reason=WireReason.INVALID_PQ_SIGNING_KEY,
+                expected_length=_MLDSA65_PUBLIC_KEY_LENGTH,
+            ),
+            kem_ciphertext=_binary(
+                _required(obj, "kem_ciphertext"),
+                reason=WireReason.INVALID_KEM_CIPHERTEXT,
+                expected_length=_XWING_CIPHERTEXT_LENGTH,
+            ),
+        )
+
+    @classmethod
+    def from_canonical_bytes(cls, data: bytes | str) -> "ConnectAckCarrier":
         return cls.from_wire(decode_json(data))

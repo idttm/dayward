@@ -1,28 +1,32 @@
-"""The sealed envelope: X25519 → HKDF-SHA256 → ChaCha20-Poly1305 (PROTOCOL.md §7).
+"""The sealed envelope (PROTOCOL.md §7, wire 0.2).
 
-    K   = HKDF-SHA256(IKM = X25519(mine, theirs),
-                      salt = UTF8("rendezvous-v1"),
-                      info = UTF8(pair_id),
-                      L = 32)
+Two key sources, never both:
+
+* **An active pair** — the message key comes from the pair's ``PairSecret``::
+
+      K = HKDF-SHA256(IKM = PairSecret, salt = "dayward-v2",
+                      info = LP32(["dayward/envelope/v2", pair_id]), L = 32)
+
+* **Bootstrap** (one-scan first contact only, before a PairSecret exists) —
+  classical X25519::
+
+      K = HKDF-SHA256(IKM = X25519(mine, theirs), salt = "rendezvous-v1",
+                      info = UTF8(pair_id), L = 32)
+
+Both use the same AAD and AEAD::
+
     AAD = U32BE(len(sender_did))‖sender_did ‖ U32BE(len(recipient_did))‖recipient_did
     sealed = nonce(12) ‖ ciphertext ‖ tag(16)
 
-Three details that are easy to get wrong and impossible to notice:
+* ``pair_id`` is deliberately **not** in the AAD; it is bound through ``info``.
+* The AAD has **no separator byte**; lengths are UTF-8 *byte* counts.
 
-* ``info`` is the ``pair_id`` bytes **with no framing** — no length prefix, no
-  separator.  It is the only thing binding a ciphertext to one relationship.
-* ``pair_id`` is deliberately **not** in the AAD.  It is already bound through
-  ``info``; adding it changes the tag and breaks every peer.
-* The AAD has **no separator byte** between the two length-prefixed DIDs, and
-  the lengths are UTF-8 *byte* counts.
-
-Encrypt-then-sign: :func:`seal_signed_envelope` seals, then signs the canonical
-bytes of the sealed envelope under :attr:`JWSPurpose.ENVELOPE`.  Opening runs the
-other way and — this is the part a port must not skip — re-derives the signer's
-``did:key`` from the verifying key and requires it to equal ``sender_did``
-(§7.5 step 2).  Without that check anyone can strip the signature, re-sign the
-identical bytes with their own key, and pass the envelope on with ``sender_did``
-still naming the original sender.
+Encrypt-then-sign: the canonical bytes of the sealed envelope are signed under
+:attr:`JWSPurpose.ENVELOPE` — since wire 0.2 the composite
+``DW-MLDSA65-Ed25519-v1`` signature.  Opening verifies against the peer's DID key
+AND its pinned ML-DSA-65 key, then re-derives the signer's ``did:key`` and
+requires it to equal ``sender_did`` (§7.5 step 2): without that check anyone can
+strip the signature and re-sign the identical bytes with their own key.
 """
 
 from __future__ import annotations
@@ -31,30 +35,43 @@ import os
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from .did_key import decode_did_key, encode_did_key
+from .did_key import encode_did_key
 from .errors import EnvelopeError, EnvelopeReason, JWSError
 from .jws import JWSPurpose, peek_payload, sign_compact, verify_compact
+from .pair_secret import PairSecret, derive_v2_key
+from .pq import CompositeSigningKey, CompositeVerifyingKey, length_prefixed
 from .wire import SealedEnvelope, SignedEnvelope
 
 __all__ = [
     "HKDF_SALT",
+    "BOOTSTRAP_HKDF_SALT",
+    "ENVELOPE_INFO_LABEL",
     "NONCE_LENGTH",
     "TAG_LENGTH",
     "derive_envelope_key",
+    "derive_bootstrap_envelope_key",
     "envelope_aad",
     "seal_envelope",
     "open_envelope",
     "seal_signed_envelope",
     "open_signed_envelope",
+    "seal_bootstrap_envelope",
+    "open_bootstrap_envelope",
+    "seal_signed_bootstrap_envelope",
+    "open_signed_bootstrap_envelope",
+    "peek_sealed_envelope",
 ]
 
-#: Pinned forever (§7.2).  Not the same salt as key confirmation's, on purpose.
-HKDF_SALT = b"rendezvous-v1"
+#: The wire 0.2 salt of every PairSecret-keyed derivation (§7.2, §8.9).
+HKDF_SALT = b"dayward-v2"
+#: The one-scan bootstrap key keeps the classical X25519 derivation and its salt.
+BOOTSTRAP_HKDF_SALT = b"rendezvous-v1"
+#: ``info = LP32(["dayward/envelope/v2", pair_id])``.
+ENVELOPE_INFO_LABEL = b"dayward/envelope/v2"
 NONCE_LENGTH = 12
 TAG_LENGTH = 16
 
@@ -73,8 +90,17 @@ def envelope_aad(sender_did: str, recipient_did: str) -> bytes:
     return _length_prefixed(sender_did.encode("utf-8"), recipient_did.encode("utf-8"))
 
 
-def derive_envelope_key(*, private_key: bytes, peer_public_key: bytes, pair_id: str) -> bytes:
-    """The 32-byte message key for one direction of one pair.
+def derive_envelope_key(*, pair_secret: PairSecret | bytes, pair_id: str) -> bytes:
+    """An active pair's 32-byte message key, from its ``PairSecret`` (§7.2)."""
+    return derive_v2_key(
+        pair_secret, length_prefixed(ENVELOPE_INFO_LABEL, pair_id.encode("utf-8"))
+    )
+
+
+def derive_bootstrap_envelope_key(
+    *, private_key: bytes, peer_public_key: bytes, pair_id: str
+) -> bytes:
+    """The one-scan first-contact key: X25519 → HKDF, classical only.
 
     Fails closed on a degenerate peer key: ``cryptography`` raises for low-order
     inputs, and the all-zero shared secret is checked explicitly anyway, because
@@ -94,26 +120,14 @@ def derive_envelope_key(*, private_key: bytes, peer_public_key: bytes, pair_id: 
     return HKDF(
         algorithm=hashes.SHA256(),
         length=32,
-        salt=HKDF_SALT,
+        salt=BOOTSTRAP_HKDF_SALT,
         info=pair_id.encode("utf-8"),
     ).derive(shared)
 
 
-def seal_envelope(
-    plaintext: bytes,
-    *,
-    sender_agreement_private_key: bytes,
-    recipient_agreement_public_key: bytes,
-    sender_did: str,
-    recipient_did: str,
-    pair_id: str,
+def _seal_with_key(
+    plaintext: bytes, *, key: bytes, sender_did: str, recipient_did: str, pair_id: str
 ) -> SealedEnvelope:
-    """Encrypt ``plaintext`` for one peer.  The nonce is drawn fresh, every time."""
-    key = derive_envelope_key(
-        private_key=sender_agreement_private_key,
-        peer_public_key=recipient_agreement_public_key,
-        pair_id=pair_id,
-    )
     nonce = os.urandom(NONCE_LENGTH)
     aad = envelope_aad(sender_did, recipient_did)
     ciphertext = ChaCha20Poly1305(key).encrypt(nonce, plaintext, aad)
@@ -125,35 +139,16 @@ def seal_envelope(
     )
 
 
-def open_envelope(
-    envelope: SealedEnvelope,
-    *,
-    recipient_agreement_private_key: bytes,
-    sender_agreement_public_key: bytes,
-    pair_id: str,
-    expected_recipient_did: str | None = None,
-) -> bytes:
-    """Decrypt, in the order §7.5 requires.
-
-    ``sender_agreement_public_key`` **must** come from your own verified record
-    for this pair — never resolved from the envelope's own ``sender_did``, which
-    is unauthenticated plaintext at this layer.
-
-    ``expected_recipient_did`` is the §7.6 check.  Pass it whenever you know your
-    own DID for this pair.  It is optional only so the vectors that omit it can
-    be run.
-    """
+def _precheck(envelope: SealedEnvelope, pair_id: str, expected_recipient_did: str | None) -> None:
     if envelope.pair_id != pair_id:
         raise EnvelopeError(EnvelopeReason.PAIR_ID_MISMATCH)
     if expected_recipient_did is not None and envelope.recipient_did != expected_recipient_did:
         raise EnvelopeError(EnvelopeReason.RECIPIENT_MISMATCH)
     if len(envelope.sealed) < NONCE_LENGTH + TAG_LENGTH:
         raise EnvelopeError(EnvelopeReason.MALFORMED_SEALED_BYTES)
-    key = derive_envelope_key(
-        private_key=recipient_agreement_private_key,
-        peer_public_key=sender_agreement_public_key,
-        pair_id=pair_id,
-    )
+
+
+def _open_with_key(envelope: SealedEnvelope, key: bytes) -> bytes:
     nonce, ciphertext = envelope.sealed[:NONCE_LENGTH], envelope.sealed[NONCE_LENGTH:]
     aad = envelope_aad(envelope.sender_did, envelope.recipient_did)
     try:
@@ -163,56 +158,179 @@ def open_envelope(
         raise EnvelopeError(EnvelopeReason.AEAD_AUTHENTICATION_FAILED) from exc
 
 
+def seal_envelope(
+    plaintext: bytes,
+    *,
+    pair_secret: PairSecret | bytes,
+    sender_did: str,
+    recipient_did: str,
+    pair_id: str,
+) -> SealedEnvelope:
+    """Encrypt ``plaintext`` on an active pair.  The nonce is drawn fresh, every time."""
+    key = derive_envelope_key(pair_secret=pair_secret, pair_id=pair_id)
+    return _seal_with_key(
+        plaintext, key=key, sender_did=sender_did, recipient_did=recipient_did, pair_id=pair_id
+    )
+
+
+def open_envelope(
+    envelope: SealedEnvelope,
+    *,
+    pair_secret: PairSecret | bytes,
+    pair_id: str,
+    expected_recipient_did: str | None = None,
+) -> bytes:
+    """Decrypt an active pair's envelope, in the order §7.5 requires.
+
+    ``pair_secret`` is the one on your own record of the pair.
+    ``expected_recipient_did`` is the §7.6 check; pass it whenever you know your
+    own DID for this pair (it is optional only so the vectors can be run).
+    """
+    _precheck(envelope, pair_id, expected_recipient_did)
+    return _open_with_key(envelope, derive_envelope_key(pair_secret=pair_secret, pair_id=pair_id))
+
+
+def seal_bootstrap_envelope(
+    plaintext: bytes,
+    *,
+    sender_agreement_private_key: bytes,
+    recipient_agreement_public_key: bytes,
+    sender_did: str,
+    recipient_did: str,
+    pair_id: str,
+) -> SealedEnvelope:
+    """One-scan first contact only (``pair_id`` = ``mid``): the X25519 bootstrap key."""
+    key = derive_bootstrap_envelope_key(
+        private_key=sender_agreement_private_key,
+        peer_public_key=recipient_agreement_public_key,
+        pair_id=pair_id,
+    )
+    return _seal_with_key(
+        plaintext, key=key, sender_did=sender_did, recipient_did=recipient_did, pair_id=pair_id
+    )
+
+
+def open_bootstrap_envelope(
+    envelope: SealedEnvelope,
+    *,
+    recipient_agreement_private_key: bytes,
+    sender_agreement_public_key: bytes,
+    pair_id: str,
+    expected_recipient_did: str | None = None,
+) -> bytes:
+    """Open a bootstrap envelope.  ``sender_agreement_public_key`` must come from
+    your own record (the QR, or the signed deposit), never from ``sender_did``.
+    """
+    _precheck(envelope, pair_id, expected_recipient_did)
+    key = derive_bootstrap_envelope_key(
+        private_key=recipient_agreement_private_key,
+        peer_public_key=sender_agreement_public_key,
+        pair_id=pair_id,
+    )
+    return _open_with_key(envelope, key)
+
+
+def _sign(sealed: SealedEnvelope, signing_key: CompositeSigningKey) -> SignedEnvelope:
+    return SignedEnvelope(
+        jws=sign_compact(sealed.to_canonical_bytes(), JWSPurpose.ENVELOPE, signing_key)
+    )
+
+
+def _verify(
+    signed: SignedEnvelope, peer_verifying_key: CompositeVerifyingKey
+) -> SealedEnvelope:
+    payload = verify_compact(
+        signed.jws,
+        JWSPurpose.ENVELOPE,
+        peer_verifying_key.ed25519_public_key,
+        peer_verifying_key.mldsa65_public_key,
+    )
+    envelope = SealedEnvelope.from_canonical_bytes(payload)
+    if encode_did_key(peer_verifying_key.ed25519_public_key) != envelope.sender_did:
+        raise EnvelopeError(EnvelopeReason.SENDER_BINDING_MISMATCH)
+    return envelope
+
+
 def seal_signed_envelope(
     plaintext: bytes,
     *,
-    signing_private_key: Ed25519PrivateKey,
+    signing_key: CompositeSigningKey,
+    pair_secret: PairSecret | bytes,
+    sender_did: str,
+    recipient_did: str,
+    pair_id: str,
+) -> SignedEnvelope:
+    """Encrypt-then-sign on an active pair.  Relay body: ``signed.to_canonical_bytes()``."""
+    return _sign(
+        seal_envelope(
+            plaintext,
+            pair_secret=pair_secret,
+            sender_did=sender_did,
+            recipient_did=recipient_did,
+            pair_id=pair_id,
+        ),
+        signing_key,
+    )
+
+
+def open_signed_envelope(
+    signed: SignedEnvelope,
+    *,
+    peer_verifying_key: CompositeVerifyingKey,
+    pair_secret: PairSecret | bytes,
+    pair_id: str,
+    expected_recipient_did: str | None = None,
+) -> tuple[SealedEnvelope, bytes]:
+    """Verify (both halves), bind the sender, then decrypt.  Returns ``(envelope, plaintext)``.
+
+    ``peer_verifying_key`` is the DID key and the PINNED ML-DSA-65 key **you have
+    on record** for this pair — never anything read out of the message.
+    """
+    envelope = _verify(signed, peer_verifying_key)
+    plaintext = open_envelope(
+        envelope,
+        pair_secret=pair_secret,
+        pair_id=pair_id,
+        expected_recipient_did=expected_recipient_did,
+    )
+    return envelope, plaintext
+
+
+def seal_signed_bootstrap_envelope(
+    plaintext: bytes,
+    *,
+    signing_key: CompositeSigningKey,
     sender_agreement_private_key: bytes,
     recipient_agreement_public_key: bytes,
     sender_did: str,
     recipient_did: str,
     pair_id: str,
 ) -> SignedEnvelope:
-    """Encrypt-then-sign.
-
-    The relay message body is the canonical JSON of the result,
-    ``signed.to_canonical_bytes()``: ``{"jws":"…"}``.
-    """
-    sealed = seal_envelope(
-        plaintext,
-        sender_agreement_private_key=sender_agreement_private_key,
-        recipient_agreement_public_key=recipient_agreement_public_key,
-        sender_did=sender_did,
-        recipient_did=recipient_did,
-        pair_id=pair_id,
+    """One-scan first contact: bootstrap X25519 key, composite signature."""
+    return _sign(
+        seal_bootstrap_envelope(
+            plaintext,
+            sender_agreement_private_key=sender_agreement_private_key,
+            recipient_agreement_public_key=recipient_agreement_public_key,
+            sender_did=sender_did,
+            recipient_did=recipient_did,
+            pair_id=pair_id,
+        ),
+        signing_key,
     )
-    compact = sign_compact(
-        sealed.to_canonical_bytes(), JWSPurpose.ENVELOPE, signing_private_key
-    )
-    return SignedEnvelope(jws=compact)
 
 
-def open_signed_envelope(
+def open_signed_bootstrap_envelope(
     signed: SignedEnvelope,
     *,
-    peer_signing_public_key: bytes,
+    peer_verifying_key: CompositeVerifyingKey,
     recipient_agreement_private_key: bytes,
     sender_agreement_public_key: bytes,
     pair_id: str,
     expected_recipient_did: str | None = None,
 ) -> tuple[SealedEnvelope, bytes]:
-    """Verify, bind the sender, then decrypt.  Returns ``(envelope, plaintext)``.
-
-    ``peer_signing_public_key`` is the key **you have on record** for this pair.
-    Step 2 of §7.5 — re-deriving the DID from that key and requiring it to equal
-    ``sender_did`` — is what closes strip-and-re-sign, and it is the single check
-    most likely to be left out of a port.
-    """
-    payload = verify_compact(signed.jws, JWSPurpose.ENVELOPE, peer_signing_public_key)
-    envelope = SealedEnvelope.from_canonical_bytes(payload)
-    if encode_did_key(peer_signing_public_key) != envelope.sender_did:
-        raise EnvelopeError(EnvelopeReason.SENDER_BINDING_MISMATCH)
-    plaintext = open_envelope(
+    envelope = _verify(signed, peer_verifying_key)
+    plaintext = open_bootstrap_envelope(
         envelope,
         recipient_agreement_private_key=recipient_agreement_private_key,
         sender_agreement_public_key=sender_agreement_public_key,

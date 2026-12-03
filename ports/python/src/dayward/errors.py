@@ -37,6 +37,14 @@ __all__ = [
     "RelayPreflightError",
     "ConnectReason",
     "ConnectError",
+    "PQReason",
+    "PQError",
+    "PairSecretReason",
+    "PairSecretError",
+    "ConnectFlowReason",
+    "ConnectFlowError",
+    "OneScanReason",
+    "OneScanError",
 ]
 
 
@@ -100,6 +108,12 @@ class JWSReason(Reason):
     INVALID_SIGNATURE_LENGTH = "invalid_signature_length"
     SIGNATURE_VERIFICATION_FAILED = "signature_verification_failed"
     MALFORMED_PAYLOAD = "malformed_payload"
+    #: One of the five exact Dayward 0.6 header literals (PROTOCOL.md §5.2).
+    #: Recognised BEFORE the purpose check and refused — never a fallback — so
+    #: an application can tell its user that the other device must update.
+    LEGACY_PROTOCOL = "legacy_protocol"
+    #: A composite purpose was asked to verify without the pinned ML-DSA-65 key.
+    MISSING_PQ_SIGNING_KEY = "missing_pq_signing_key"
 
 
 class JWSError(DaywardError):
@@ -131,6 +145,17 @@ class WireReason(Reason):
     PAYLOAD_TOO_LARGE = "payload_too_large"
     INVALID_KEY_CONFIRMATION = "invalid_key_confirmation"
     INVALID_TIMESTAMP = "invalid_timestamp"
+    #: Wire 0.2 (PROTOCOL.md §3.6, §8.2, §8.10): a post-quantum field of the
+    #: wrong length is refused at decode with its own reason.
+    INVALID_PQ_SIGNING_KEY = "invalid_pq_signing_key"
+    INVALID_KEM_PUBLIC_KEY = "invalid_kem_public_key"
+    INVALID_KEM_CIPHERTEXT = "invalid_kem_ciphertext"
+    INVALID_PQ_SIGNING_KEY_COMMITMENT = "invalid_pq_signing_key_commitment"
+    INVALID_PQ_CARRIER_CAPABILITY = "invalid_pq_carrier_capability"
+    INVALID_PQ_CARRIER_HASH = "invalid_pq_carrier_hash"
+    #: A Dayward 0.6 one-scan QR (every 0.6 field, no
+    #: ``initiator_pq_signing_key_commitment``), TRANSPORT.md §13.10.2.
+    LEGACY_PROTOCOL = "legacy_protocol"
     INVALID_SLOT = "invalid_slot"
     INVALID_TITLE = "invalid_title"
     INVALID_LOCATION = "invalid_location"
@@ -235,6 +260,10 @@ class KeyConfirmationReason(Reason):
     MALFORMED_AGREEMENT_KEY = "malformed_agreement_key"
     DEGENERATE_AGREEMENT_KEY = "degenerate_agreement_key"
     TAG_MISMATCH = "tag_mismatch"
+    #: The leg is keyed from the PairSecret (``.ack``, ``.one_scan_claim``) and
+    #: was given agreement keys instead, or the reverse (PROTOCOL.md §8.5.2).
+    LEG_REQUIRES_PAIR_SECRET = "leg_requires_pair_secret"
+    LEG_REQUIRES_AGREEMENT_KEYS = "leg_requires_agreement_keys"
 
 
 class KeyConfirmationError(DaywardError):
@@ -280,6 +309,12 @@ class LinkReason(Reason):
     PROOF_OF_POSSESSION_FAILED = "proof_of_possession_failed"
     EXPIRED = "expired"
     FUTURE_DATED = "future_dated"
+    #: A ``#j=`` fragment whose JWS carries one of the 0.6 header literals.  A
+    #: real 0.6 link never gets this far: it has a ``#p=`` fragment and is
+    #: refused as ``invalid_link`` by the grammar.
+    LEGACY_PROTOCOL = "legacy_protocol"
+    #: ``build_connect_link`` refuses a link over 1536 UTF-8 bytes (TRANSPORT §14.4).
+    LINK_TOO_LONG = "link_too_long"
 
 
 class LinkError(DaywardError):
@@ -324,5 +359,98 @@ class ConnectReason(Reason):
 
 class ConnectError(DaywardError):
     def __init__(self, reason: ConnectReason) -> None:
+        super().__init__(reason.value)
+        self.reason = reason
+
+
+# --------------------------------------------------------------------------- post-quantum primitives
+
+
+class PQReason(Reason):
+    INVALID_SEED = "invalid_seed"
+    INVALID_PQ_SIGNING_KEY = "invalid_pq_signing_key"
+    INVALID_KEM_PUBLIC_KEY = "invalid_kem_public_key"
+    INVALID_KEM_CIPHERTEXT = "invalid_kem_ciphertext"
+    DECAPSULATION_FAILED = "decapsulation_failed"
+    ENCAPSULATION_FAILED = "encapsulation_failed"
+
+
+class PQError(DaywardError):
+    def __init__(self, reason: PQReason) -> None:
+        super().__init__(reason.value)
+        self.reason = reason
+
+
+# --------------------------------------------------------------------------- pair secret
+
+
+class PairSecretReason(Reason):
+    INVALID_PAIR_SECRET_LENGTH = "invalid_pair_secret_length"
+    #: 32 zero bytes as a stored or decoded PairSecret (shared port resolution).
+    DEGENERATE_PAIR_SECRET = "degenerate_pair_secret"
+    #: ``Z`` all zero, or X25519 refused the peer key (PROTOCOL.md §8.9).
+    DEGENERATE_AGREEMENT_KEY = "degenerate_agreement_key"
+    #: The X-Wing shared secret is not 32 bytes, or decapsulation failed.
+    DECAPSULATION_FAILED = "decapsulation_failed"
+    INVALID_PAIR_ID = "invalid_pair_id"
+
+
+class PairSecretError(DaywardError):
+    def __init__(self, reason: PairSecretReason) -> None:
+        super().__init__(reason.value)
+        self.reason = reason
+
+
+# --------------------------------------------------------------------------- connect flow (wire 0.2)
+
+
+class ConnectFlowReason(Reason):
+    """The connect flow's refusals (PROTOCOL.md §8.6, §8.10.3)."""
+
+    CARRIER_MISSING = "carrier_missing"
+    CARRIER_TOO_LARGE = "carrier_too_large"
+    CARRIER_HASH_MISMATCH = "carrier_hash_mismatch"
+    CARRIER_SIGNER_MISMATCH = "carrier_signer_mismatch"
+    CARRIER_BINDING_MISMATCH = "carrier_binding_mismatch"
+    INVALID_PQ_CARRIER_CAPABILITY = "invalid_pq_carrier_capability"
+    PQ_SIGNING_KEY_COMMITMENT_MISMATCH = "pq_signing_key_commitment_mismatch"
+    SESSION_MISMATCH = "session_mismatch"
+    REQUEST_HASH_MISMATCH = "request_hash_mismatch"
+    ACCEPT_HASH_MISMATCH = "accept_hash_mismatch"
+    #: Self-connect, a self-ack, or an ack signed by a DID other than the one
+    #: recorded for the row (shared port resolution 3).
+    PEER_MISMATCH = "peer_mismatch"
+    KEY_CONFIRMATION_FAILED = "key_confirmation_failed"
+    #: A signer was handed a message whose ``signing_did`` is not its own (§8.3).
+    NOT_OWN_MESSAGE = "not_own_message"
+
+
+class ConnectFlowError(DaywardError):
+    def __init__(self, reason: ConnectFlowReason) -> None:
+        super().__init__(reason.value)
+        self.reason = reason
+
+
+# --------------------------------------------------------------------------- one-scan flow (wire 0.2)
+
+
+class OneScanReason(Reason):
+    """The one-scan flow's refusals (TRANSPORT.md §13.10, SECURITY.md §15.4a–d)."""
+
+    PQ_SIGNING_KEY_COMMITMENT_MISMATCH = "pq_signing_key_commitment_mismatch"
+    #: A later message carries a different ML-DSA-65 key than the pinned one.
+    #: No reason string is named by the specification for this refusal.
+    PINNED_PQ_SIGNING_KEY_MISMATCH = "pinned_pq_signing_key_mismatch"
+    AGREEMENT_KEY_MISMATCH = "agreement_key_mismatch"
+    SENDER_MISMATCH = "sender_mismatch"
+    SESSION_MISMATCH = "session_mismatch"
+    QR_PAYLOAD_HASH_MISMATCH = "qr_payload_hash_mismatch"
+    DEPOSIT_HASH_MISMATCH = "deposit_hash_mismatch"
+    KEY_CONFIRMATION_MISMATCH = "key_confirmation_mismatch"
+    NOT_A_MESSAGE_OF_THIS_TYPE = "not_a_message_of_this_type"
+
+
+class OneScanError(DaywardError):
+    def __init__(self, reason: OneScanReason) -> None:
         super().__init__(reason.value)
         self.reason = reason
