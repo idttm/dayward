@@ -59,9 +59,34 @@ fn committed_corpus_is_full_conformance_at_the_pinned_digest() {
     assert_eq!(receipt["totals"]["passed"], pinned);
     assert_eq!(receipt["totals"]["failed"], 0);
     assert_eq!(receipt["totals"]["unrun"], 0);
-    assert_eq!(receipt["sets"].as_array().unwrap().len(), 12);
-    assert!(stdout.contains("vector manifest: 12 sets"));
+    assert_eq!(receipt["sets"].as_array().unwrap().len(), 15);
+    assert!(stdout.contains("vector manifest: 15 sets"));
     println!("{stdout}");
+}
+
+#[test]
+fn dayward_vectors_override_selects_the_corpus() {
+    // No path argument: the directory comes from DAYWARD_VECTORS.
+    let run = |vectors: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dayward-conformance"))
+            .env("DAYWARD_REQUIRE_FULL", "1")
+            .env("DAYWARD_VECTORS", vectors)
+            .env(
+                "DAYWARD_VECTOR_MANIFEST",
+                spec().join("vector_manifest.json"),
+            )
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    let copy = copy_vectors("override");
+    let (ok, stdout) = run(&copy);
+    assert!(ok, "{stdout}");
+    assert!(stdout.contains("TOTAL 330/330"), "{stdout}");
+    let _ = std::fs::remove_dir_all(copy.parent().unwrap());
+    // The frozen Dayward 0.6 corpus is not wire 0.2: it must not pass as full conformance.
+    let (ok, stdout) = run(&spec().join("v0.6/vectors"));
+    assert!(!ok, "{stdout}");
 }
 
 #[test]
