@@ -6,7 +6,7 @@ carriers, the one-scan flow, sealed and composite-signed envelopes, link carriag
 mailbox client. It implements the message formats and the cryptography; storage, user interface and
 human approval are yours.
 
-**Status: wire 0.2 (Dayward 0.7).** Version 0.7.0 of this package speaks only wire 0.2; a Dayward 0.6
+**Status: wire 0.2 (Dayward 0.7).** Version 0.7.1 of this package speaks only wire 0.2; a Dayward 0.6
 token or QR is refused as `legacy_protocol`, so both devices must run 0.7.
 
 Requires Node 22.18 or later. ESM only, strict TypeScript. Classical cryptography is `node:crypto`;
@@ -18,7 +18,7 @@ ML-DSA-65 and X-Wing come from [`@noble/post-quantum`](https://github.com/paulmi
 The package is not on npm. Build it from a checkout, then install it by path:
 
 ```bash
-git clone --branch v0.7.0 https://github.com/idttm/dayward.git
+git clone --branch v0.7.1 https://github.com/idttm/dayward.git
 cd dayward/ports/typescript && npm ci && npm run build
 cd /path/to/your/project && npm install /path/to/dayward/ports/typescript
 ```

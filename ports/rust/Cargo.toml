@@ -1,6 +1,6 @@
 [package]
 name = "dayward"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 rust-version = "1.99"
 description = "Independent Rust implementation of the Dayward wire 0.2 protocol (Dayward 0.7, hybrid post-quantum)"

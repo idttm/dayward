@@ -1,5 +1,5 @@
 // Package dayward implements the verifiable core of the Dayward protocol,
-// wire 0.2 (Dayward 0.7, port version 0.7.0): did:key identity, the hybrid
+// wire 0.2 (Dayward 0.7, port version 0.7.1): did:key identity, the hybrid
 // post-quantum layer (composite ML-DSA-65 + Ed25519 signatures, X-Wing and the
 // PairSecret), pairId and mailbox address derivation, the compact JWS profile
 // with its seven pinned purposes, the canonical wire encoding, the sealed

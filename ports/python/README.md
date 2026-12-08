@@ -23,7 +23,7 @@ vectors and the FIPS 203/204 known-answer files shipped with `cryptography_vecto
 The package is not on PyPI. Install it from a tag:
 
 ```bash
-pip install "dayward @ git+https://github.com/idttm/dayward.git@v0.7.0#subdirectory=ports/python"
+pip install "dayward @ git+https://github.com/idttm/dayward.git@v0.7.1#subdirectory=ports/python"
 ```
 
 or from a checkout:

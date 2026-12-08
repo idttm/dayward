@@ -13,10 +13,10 @@ human consent, a user interface or a deployed relay. It has had no independent s
 
 Go **1.27+**: ML-DSA-65 is the standard library's `crypto/mldsa`, which first ships in Go 1.27.
 The module lives in a subdirectory of the repository, so its version tags carry the `ports/go/`
-prefix (`ports/go/v0.7.0`). You write the version without it:
+prefix (`ports/go/v0.7.1`). You write the version without it:
 
 ```sh
-go get github.com/idttm/dayward/ports/go@v0.7.0
+go get github.com/idttm/dayward/ports/go@v0.7.1
 ```
 
 To use a checkout instead:

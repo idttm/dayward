@@ -11,7 +11,7 @@ and the list of what it does not implement.
 |---|---|---|---|
 | TypeScript | wire 0.2 (0.7.0) | 343/343 | `@noble/post-quantum` 0.7.1 (ML-DSA-65, X-Wing); Node's `crypto` for the rest |
 | Python | wire 0.2 (0.7.0) | 343/343 | `cryptography` 51.0.0 (ML-DSA-65, ML-KEM-768, X25519) |
-| Go | wire 0.2 (0.7.0) | 343/343 | standard library, Go 1.27+ (`crypto/mldsa`, `crypto/mlkem`, `crypto/ecdh`); `golang.org/x/crypto` v0.54.0 for ChaCha20-Poly1305 |
+| Go | wire 0.2 (0.7.0) | 343/343 | standard library, Go 1.27+ (`crypto/mldsa`, `crypto/mlkem`, `crypto/ecdh`); `golang.org/x/crypto` v0.59.0 for ChaCha20-Poly1305 |
 | Kotlin | wire 0.2 (0.7.0) | 343/343 | BouncyCastle `bcprov-jdk18on` 1.85 (JDK 17, Kotlin 2.1.21) |
 | Rust | wire 0.2 (0.7.0) | 343/343 | RustCrypto `ml-dsa` 0.1.2 and `x-wing` 0.1.1 |
 

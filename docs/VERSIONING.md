@@ -5,8 +5,8 @@ Dayward has three kinds of version. They move independently.
 | Version | Example | Meaning |
 |---|---|---|
 | Protocol version | `0.2` | The `protocol_version` string inside every message header |
-| Release | `v0.7.0` | A tag of this repository: specification, vectors and every implementation together |
-| Package version | `0.7.0` | The same number as the release, in each package manifest |
+| Release | `v0.7.1` | A tag of this repository: specification, vectors and every implementation together |
+| Package version | `0.7.1` | The same number as the release, in each package manifest |
 
 **Protocol version.** It was `0.1` from the first release through 0.6.0 and is `0.2` from 0.7.0
 (hybrid post-quantum pairing and composite signatures, [SECURITY §15.7](../Spec/SECURITY.md)). A 0.2
@@ -21,7 +21,7 @@ it is not implemented.
 
 **Releases before 1.0.** A minor release (`0.5` → `0.6`) may break an API or change behaviour both peers
 must share. [`CHANGELOG.md`](../CHANGELOG.md) marks these as **Breaking**. A patch release does neither.
-SwiftPM's plain `from: "0.7.0"` accepts every release below 1.0; use `.upToNextMinor(from: "0.7.0")`.
+SwiftPM's plain `from: "0.7.1"` accepts every release below 1.0; use `.upToNextMinor(from: "0.7.1")`.
 
 **Vectors and schemas.** Within one protocol version, cases that exist keep their inputs and expected
 results, and schema files gain only optional fields. Sets and cases may be added;
