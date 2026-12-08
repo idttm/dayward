@@ -8,7 +8,7 @@ implementation must do to claim conformance; this page says how this repository 
 
 Wire 0.2 (Dayward 0.7): **343 cases in fifteen sets**, pinned by
 [`Spec/vector_manifest.json`](../Spec/vector_manifest.json). All six implementations pass all 343, and
-CI blocks on each of them. The Swift reference package has **815 tests** (the vector sets among them);
+CI blocks on each of them. The Swift reference package has **816 tests** (the vector sets among them);
 CI pins that number on the iOS simulator run. The frozen wire-0.1 corpus of Dayward 0.6 stays in
 [`Spec/v0.6/`](../Spec/v0.6) as an archive; no gate runs it.
 
