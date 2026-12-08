@@ -4,6 +4,27 @@ Releases cover the whole repository. See [`docs/VERSIONING.md`](docs/VERSIONING.
 dates. Versions before 0.6.0 were developed in a private repository and have no tags here; they are listed
 because peers running them exist.
 
+## 0.7.1 — 2026-12-07
+
+Dependency updates in two ports and a test fix. No wire, API, vector or schema change: wire protocol stays
+`0.2`, and a 0.7.0 peer and a 0.7.1 peer interoperate.
+
+### Ports
+
+- **Rust port:** the minimum and locked `serde_json` version is 1.0.157 (RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650 are reported against earlier versions). The lockfile also leaves `pin-project-lite`
+  0.2.17, which crates.io has yanked, for 0.2.19.
+- **Go port:** requires `golang.org/x/crypto` 0.59.0 (and `golang.org/x/sys` 0.50.0, indirect). The advisories
+  reported against `x/crypto` 0.54.0 (GO-2026-5932, GO-2026-6303, GO-2026-6354, GO-2026-6355) are in its
+  `ssh` and `openpgp` packages; the port imports only `chacha20poly1305` and `curve25519`.
+
+### Tests
+
+- A Swift test that failed at random in about 3% of runs now changes the carrier through the wire coding. One
+  regression test was added: the Swift reference package has 816 tests instead of 815, and CI pins the new
+  number.
+- A Linux CI test correction.
+
 ## 0.7.0 — 2026-12-03
 
 Hybrid post-quantum cryptography. Pairing and every signature stay secure while EITHER the classical OR

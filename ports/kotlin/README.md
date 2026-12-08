@@ -1,7 +1,7 @@
 # dayward-kotlin
 
 The Dayward protocol for Kotlin and the JVM. **Status: wire 0.2 (Dayward 0.7, hybrid
-post-quantum), port version 0.7.0.** It covers:
+post-quantum), port version 0.7.1.** It covers:
 
 * identities and `pair_id`;
 * compact JWS with the composite `DW-MLDSA65-Ed25519-v1` signature;
@@ -33,7 +33,7 @@ The library is not published to a registry. Use a checkout of this repository in
 * as a Gradle composite build: add `includeBuild("path/to/dayward/ports/kotlin")` to your `settings.gradle.kts`;
 * or run `gradle publishToMavenLocal` in `ports/kotlin`, with `mavenLocal()` in your build's repositories.
 
-In both cases, depend on `implementation("dayward:dayward-kotlin:0.7.0")`.
+In both cases, depend on `implementation("dayward:dayward-kotlin:0.7.1")`.
 
 ## Identities
 

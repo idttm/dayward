@@ -23,7 +23,7 @@ disabled in the manifest. Depend on a tag or on a checkout:
 
 ```toml
 [dependencies]
-dayward = { git = "https://github.com/idttm/dayward", tag = "v0.7.0" }
+dayward = { git = "https://github.com/idttm/dayward", tag = "v0.7.1" }
 # or: dayward = { path = "../dayward/ports/rust" }
 ```
 

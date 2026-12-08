@@ -99,7 +99,7 @@ unless this README says so.
 **Swift**
 
 ```swift
-.package(url: "https://github.com/idttm/dayward.git", .upToNextMinor(from: "0.7.0"))
+.package(url: "https://github.com/idttm/dayward.git", .upToNextMinor(from: "0.7.1"))
 // then: .product(name: "DaywardKit", package: "dayward")
 ```
 

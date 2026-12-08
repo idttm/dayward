@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dayward"
-version = "0.7.0"
+version = "0.7.1"
 description = "The Dayward agent-to-agent protocol (wire 0.2): did:key identities, hybrid post-quantum pairing (X25519 + X-Wing), composite ML-DSA-65 + Ed25519 signatures, sealed envelopes, and the connect handshake."
 readme = "README.md"
 requires-python = ">=3.11"
