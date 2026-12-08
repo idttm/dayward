@@ -108,7 +108,7 @@ private func forgeAck(
     carrierSessionId: String? = nil,
     carrierCapability: Data? = nil,
     tamperCiphertext: ((Data) -> Data)? = nil,
-    tamperCarrier: ((Data) -> Data)? = nil
+    tamperCarrier: ((Data) throws -> Data)? = nil
 ) throws -> ForgedAck {
     var rng = SystemRandomNumberGenerator()
     let receivedAccept = try accept.link.verifyAndExtract()
@@ -130,7 +130,7 @@ private func forgeAck(
         ),
         with: signer
     )
-    carrier = tamperCarrier?(carrier) ?? carrier
+    carrier = try tamperCarrier?(carrier) ?? carrier
     let binding = try ConnectCarrierBinding(
         acceptCarrierCapability: receivedAccept.pqCarrierCapability, acceptCarrierHash: receivedAccept.pqCarrierHash,
         ackCarrierCapability: capability, ackCarrierHash: ConnectPQCarrier.hash(of: carrier)
@@ -149,6 +149,37 @@ private func forgeAck(
         pqCarrierCapability: capability, pqCarrierHash: binding.ackCarrierHash
     )
     return ForgedAck(link: try SignedConnectAck.sign(ack, with: alice.signer), carrier: carrier)
+}
+
+/// Changes one byte of the KEM ciphertext inside a signed carrier, AFTER
+/// signing, and leaves everything else as it was. The carrier's payload is
+/// decoded and encoded with the wire coding itself, so the result is always
+/// text the receiver can decode — whatever bytes the random ciphertext has
+/// (standard base64 is written with `\/` escapes, so overwriting a fixed
+/// position of the JSON text can land in the middle of an escape pair and
+/// make the payload undecodable). A verifier therefore reaches the signature
+/// check and must refuse it there. The original header and signature are put
+/// back unchanged.
+private func carrierWithChangedCiphertext(_ carrier: Data) throws -> Data {
+    let parts = String(decoding: carrier, as: UTF8.self).split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+    try #require(parts.count == 3)
+    let original = try #require(Base64URL.decode(parts[1]))
+    let claimed = try DaywardWireCoding.decoder().decode(ConnectAckCarrier.self, from: original)
+    // Guard: an untouched decode and encode gives the original bytes back,
+    // so any difference below comes from the one changed byte.
+    try #require(try DaywardWireCoding.encoder().encode(claimed) == original)
+    var ciphertext = Data(claimed.kemCiphertext)
+    ciphertext[ciphertext.count / 2] ^= 0x01
+    let changed = try DaywardWireCoding.encoder().encode(
+        try ConnectAckCarrier(
+            sessionId: claimed.sessionId, signingDID: claimed.signingDID, acceptHash: claimed.acceptHash,
+            pqCarrierCapability: claimed.pqCarrierCapability, pqSigningPublicKey: claimed.pqSigningPublicKey,
+            kemCiphertext: ciphertext
+        )
+    )
+    // Guard: the payload really changed.
+    try #require(changed != original)
+    return Data("\(parts[0]).\(Base64URL.encode(changed)).\(parts[2])".utf8)
 }
 
 /// Bob's side of leg 3 for a forged ack: everything up to the ack is honest.
@@ -722,17 +753,29 @@ struct PQCiphertextTamperTests {
         let (request, accept) = try legsOneAndTwo(alice: alice, bob: bob)
         // The forger re-hashes the carrier into a validly signed link, but
         // cannot re-sign the carrier's composite signature.
-        let forged = try forgeAck(request: request, accept: accept, alice: alice, tamperCarrier: { carrier in
-            let parts = String(decoding: carrier, as: UTF8.self).split(separator: ".").map(String.init)
-            var payload = [UInt8](Base64URL.decode(parts[1])!)
-            // A byte deep inside the base64 of kem_ciphertext (sorted keys:
-            // it follows accept_hash).
-            let field = [UInt8]("\"kem_ciphertext\":\"".utf8)
-            let start = (0...(payload.count - field.count)).first { Array(payload[$0..<($0 + field.count)]) == field }!
-            let index = start + field.count + 100
-            payload[index] = payload[index] == UInt8(ascii: "A") ? UInt8(ascii: "B") : UInt8(ascii: "A")
-            return Data("\(parts[0]).\(Base64URL.encode(Data(payload))).\(parts[2])".utf8)
-        })
+        let forged = try forgeAck(request: request, accept: accept, alice: alice, tamperCarrier: carrierWithChangedCiphertext)
+        #expect(throws: JWSError.signatureVerificationFailed) {
+            _ = try completeBob(forged, request: request, accept: accept, bob: bob)
+        }
+    }
+
+    @Test("a ciphertext whose base64 is full of escaped slashes, changed after signing, still reaches the signature check")
+    func escapedSlashesChangedAfterSigning() throws {
+        let alice = try identity(0x11), bob = try identity(0x21)
+        let (request, accept) = try legsOneAndTwo(alice: alice, bob: bob)
+        // 78 bytes of 0xFF are 104 base64 characters of `/`, each written as
+        // the two bytes `\/`: any fixed text position in that run lies in
+        // an escape pair. The change must not depend on where it lands.
+        let forged = try forgeAck(
+            request: request, accept: accept, alice: alice,
+            tamperCiphertext: { ciphertext in Data(repeating: 0xFF, count: 78) + ciphertext.dropFirst(78) },
+            tamperCarrier: carrierWithChangedCiphertext
+        )
+        let payload = try #require(Base64URL.decode(
+            String(decoding: forged.carrier, as: UTF8.self).split(separator: ".")[1].description
+        ))
+        let slashRun = Data(String(repeating: "\\/", count: 104).utf8)
+        #expect(payload.range(of: slashRun) != nil)
         #expect(throws: JWSError.signatureVerificationFailed) {
             _ = try completeBob(forged, request: request, accept: accept, bob: bob)
         }
