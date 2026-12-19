@@ -13,7 +13,7 @@ on both sides.
 This repository holds the specification, the conformance vectors, a Swift reference implementation
 and five independent ports: Python, TypeScript, Go, Kotlin and Rust.
 
-> **Status: pre-1.0, protocol version `0.1`, not independently audited.** Message bytes are pinned by
+> **Status: pre-1.0, protocol version `0.2`, not independently audited.** Message bytes are pinned by
 > the vectors. APIs can change, and a release before 1.0 can change behaviour that both peers must
 > agree on; [`CHANGELOG.md`](CHANGELOG.md) says so each time. Both peers should run compatible
 > releases. See [`docs/VERSIONING.md`](docs/VERSIONING.md).
@@ -106,26 +106,26 @@ unless this README says so.
 **Python**
 
 ```bash
-pip install "dayward @ git+https://github.com/idttm/dayward.git@v0.6.0#subdirectory=ports/python"
+pip install "dayward @ git+https://github.com/idttm/dayward.git@v0.7.1#subdirectory=ports/python"
 ```
 
 **Go** (its tags carry the `ports/go/` prefix; you still write the plain version)
 
 ```bash
-go get github.com/idttm/dayward/ports/go@v0.6.0
+go get github.com/idttm/dayward/ports/go@v0.7.1
 ```
 
 **Rust**
 
 ```toml
 [dependencies]
-dayward = { git = "https://github.com/idttm/dayward.git", tag = "v0.6.0" }
+dayward = { git = "https://github.com/idttm/dayward.git", tag = "v0.7.1" }
 ```
 
 **TypeScript** (npm cannot install a subdirectory of a git repository, so clone and build)
 
 ```bash
-git clone --branch v0.6.0 https://github.com/idttm/dayward.git
+git clone --branch v0.7.1 https://github.com/idttm/dayward.git
 cd dayward/ports/typescript && npm ci && npm run build
 npm install /path/to/dayward/ports/typescript   # from your own project
 ```

@@ -30,12 +30,13 @@ release. A new protocol version adds its own vector sets and schema files and le
 as they are.
 
 **Go tags.** The Go module lives in a subdirectory, so each release has a second tag on the same commit:
-`ports/go/v0.6.0`. Consumers still write `go get …/ports/go@v0.6.0`.
+`ports/go/v0.7.1`. Consumers still write `go get …/ports/go@v0.7.1`.
 
 ## Release checklist
 
 1. Set the version in `Sources/DaywardKit/DaywardKit.swift`, `ports/python`, `ports/typescript`,
    `ports/rust` (`Cargo.toml` and `Cargo.lock`) and `ports/kotlin`.
-2. Update `CHANGELOG.md` (no placeholder left) and the install lines in the READMEs.
+2. Update `CHANGELOG.md` (no placeholder left), the status line and every install line in the READMEs,
+   and the examples in this file; `python3 tools/check_release_docs.py` must pass (CI runs it on every push).
 3. Get a green `Protocol validation` run on the exact commit.
 4. Tag `vX.Y.Z` and `ports/go/vX.Y.Z` on that commit.
