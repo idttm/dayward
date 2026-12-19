@@ -36,6 +36,8 @@ jobs:
         with:
           swift-version: '6.2.1'
       - run: swift --version
+      - name: Release documents name this release
+        run: python3 tools/check_release_docs.py
       - name: Test committed vectors and protocol behavior
         run: swift test -j 4
       - name: Test SDK on an iOS simulator

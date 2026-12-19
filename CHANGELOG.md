@@ -4,6 +4,15 @@ Releases cover the whole repository. See [`docs/VERSIONING.md`](docs/VERSIONING.
 dates. Versions before 0.6.0 were developed in a private repository and have no tags here; they are listed
 because peers running them exist.
 
+## Unreleased
+
+### Documentation
+- The README's status line says protocol version `0.2` and its Python, Go, Rust and TypeScript
+  install lines name the current release. They still said `0.1` and `v0.6.0`: a 0.6 port speaks wire
+  `0.1` and cannot talk to a 0.7 peer. The per-port READMEs were already right.
+- CI checks that the READMEs, `docs/VERSIONING.md` and the port manifests name the release in
+  `DaywardKit.version` (`tools/check_release_docs.py`).
+
 ## 0.7.1 — 2026-12-07
 
 Dependency updates in two ports and a test fix. No wire, API, vector or schema change: wire protocol stays
